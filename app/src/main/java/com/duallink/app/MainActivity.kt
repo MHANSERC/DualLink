@@ -509,35 +509,13 @@ fun MirrorScreen() {
             }
         }
 
-        // ---------------- 通知镜像（方案 §5.6.4 三层）----------------
+        // ---------------- 本机角色（独立卡片，仅调整展示位置，逻辑不变）----------------
         Spacer(Modifier.height(8.dp))
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text("通知镜像", style = MaterialTheme.typography.labelLarge)
-                        Text(
-                            "① 总开关",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = mirror,
-                        onCheckedChange = {
-                            mirror = it
-                            ctx.mirrorEnabled = it
-                            LinkHub.pushDirectionConfig(ctx)
-                        }
-                    )
-                }
-
+                Text("本机角色", style = MaterialTheme.typography.labelLarge)
                 Text(
-                    "本机角色（切换会同步对端）",
+                    "切换会同步对端设备",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -566,6 +544,35 @@ fun MirrorScreen() {
                             label = { Text(r.label, fontSize = 12.sp) }
                         )
                     }
+                }
+            }
+        }
+
+        // ---------------- 通知镜像（方案 §5.6.4 三层）----------------
+        Spacer(Modifier.height(8.dp))
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text("通知镜像", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            "① 总开关",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = mirror,
+                        onCheckedChange = {
+                            mirror = it
+                            ctx.mirrorEnabled = it
+                            LinkHub.pushDirectionConfig(ctx)
+                        }
+                    )
                 }
 
                 Text(
