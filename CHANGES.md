@@ -77,3 +77,34 @@ AIGC:
 - 实测修正（HyperOS 2605EPN8EC / Android 17）：从外部 App 拉起 `com.miui.securitycenter` 的 `PermissionsEditorActivity` 等厂商权限编辑器，`startActivity` 不抛异常但页面会被系统立即 finish，用户看不到任何跳转。因此 `NearbyPermGuide` 的候选顺序改为「应用详情页（`ACTION_APPLICATION_DETAILS_SETTINGS`）优先，厂商深链补充」，保证点「去系统设置开启」必定落到 DualLink 的应用信息页（内含「权限管理」入口）。
 - 硬规则遵守：未改 gradle/libs.versions.toml、根 build.gradle.kts、Gradle wrapper、JDK 配置；未新增第三方依赖；未改任何 `android:exported`；BootReceiver 与 RSSI 相关加固未动。
 - 版本：versionCode 3→4，versionName "1.1-beta2"→"1.1-beta3"。
+
+## v1.1-beta4（versionCode 5）
+
+修「对端收到远端音乐暂停指令后本机不暂停」（FlymeOS 上反馈最明显）。前提已排除权限与链路：Flyme 上远程调音量正常，说明通知使用权已开、`MediaBridge.attach` 成功、RFCOMM 通道可用，因此本版只动媒体会话选择与控制执行。
+
+### 根因
+
+1. **候选会话过滤过严**：`pick()` 里 `filter { it.playbackState != null }` 叠加 `takeIf { score(it) > 0 }`，会把不上报 `playbackState` 的会话整条丢掉。国产 ROM / 部分播放器经常不上报或滞后上报状态，结果就是「能调音量、一按暂停却报没有活动会话」。
+2. **TOGGLE 依赖不可靠的本地状态**：是否「正在响」只看 `MediaController.playbackState?.state == STATE_PLAYING`。状态漏报/滞后时会被判成「没在播」，于是 TOGGLE 走 `play()`，用户按暂停反而变成继续播放（FlymeOS 的表现）。
+3. **单会话绑定 + 失败静默**：`transportControls ?: return false` 直接返回、`controller == null` 之外没有日志，第一会话不响应时既不重试也不留痕迹。
+4. （实测追加）**候选列表缓存过期**：若沿用 attach 时那份缓存，对端先开过 A 播放器（暂停态）、随后才开 B 播放器（真正在响），pause 会下发给 A —— A 自报变 PAUSED、看起来「校验通过」，B 却还在响。属于假成功，必须一起修。
+
+### 改动（`media/MediaBridge.kt`，`LinkHub.kt` 调用处未改）
+
+- 播放态判据改为系统级组合信号：`MediaController.playbackState?.state == STATE_PLAYING` **或** `AudioManager.isMusicActive()`，任一成立即视为「正在响」。后者基于 STREAM_MUSIC 真实活跃度，不受播放器上报质量影响。`PAUSE` 仍无条件下发 `pause()`，不以任何状态判断为前提。
+- `pick()` 改为 `rank()`：保留全部会话，`playbackState` 为 null/未知的给 1 分（排在后面但不丢弃），PLAYING 100 / 缓冲切歌 80 / PAUSED 50，带标题 +10，返回按分数降序的完整候选列表；`bindBest()` 取第一名绑定，同时把整份列表留作下发候选。
+- `exec()` 增加降级重试与结果校验：每次下发前**实时重拉**并重排候选（缓存仅在实时读取失败时兜底），下发后 250ms 起、每 200ms 轮询一次、最长 1500ms 复核；未生效则按候选顺序切到下一个会话重试，最多试 3 个。重试只重发同一条动作（暂停场景只重试 `pause`、播放场景只重试 `play`），不会把暂停误发成播放。
+- 校验判据：**暂停只认系统级** `isMusicActive()` 转为 false（会话自报 PAUSED 不算证据，否则会出现「日志说通过、耳朵里还在响」）；播放认 `isMusicActive()` 为 true 或会话自报 PLAYING。
+- 补齐静默失败日志（TAG 仍为 `DualLink-Media`，中文）：`transportControls == null`、无候选会话 / `controller == null`、`appCtx` 或 `MediaSessionManager` 未就绪、实时读取被拒（`SecurityException`）、候选已试完，均带 action 名称与原因写 `Log.w`。
+- 未引入 `AudioManager.dispatchMediaKeyEvent` 按键注入兜底（未经 Flyme 实测，先不加）；未改通知使用权判定与权限申请逻辑。
+- 硬规则遵守：未改 gradle/libs.versions.toml、根 build.gradle.kts、Gradle wrapper、JDK 配置；未新增第三方依赖；未改任何 `android:exported`；BootReceiver、RSSI 安全加固、beta3 的 `hasBtPermissions` 守卫均未动。
+- 版本：versionCode 4→5，versionName "1.1-beta3"→"1.1-beta4"。
+
+### 实测记录（ColorOS 17 移植版 / HyperOS 双机覆盖安装）
+
+- 构建：`gradlew.bat assembleDebug` EXIT=0，`app-debug.apk` 11952931 bytes（约 11.4 MB）。
+- `2edfbb59`（ColorOS，被控端）：本机网易云播放 → 对端点暂停 → `dumpsys media_session` state 3→2、`dumpsys audio` 的 `state:started` 消失；日志 `收到 TOGGLE（musicActive=true，候选 1 个）→ 实际下发 PAUSE` / `执行 PAUSE → com.netease.cloudmusic（候选 1/1）` / `PAUSE 生效校验通过（state=2，musicActive=false，pkg=com.netease.cloudmusic）`。暂停生效。
+- `9e1d07a6`（HyperOS，被控端）：先留网易云处于暂停态作干扰，再打开本地播放器（`bin.mt.plus`）真实播放 → 对端点暂停 → 实时排序把在播会话排第一，state 3→2、`state:started` 消失；日志 `收到 TOGGLE（musicActive=true，候选 2 个）→ 实际下发 PAUSE` / `执行 PAUSE → bin.mt.plus（候选 1/2）` / `PAUSE 生效校验通过（state=2，musicActive=false，pkg=bin.mt.plus）`。暂停生效，且未误暂停那条本来就暂停的会话。
+- 「改前是否复现」说明：设备上现存的旧包是 1.0（versionCode 1），界面没有音乐控制区，无法作为有效对照，因此改前结论依据代码路径分析（上述根因 1~3）；另有一次中间构建留下真实对照证据：14:10:32 那版在 `9e1d07a6` 上出现「日志 `PAUSE 生效校验通过（state=2，musicActive=true）`、实际仍在出声」，正是根因 4 的假成功，本版已修复。
+- FlymeOS 无实机，本版仍为纯代码分支，待外部测试者按上述日志格式回报。
+

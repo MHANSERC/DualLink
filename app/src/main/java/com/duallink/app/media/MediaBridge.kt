@@ -45,6 +45,18 @@ object MediaBridge {
 
     private const val TAG = "DualLink-Media"
 
+    /** 下发后等多久再开始复核是否真的生效（毫秒）。太短播放器还没反应过来，太长对端体感延迟明显。 */
+    private const val VERIFY_DELAY_MS = 250L
+
+    /** 复核轮询间隔（毫秒）。 */
+    private const val VERIFY_STEP_MS = 200L
+
+    /** 复核最长等待（毫秒）：有的 ROM 上 STREAM_MUSIC 要淡出/缓冲后才转为不活跃，一次性判定会误报。 */
+    private const val VERIFY_TIMEOUT_MS = 1500L
+
+    /** 最多在多少个候选会话上重试同一条指令。 */
+    private const val MAX_CANDIDATES = 3
+
     /** 状态变化回调（元数据或播放态变了才触发，位置变化不触发）。 */
     @Volatile
     var onStateChanged: ((MediaState) -> Unit)? = null
@@ -54,6 +66,15 @@ object MediaBridge {
     private var appCtx: Context? = null
     private var msm: MediaSessionManager? = null
     private var controller: MediaController? = null
+
+    /**
+     * 候选会话，按「该被控制」的分数降序。
+     *
+     * 只留一个 [controller] 是不够的：国产 ROM 上一台机器常有多个会话，
+     * 排第一的那个可能压根不响应 transportControls（比如只做通知展示的壳会话），
+     * 这时必须能顺位换下一个重发，而不是「命令发出去了、什么也没发生」。
+     */
+    private var candidates: List<MediaController> = emptyList()
 
     private var sessionListener: MediaSessionManager.OnActiveSessionsChangedListener? = null
 
@@ -122,6 +143,7 @@ object MediaBridge {
         sessionListener = null
         unwatchVolume()
         unbindController()
+        candidates = emptyList()
         msm = null
         lastSignature = null
     }
@@ -186,7 +208,9 @@ object MediaBridge {
     }
 
     private fun bindBest(list: List<MediaController>?) {
-        val best = pick(list.orEmpty())
+        val ranked = rank(list.orEmpty())
+        candidates = ranked
+        val best = ranked.firstOrNull()
         if (best?.sessionToken == controller?.sessionToken) {
             emit()
             return
@@ -195,7 +219,11 @@ object MediaBridge {
         controller = best
         if (best != null) {
             runCatching { best.registerCallback(controllerCallback, main) }
-            Log.i(TAG, "接管会话：${best.packageName}")
+            Log.i(
+                TAG,
+                "接管会话：${best.packageName ?: "?"}，候选 ${ranked.size} 个"
+                    + "（${ranked.joinToString { it.packageName ?: "?" }}）",
+            )
         } else {
             Log.i(TAG, "当前没有可控制的播放会话")
         }
@@ -208,14 +236,20 @@ object MediaBridge {
     }
 
     /**
-     * 挑「最该被控制」的会话。
+     * 把会话列表按「最该被控制」的分数降序排好。
      *
      * 打分而不是「取第一个」：列表顺序由系统给，不保证正在播的那个排前面。
      * 正在播 > 缓冲/切歌中 > 暂停 > 其他；同分时带标题的优先，再同分取最近更新的。
+     *
+     * **一个会话都不丢**：国产 ROM / 部分播放器经常不上报 `playbackState`
+     * （`playbackState == null`），旧实现 `filter { it.playbackState != null }` 会把这类
+     * 会话整条滤掉，再加 `takeIf { score > 0 }` 兜一层，结果就是「对端能调音量，
+     * 一按暂停却说没有活动会话」。现在这类会话给 1 分（排在所有有明确状态的会话之后），
+     * 但始终留在候选列表里，下发时依然能兜底。
      */
-    private fun pick(list: List<MediaController>): MediaController? {
+    private fun rank(list: List<MediaController>): List<MediaController> {
         fun score(c: MediaController): Int {
-            val state = c.playbackState?.state ?: return 0
+            val state = c.playbackState?.state ?: return 1
             val base = when (state) {
                 PlaybackState.STATE_PLAYING -> 100
                 PlaybackState.STATE_BUFFERING,
@@ -230,13 +264,9 @@ object MediaBridge {
             return base + hasTitle
         }
 
-        return list
-            .filter { it.playbackState != null }
-            .maxWithOrNull(
-                compareBy<MediaController> { score(it) }
-                    .thenBy { it.playbackState?.lastPositionUpdateTime ?: 0L }
-            )
-            ?.takeIf { score(it) > 0 }
+        val cmp = compareBy<MediaController> { score(it) }
+            .thenBy { it.playbackState?.lastPositionUpdateTime ?: 0L }
+        return list.sortedWith(cmp.reversed())
     }
 
     // ---------------------------------------------------------------- 读状态
@@ -279,32 +309,190 @@ object MediaBridge {
     /**
      * 执行一条媒体指令。
      *
-     * @return false 表示当前没有可控制的会话（对端应提示「对端没有正在播放的音乐」）
+     * @return false 表示当前没有可下发的会话（对端应提示「对端没有正在播放的音乐」）。
+     *         true 只代表「命令已下发」，是否真的生效看 [VERIFY_DELAY_MS] 之后的复核日志。
+     *
+     * ## 为什么 TOGGLE 不只看 playbackState
+     *
+     * 国产 ROM / 部分播放器会漏报、甚至滞后上报 `playbackState`：歌在响，状态却还是
+     * PAUSED/NONE。这时「playing=false」会让 TOGGLE 走 `play()`，用户按暂停反而变成
+     * 从暂停处继续播放（FlymeOS 上就是这样对上不响的）。所以判据改成
+     * 「会话自报 STATE_PLAYING **或** 系统级 `AudioManager.isMusicActive()`」，
+     * 后者基于 STREAM_MUSIC 真实活跃度，不受播放器上报质量影响。
+     *
+     * PAUSE 一律无条件 `pause()`，不以任何状态判断为前提。
      */
     fun exec(action: MediaAction): Boolean {
-        val c = controller
-        if (c == null) {
-            Log.w(TAG, "收到 $action 但没有活动会话")
+        // 音量不走 transportControls（它没有「设绝对音量」的接口）——见 setVolumePercent
+        if (action == MediaAction.SET_VOLUME) {
+            Log.w(TAG, "收到 SET_VOLUME 不能走 transportControls，应由 setVolumePercent 处理")
             return false
         }
-        val tc = c.transportControls ?: return false
-        val playing = c.playbackState?.state == PlaybackState.STATE_PLAYING
+        val list = candidateList()
+        if (list.isEmpty()) {
+            Log.w(TAG, "收到 $action 但没有可控制的媒体会话：候选列表为空（通知使用权未生效或本机确实没有播放会话）")
+            return false
+        }
+        // 用实时候选的第一名配合系统级信号判断「本机是否正在响」，
+        // 不用 controller：它可能还指着 attach 时绑定的旧会话
+        val top = list.firstOrNull()
+        val audible = top?.playbackState?.state == PlaybackState.STATE_PLAYING || isMusicActive()
+        val target = if (action == MediaAction.TOGGLE) {
+            if (audible) MediaAction.PAUSE else MediaAction.PLAY
+        } else {
+            action
+        }
+        Log.i(TAG, "收到 $action（musicActive=$audible，候选 ${list.size} 个）→ 实际下发 $target")
+        runWithRetry(list, target, 0)
+        return true
+    }
+
+    /**
+     * 当前可下发的候选会话，**每次都重新实时拉一遍**再按分数排序。
+     *
+     * 不能用 attach 时缓存的那份：播放器是随时开关的，缓存里「谁排第一」很快就会过期。
+     * 实测踩过的坑：对端先开网易云（暂停态），随后才开本地播放器（真正在响），
+     * 若仍用旧缓存，pause 会下发给那条已暂停的会话 —— 会话自报变成 PAUSED、
+     * 看起来「校验通过」，而真正在响的播放器根本没被暂停。
+     * 实时拉取失败时才退回缓存（至少还能下发），并记日志说明降级原因。
+     */
+    private fun candidateList(): List<MediaController> {
+        val ctx = appCtx
+        if (ctx == null) {
+            Log.w(TAG, "实时读取候选会话失败：appCtx 为空（MediaBridge 未 attach）")
+            return candidates
+        }
+        val manager = msm
+        if (manager == null) {
+            Log.w(TAG, "实时读取候选会话失败：MediaSessionManager 未就绪（通知使用权可能未授权）")
+            return candidates
+        }
+        return try {
+            rank(manager.getActiveSessions(listenerComponent(ctx))).also { candidates = it }
+        } catch (e: SecurityException) {
+            Log.w(TAG, "实时读取候选会话被拒：${e.message}，退回缓存 ${candidates.size} 个")
+            candidates
+        } catch (t: Throwable) {
+            Log.w(TAG, "实时读取候选会话失败：${t.javaClass.simpleName}: ${t.message}，退回缓存 ${candidates.size} 个")
+            candidates
+        }
+    }
+
+    /**
+     * 在候选列表上依次尝试同一条动作，并复核是否真的生效。
+     *
+     * 只重发同一个动作（暂停场景只发 pause、播放场景只发 play），绝不因为「看起来没生效」
+     * 反向发成另一个动作 —— 那会把「暂停失败」放大成「突然开始播放」。
+     */
+    private fun runWithRetry(list: List<MediaController>, action: MediaAction, index: Int) {
+        val limit = minOf(list.size, MAX_CANDIDATES)
+        if (index >= limit) {
+            Log.w(TAG, "$action 未生效：候选会话已试完（共试 $limit 个），本机播放器可能未响应 transportControls")
+            return
+        }
+        val c = list[index]
+        val pkg = c.packageName ?: "?"
+        // 显式标成可空：个别 ROM 上会话存在但 transportControls 拿不到，判空后要能顺位重试
+        val tc: MediaController.TransportControls? = c.transportControls
+        if (tc == null) {
+            Log.w(TAG, "$action 无法下发：会话 $pkg 没有 transportControls（候选 ${index + 1}/$limit），换下一个")
+            runWithRetry(list, action, index + 1)
+            return
+        }
         try {
             when (action) {
-                MediaAction.TOGGLE -> if (playing) tc.pause() else tc.play()
-                MediaAction.PLAY -> tc.play()
                 MediaAction.PAUSE -> tc.pause()
+                MediaAction.PLAY -> tc.play()
                 MediaAction.NEXT -> tc.skipToNext()
                 MediaAction.PREV -> tc.skipToPrevious()
                 MediaAction.STOP -> tc.stop()
-                // 音量不走 transportControls（它没有「设绝对音量」的接口）——见 setVolumePercent
-                MediaAction.SET_VOLUME -> return false
+                // 兜底分支：上面已把 TOGGLE 解析成 PAUSE/PLAY，不会走到这里
+                MediaAction.TOGGLE, MediaAction.SET_VOLUME -> return
             }
-            Log.i(TAG, "执行 $action（当前 playing=$playing，pkg=${c.packageName}）")
-            return true
+            Log.i(TAG, "执行 $action → $pkg（候选 ${index + 1}/$limit）")
         } catch (t: Throwable) {
-            Log.w(TAG, "执行 $action 失败：${t.javaClass.simpleName}: ${t.message}")
-            return false
+            Log.w(TAG, "执行 $action → $pkg 抛异常：${t.javaClass.simpleName}: ${t.message}，换下一个候选")
+            runWithRetry(list, action, index + 1)
+            return
+        }
+
+        val wantPlaying = when (action) {
+            MediaAction.PAUSE -> false
+            MediaAction.PLAY -> true
+            // 切歌 / 停止没有可靠的判定信号，不做复核
+            else -> return
+        }
+        main.postDelayed({
+            awaitApplied(c, wantPlaying, 0L) { applied ->
+                if (applied) {
+                    Log.i(TAG, "$action 生效校验通过（state=${stateText(c)}，musicActive=${isMusicActive()}，pkg=$pkg）")
+                    emit()
+                } else {
+                    Log.w(
+                        TAG,
+                        "$action 未确认生效（等待 ${VERIFY_TIMEOUT_MS}ms 仍无目标状态：" +
+                            "state=${stateText(c)}，musicActive=${isMusicActive()}，pkg=$pkg），切换会话重试"
+                    )
+                    runWithRetry(list, action, index + 1)
+                }
+            }
+        }, VERIFY_DELAY_MS)
+    }
+
+    /** 会话自报的播放态，便于日志排查；不上报时明确写「未上报」而不是空串。 */
+    private fun stateText(c: MediaController): String =
+        c.playbackState?.state?.toString() ?: "未上报"
+
+    /**
+     * 轮询复核动作是否真的生效，达到期望就立刻回调 true，超时才回调 false。
+     *
+     * 为什么要轮询而不是「250ms 看一次」：ColorOS 上网易云 `pause()` 之后 STREAM_MUSIC 要
+     * 淡出/缓冲，250ms 时 `isMusicActive` 还是 true —— 一次性判定会误报「未生效」，
+     * 外部测试者截图回报时容易误判成修复失败。
+     *
+     * 判据与 [exec] 一致：播放看「会话自报或系统级信号」，暂停只看系统级信号。
+     * - 期望播放：会话自报 STATE_PLAYING **或** musicActive 为 true（任一成立即算）；
+     * - 期望暂停：**只认** musicActive 变 false。
+     *
+     * 暂停为什么不接受「会话自报非 PLAYING」：会话可能对 `pause()` 毫无反应，
+     * 也可能它本来就在暂停态（真正在响的是另一条会话）。这两种情况下 state 都会是
+     * PAUSED，若拿它当证据，就会出现「日志说校验通过、耳朵里还在响」的假成功。
+     * 暂停的唯一硬证据是 STREAM_MUSIC 真的不再活跃，所以这里等不到就继续轮询，
+     * 超时后交给上层切下一个候选。
+     */
+    private fun awaitApplied(
+        c: MediaController,
+        wantPlaying: Boolean,
+        elapsed: Long,
+        done: (Boolean) -> Unit
+    ) {
+        val musicActive = isMusicActive()
+        val state = c.playbackState?.state
+        val applied = if (wantPlaying) {
+            musicActive || state == PlaybackState.STATE_PLAYING
+        } else {
+            !musicActive
+        }
+        if (applied) {
+            done(true)
+            return
+        }
+        if (elapsed >= VERIFY_TIMEOUT_MS) {
+            done(false)
+            return
+        }
+        main.postDelayed({ awaitApplied(c, wantPlaying, elapsed + VERIFY_STEP_MS, done) }, VERIFY_STEP_MS)
+    }
+
+    /** 系统级 STREAM_MUSIC 是否活跃。 */
+    private fun isMusicActive(): Boolean {
+        val ctx = appCtx ?: return false
+        val am = ctx.getSystemService(AudioManager::class.java) ?: return false
+        return try {
+            am.isMusicActive
+        } catch (t: Throwable) {
+            Log.w(TAG, "读取 musicActive 失败：${t.javaClass.simpleName}: ${t.message}")
+            false
         }
     }
 
