@@ -64,3 +64,16 @@ AIGC:
 - RomGuide：One UI 引导扩充为 6 步（休眠应用排除、关闭未使用应用休眠、自适应电池、省电模式、通知、设备维护自动优化），新增 `DeviceCareActivity` 与 `com.samsung.android.sm` 入口。
 - AndroidManifest：补充包可见性 `com.samsung.android.sm`、`com.hihonor.android.launcher`。
 - 双机（ColorOS / HyperOS）覆盖安装验证通过，无 crash。
+
+## v1.1-beta3（versionCode 4）
+
+新增首启「开始界面」，专门处理 Android 12+ 的「附近的设备」权限（BLUETOOTH_SCAN / BLUETOOTH_CONNECT）。此前这两个权限只在主页「还需要授权」卡片里出现，国产 ROM 用户普遍不知道权限藏在「权限 → 附近的设备」这种二级页。
+
+- 新增 `rom/NearbyPermGuide.kt`：按 `RomGuide.Rom` 给出各 ROM 的「附近的设备」权限设置路径文案 + 深链候选（HYPER_OS / COLOR_OS / HARMONY / MAGIC_OS / ORIGIN_OS / FLYME / ONE_UI / AOSP）；逐个 `startActivity` 尝试，不做 `resolveActivity` 预判（与 `openBestSettings` 一致，部分 ROM 组件声明了但被阉割）；全失败回落 `ACTION_APPLICATION_DETAILS_SETTINGS` 应用详情页，并返回带人工路径的中文提示。复用 `RomGuide.Rom` 与 `detect()`，`RomGuide.kt` 未改。
+- 新增 `ui/StartPermissionScreen.kt`：标题与说明（明确「本应用不读取你的位置信息」）、本机识别卡（ROM label + 该 ROM 权限路径）、权限状态两行（「附近设备（蓝牙扫描）」/「蓝牙连接」，右侧「已授权 / 未授权」）、主按钮「允许查找附近的设备」（`RequestMultiplePermissions` + 复用 `requiredBtPermissions()`）、永久拒绝分支（`shouldShowRequestPermissionRationale` 全为 false 且已申请过时，提示「系统已不再弹窗，请到设置里手动开启」+「去系统设置开启」→ `NearbyPermGuide.openNearbyPermSettings`）、API < 31 文案降级（不显示申请按钮）、次要按钮「稍后设置」。用 `DisposableEffect + LifecycleEventObserver` 监听 ON_RESUME 刷新权限状态，未引入新依赖。
+- `prefs/Prefs.kt`：新增 `Context.startPermissionDone`（键 `start_permission_done`，默认 false），既有键未动。
+- `MainActivity.kt`：`setContent` 内、`Surface` 里增加首启分支（`startPermissionDone == false` 进开始界面，点「进入」或「稍后设置」后置 true 并进主页）；`MirrorScreen` 增加可选参数 `onOpenPermissionGuide`，主页「还需要授权」卡片新增「打开权限引导」按钮，复位首启标记重新进入引导。`MirrorScreen` 内部 `LinkService.ensureRunning` 等既有行为未改动。
+- `link/LinkService.kt`：补蓝牙运行时权限守卫。撤销 BLUETOOTH_SCAN / BLUETOOTH_CONNECT 后再启动会走 `startForegroundService` → `startForeground(CONNECTED_DEVICE)`，实测抛 `SecurityException: Starting FGS with type connectedDevice requires BLUETOOTH_* permissions` 直接崩溃。现 `ensureRunning / listen / connect / disconnect` 与 `onCreate / goForeground` 均先判 `hasBtPermissions`，无权限时只打日志并 `stopSelf`，不拉起前台服务。
+- 实测修正（HyperOS 2605EPN8EC / Android 17）：从外部 App 拉起 `com.miui.securitycenter` 的 `PermissionsEditorActivity` 等厂商权限编辑器，`startActivity` 不抛异常但页面会被系统立即 finish，用户看不到任何跳转。因此 `NearbyPermGuide` 的候选顺序改为「应用详情页（`ACTION_APPLICATION_DETAILS_SETTINGS`）优先，厂商深链补充」，保证点「去系统设置开启」必定落到 DualLink 的应用信息页（内含「权限管理」入口）。
+- 硬规则遵守：未改 gradle/libs.versions.toml、根 build.gradle.kts、Gradle wrapper、JDK 配置；未新增第三方依赖；未改任何 `android:exported`；BootReceiver 与 RSSI 相关加固未动。
+- 版本：versionCode 3→4，versionName "1.1-beta2"→"1.1-beta3"。

@@ -28,6 +28,10 @@ object Prefs {
     // 单端意愿，不同步对端；默认开，保持和原来行为一致。
     private const val K_NOTIF_HAPTIC = "notif_haptic"
 
+    // 首启「开始界面」是否已走过（用户点过「进入 DualLink」或「稍后设置」）。
+    // 只决定要不要再自动进引导页，不代表权限一定已授予——权限状态每次进页面实时查。
+    private const val K_START_PERM_DONE = "start_permission_done"
+
     // 音乐控制（§5.8）——刻意用独立的一组键，不复用通知那套
     private const val K_MEDIA_ENABLED = "media_enabled"
     private const val K_MEDIA_PRESET = "media_preset"
@@ -142,4 +146,14 @@ object Prefs {
     var Context.notifHaptic: Boolean
         get() = sp(this).getBoolean(K_NOTIF_HAPTIC, true)
         set(v) = sp(this).edit().putBoolean(K_NOTIF_HAPTIC, v).apply()
+
+    // ---- 首启「开始界面」----
+
+    /**
+     * 开始界面是否已走过。默认 false（首次安装直接进引导）。
+     * 用户点「稍后设置」也会置 true，主页仍提供「打开权限引导」重新进入。
+     */
+    var Context.startPermissionDone: Boolean
+        get() = sp(this).getBoolean(K_START_PERM_DONE, false)
+        set(v) = sp(this).edit().putBoolean(K_START_PERM_DONE, v).apply()
 }

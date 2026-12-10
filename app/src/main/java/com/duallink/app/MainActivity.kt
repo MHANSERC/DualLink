@@ -95,6 +95,8 @@ import com.duallink.app.prefs.Prefs.autoConnect
 import com.duallink.app.prefs.Prefs.lastPeerMac
 import com.duallink.app.prefs.Prefs.secondaryControlsPrimary
 import com.duallink.app.prefs.Prefs.secondaryToPrimary
+import com.duallink.app.prefs.Prefs.startPermissionDone
+import com.duallink.app.ui.StartPermissionScreen
 import com.duallink.app.ui.theme.DualLinkTheme
 import com.duallink.proto.MediaAction
 import com.duallink.proto.MediaState
@@ -111,7 +113,28 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    MirrorScreen()
+                    val appCtx = LocalContext.current
+                    // 首启分支：没走过「开始界面」就先处理「附近的设备」权限，免得进了主页
+                    // 才发现扫描不到对端。注意 MirrorScreen 内部行为（含 LinkService.ensureRunning）
+                    // 一点没动，这里只做入口切换。
+                    var startDone by remember { mutableStateOf(appCtx.startPermissionDone) }
+                    if (!startDone) {
+                        StartPermissionScreen(
+                            onDone = {
+                                appCtx.startPermissionDone = true
+                                startDone = true
+                            }
+                        )
+                    } else {
+                        MirrorScreen(
+                            // 主页「打开权限引导」：把首启标记复位再切回开始界面，
+                            // 保证「稍后设置」之后随时能重新进引导
+                            onOpenPermissionGuide = {
+                                appCtx.startPermissionDone = false
+                                startDone = false
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -119,7 +142,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun MirrorScreen() {
+fun MirrorScreen(onOpenPermissionGuide: () -> Unit = {}) {
     val ctx = LocalContext.current
     val main = remember { Handler(Looper.getMainLooper()) }
     val adapter = remember { ctx.getSystemService(BluetoothManager::class.java)?.adapter }
@@ -294,6 +317,12 @@ fun MirrorScreen() {
                             modifier = Modifier.fillMaxWidth()
                         ) { Text("允许发送通知（镜像必需）") }
                     }
+                    // 权限被永久拒绝（或当初点了「稍后设置」）时的回头路：重新进「开始界面」，
+                    // 按本机 ROM 给出精确路径与深链
+                    OutlinedButton(
+                        onClick = onOpenPermissionGuide,
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("打开权限引导") }
                 }
             }
         }

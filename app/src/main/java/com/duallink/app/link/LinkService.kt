@@ -17,6 +17,7 @@ import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.duallink.app.MainActivity
+import com.duallink.app.m0.hasBtPermissions
 import com.duallink.app.prefs.Prefs.autoConnect
 import com.duallink.app.prefs.Prefs.lastPeerId
 import com.duallink.app.prefs.Prefs.lastPeerMac
@@ -45,11 +46,19 @@ class LinkService : Service() {
 
         /** 确保服务在跑（拉起前台服务，链路随后由 onCreate 建立）。 */
         fun ensureRunning(ctx: Context) {
+            if (!hasBtPermissions(ctx)) {
+                LinkHub.log("⚠️ 缺少附近的设备权限，跳过拉起前台服务（等用户在开始界面授权）")
+                return
+            }
             val i = Intent(ctx, LinkService::class.java).setAction(ACTION_ENSURE)
             ContextCompat.startForegroundService(ctx, i)
         }
 
         fun listen(ctx: Context) {
+            if (!hasBtPermissions(ctx)) {
+                LinkHub.log("⚠️ 缺少附近的设备权限，跳过监听")
+                return
+            }
             ContextCompat.startForegroundService(
                 ctx,
                 Intent(ctx, LinkService::class.java).setAction(ACTION_LISTEN)
@@ -57,6 +66,10 @@ class LinkService : Service() {
         }
 
         fun connect(ctx: Context, device: BluetoothDevice) {
+            if (!hasBtPermissions(ctx)) {
+                LinkHub.log("⚠️ 缺少附近的设备权限，跳过连接")
+                return
+            }
             val i = Intent(ctx, LinkService::class.java)
                 .setAction(ACTION_CONNECT)
                 .putExtra(EXTRA_MAC, device.address)
@@ -64,6 +77,7 @@ class LinkService : Service() {
         }
 
         fun disconnect(ctx: Context) {
+            if (!hasBtPermissions(ctx)) return
             val i = Intent(ctx, LinkService::class.java).setAction(ACTION_DISCONNECT)
             ContextCompat.startForegroundService(ctx, i)
         }
@@ -76,6 +90,15 @@ class LinkService : Service() {
         // 所以这里也挂一次；attach() 是幂等的。
         com.duallink.app.media.MediaBridge.attach(this)
         createChannel()
+        // v1.1-beta3 首启「开始界面」补充：Android 12+ 没有 BLUETOOTH_SCAN/CONNECT 时，
+        // 系统会拒绝 startForeground(type=connectedDevice) 并抛 SecurityException，
+        // 服务创建阶段抛异常会直接崩进程，用户连首启开始界面都看不到（实测 ColorOS 17 必现）。
+        // 所以这里先查权限，缺权限就安静退出，等用户在开始界面授权后由主页再次拉起。
+        if (!hasBtPermissions(this)) {
+            LinkHub.log("⚠️ 缺少附近的设备权限，暂不启动前台服务，等用户授权后再拉起")
+            stopSelf()
+            return
+        }
         goForeground("通知镜像待命")
 
         val adapter = getSystemService(BluetoothManager::class.java)?.adapter
@@ -213,9 +236,19 @@ class LinkService : Service() {
             .build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+            // 运行中权限被撤销时再调用会抛 SecurityException，这里兜住，避免整个进程崩掉。
+            runCatching {
+                startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+            }.onFailure {
+                LinkHub.log("⚠️ 前台服务启动被系统拒绝：${it.message}")
+                // 没进前台就自己退出，否则系统会以「startForegroundService 未调 startForeground」崩掉进程
+                stopSelf()
+            }
         } else {
-            startForeground(NOTIF_ID, n)
+            runCatching { startForeground(NOTIF_ID, n) }.onFailure {
+                LinkHub.log("⚠️ 前台服务启动被系统拒绝：${it.message}")
+                stopSelf()
+            }
         }
     }
 }
