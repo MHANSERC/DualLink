@@ -108,3 +108,176 @@ AIGC:
 - 「改前是否复现」说明：设备上现存的旧包是 1.0（versionCode 1），界面没有音乐控制区，无法作为有效对照，因此改前结论依据代码路径分析（上述根因 1~3）；另有一次中间构建留下真实对照证据：14:10:32 那版在 `9e1d07a6` 上出现「日志 `PAUSE 生效校验通过（state=2，musicActive=true）`、实际仍在出声」，正是根因 4 的假成功，本版已修复。
 - FlymeOS 无实机，本版仍为纯代码分支，待外部测试者按上述日志格式回报。
 
+
+## v1.1-beta5（versionCode 6）— 消息同步白名单
+
+本版只加一个能力：**选哪些应用的通知才同步到对端**。默认关闭，升级上来的用户行为与 beta4 完全一致。
+
+### 新增功能
+
+- 新增「消息同步应用」页（`ui/NotifWhitelistScreen.kt`）：顶部标题 + 返回、总开关「仅同步所选应用」（显示已选数量）、搜索框（按应用名/包名实时本地过滤）、应用列表（图标 + 应用名 + 包名 + 开关，整行可点）、全选 / 清空。切换即时写入 Prefs，没有「保存」按钮。
+- 列表来源：`PackageManager.queryIntentActivities(ACTION_MAIN + CATEGORY_LAUNCHER)`，按包名去重到应用级，排除本应用 `com.duallink.app`；已选应用排前面，其余按应用名排序；`LazyColumn` 可滚动。
+- 主页新增「消息同步应用」卡片（`MainActivity.kt`）：显示当前状态「全部同步 / 仅同步所选 N 个」，点击进入白名单页，返回回到主页。导航用 Compose 状态变量（`remember { mutableStateOf(false) }`），未引入 Navigation 库。
+
+### 过滤位置与语义
+
+- 过滤点：`LinkHub.onLocalNotification()` 内、`session?.sendText(Paths.NOTIF_POST, p.toJson())` 之前（方向判断之后）。这是「一条通知从收到到发出」的唯一收口点：`NotifListenerService.onNotificationPosted` → `buildPayload(sbn)` → `LinkHub.onLocalNotification(payload)`。
+- 判据：`if (ctx.notifWhitelistEnabled && p.pkg !in ctx.notifWhitelist) { log("应用 ${p.pkg} 不在消息同步白名单，跳过镜像"); return }`。
+- 只影响「是否发给对端」，**本机通知栏不做任何隐藏或过滤**；`NotifRenderer.post()`、去重、方向判断、镜像字段均未改动。
+- 消除帧（`onLocalNotificationRemoved` → `Paths.NOTIF_REMOVE`）**不加过滤**：对端 cancel 幂等，且没发出去过的通知对端本来就没有，加过滤反而会动到既有消除同步逻辑。
+- 开关关闭时判据短路为 false，行为与 beta4 完全一致。
+- 已知语义：开关打开但一个都没勾 = 一条通知都不同步。界面此时显式提示「还没有选任何应用」，避免用户误判成功能坏了。
+
+### 存储
+
+- `prefs/Prefs.kt` 新增两个键：`notif_whitelist_enabled`（Boolean，默认 **false**）、`notif_whitelist`（StringSet，默认空集）。读出时 `.toSet()` 复制一份，避免 SharedPreferences 返回集合不可变 / 共享引用的坑。
+- 命名延续既有风格（`sp(ctx).edit().putXxx().apply()`），未新增依赖，既有键语义未改。
+- 白名单是**单端意愿**，不同步对端（发不发由本机决定），因此没有 peer 同步逻辑。
+
+### Manifest 包可见性
+
+- `AndroidManifest.xml` 的 `<queries>` 内追加 MAIN / LAUNCHER 的 `<intent>` 声明。不声明时，targetSdk 37 下 `queryIntentActivities` 直接返回空列表（不抛错），界面会显示「读不到已安装应用列表」。
+- 未新增 `QUERY_ALL_PACKAGES` 等敏感权限；未改任何 `android:exported`。
+
+### 硬规则遵守
+
+- 未改 gradle/libs.versions.toml、根 build.gradle.kts、Gradle wrapper、JDK 配置；未新增第三方依赖；BootReceiver、RSSI 安全加固、`hasBtPermissions` 守卫、beta4 的媒体会话重试逻辑均未动。
+- 版本：versionCode 5→6，versionName "1.1-beta4"→"1.1-beta5"。
+
+### 实测记录
+
+- 本版**只做编译验证（assembleDebug），未做实机测试**。双机白名单过滤效果、各 ROM 下应用列表读取（包可见性差异）待用户连机验证。
+- 验证时看两处即可：本机日志出现 `应用 <包名> 不在消息同步白名单，跳过镜像`；对端通知栏不再出现该应用的通知，而本机通知栏照常有。
+
+## v1.1-beta6（versionCode 7）— 白名单可诊断性修复版
+
+本版不改白名单语义，只修一处会把排查方向带偏的假日志，并把「一条通知为什么没发出去」的判断依据全部显式打到日志里。
+
+### 问题现象
+- 备用机开启「仅同步所选应用」并勾选 QQ 后，发送 QQ 消息，主力机没有出现镜像通知。
+
+### 核查结论（逐行核对 beta5 实现）
+- 写入路径无缺陷：`ui/NotifWhitelistScreen.kt:105-108`（总开关）、`:76-80`（单个应用 toggle）、`:170-178`（全选/清空）均直接调用 `ctx.notifWhitelistEnabled = ...` / `ctx.notifWhitelist = ...`，不存在「只改本地 remember 不写 Prefs」的路径；初始 state 来自 Prefs 同键（`:59-60`）。
+- 键与类型无缺陷：`Prefs.kt` 中 `notif_whitelist_enabled`（Boolean，默认 false）/ `notif_whitelist`（StringSet，默认空集）读写同键；读出 `.toSet()` 复制，写入 `putStringSet(v.toSet())` 新副本，不存在集合被 SharedPreferences 共享引用污染。
+- 存储内容即包名：列表项取 `ri.activityInfo.applicationInfo.packageName`（`:271-273`），与 `NotifListenerService.buildPayload()` 的 `pkg = sbn.packageName`（`:120`）同源，可字符串直接比较。
+- 过滤点位置正确：在 `LinkHub.onLocalNotification()` 内、方向判断之后、连接判断之前；`Paths.NOTIF_POST` 全工程只有一个发送点（收帧分支是接收侧）。
+- 单进程：`AndroidManifest.xml` 中 `LinkService`、`NotifListenerService` 均无 `android:process`，UI 与监听服务共用 `duallink_prefs`，不存在跨进程读写不同步。
+- 结论：**beta5 的白名单代码路径本身未见缺陷**，实测失败更可能来自方向开关、连接状态、通知监听未生效或包名不符，需要日志确认，不臆造根因。
+
+### 修复
+- `link/LinkHub.kt` 发帧处的 `session?.sendText(...)` 改为显式判空：`session` 为空时记录 `会话为空，通知未发出：<应用> pkg=<包名>` 并返回，不再打「→ 发出通知」。原写法在「已 CONNECTED 但 session 尚未挂上」时会输出「已发出」的假日志，把排查方向带偏到「对端没渲染」。
+
+### 新增诊断日志（TAG 仍为 `DualLink-Hub`）
+- `收到本机通知 pkg=<包名> app=<应用名>`（Log.d）：通知监听器确实抓到了这条通知。
+- `方向不允许，跳过：<应用> pkg=<包名> role=<角色> mirror=<镜像总开关> p2s=<主→副> s2p=<副→主>`：补全早退原因。
+- `白名单检查 pkg=<包名> 命中=<true/false> 集合=<包名列表或(空)>`：总开关打开时无论命中与否都打印，最多列 20 个包名（`WL_LOG_MAX`），超出记总数。
+- `会话为空，通知未发出：...`：连接状态与 session 不一致时的真实原因。
+
+### 硬规则遵守
+- 未改 gradle/libs.versions.toml、根 build.gradle.kts、Gradle wrapper、JDK 配置；未新增第三方依赖；未改任何 `android:exported`；BootReceiver、RSSI 安全加固、`hasBtPermissions` 守卫、beta4 媒体会话重试逻辑均未动；白名单过滤语义与 beta5 完全一致。
+- 版本：versionCode 6→7，versionName "1.1-beta5"→"1.1-beta6"。
+
+### 实测记录
+- 本版仅做编译验证（assembleDebug），未实机复测。判读方式：`adb logcat -s DualLink-Hub:D` 后按「收到本机通知 → 白名单检查 → 发出通知」三段是否齐全定位断点。
+
+
+## v1.1-beta7（versionCode 8）— 通知监听器绑定自愈
+
+### 背景（备用机 2edfbb59 实测证据）
+
+备用机（ColorOS 移植包，已 root）上通知使用权早已授予，但消息镜像一直不可用：
+
+- 授权链三层记录全部正确：`Allowed notification listeners` 含 `com.duallink.app/com.duallink.app.notif.NotifListenerService (user: 0 isPrimary: true)`；`Approved uids for user 0: [10371]`；`All notification listeners (1) enabled for current profiles` 含该组件；`/data/system/notification_policy.xml`（ABX）内也能 strings 到该 listener 记录。
+- 包与组件状态正常：`installed=true hidden=false suspended=false stopped=false enabled=0`，不在 `pm list packages -d`；service 声明与 `android.permission.BIND_NOTIFICATION_LISTENER_SERVICE` 保护权限正确；仅 user 0，无工作资料干扰。
+- 进程与链路正常：App 进程存活、MainActivity 前台、`LinkService` 前台服务在跑、蓝牙心跳 `ping/pong` 正常。
+- **断裂点在 AMS/NMS 的绑定完成阶段**：`ServiceRecord{cc1f048 u0 com.duallink.app/.notif.NotifListenerService c:android}` 的 `app=null`、`lastActivity == createTime`（创建后从未成功连接过一次）、`restartTime=--`，且该记录内**没有任何 ConnectionRecord**；`dumpsys notification` 的 `Live notification listeners` 里没有 DualLink（8 条全是系统自身），此后系统一直没有重试。
+- 用户手动关闭再开启通知使用权时，系统确实执行了 `am_kill : [0,16665,com.duallink.app,200,NotificationService--PermissionHelper]`，但终止进程后本应发生的重新绑定没有完成。
+- 对照：主力机 9e1d07a6 同 APK、同组件声明，`Live notification listeners (13)` 含该组件，`INotificationListener$Stub$Proxy@...` 实例存在 —— 说明不是 App 声明层面的问题。
+
+### 根因判断
+
+旧实现在 `instance == null` 时直接 `return false`，而备用机上绑定从未完成、实例永远是 null，于是自愈逻辑恰好把最需要自愈的场景挡在门外，形成「永远不自愈」。同时旧实现用反射取 `requestRebind`，在 API 37 上属不可靠路径。
+
+### 改动
+
+1. `notif/NotifListenerService.kt`
+   - 删除反射版 `forceRebind()`，新增 `requestRebind(ctx: Context, reason: String): Boolean`：走 API 24+ 公开静态方法 `NotificationListenerService.requestRebind(ComponentName(...))`，无需反射、**不依赖实例是否存在**。
+   - 节流：`REBIND_MIN_INTERVAL_MS = 30_000L` + `lastRebindAtMs`，同一进程最多每 30s 触发一次，被跳过时打 `重绑节流中，跳过本次触发（<reason>，距上次 Ns）`。
+   - 日志：每次真正触发打 `尝试重新绑定通知监听器（<reason>）`；调用后 1.5s 回调检查实例，打 `重新绑定结果：已连接` / `重新绑定结果：仍未连接`；异常打 `重新绑定请求异常：<类型>: <消息>`。
+   - `onListenerDisconnected` 的 3s 后重绑改调 `requestRebind(this, "onListenerDisconnected")`，不再走实例判空路径。
+2. `link/LinkHub.kt`
+   - `repairListener()` 改为 `repairListener(ctx: Context)`，转调 `NotifListenerService.requestRebind(ctx, "manual")`，按返回值提示「已请求重绑」或「被节流或失败」。
+3. `MainActivity.kt`
+   - 新增 `override fun onResume()`：`Prefs.isNotificationAccessGranted(this) && !NotifListenerService.hasInstance()` 时自动触发一次 `requestRebind(this, "onResume")`。靠内部 30s 节流避免频繁前后台切换刷爆；不满足条件不触发，无死循环。
+   - `MirrorScreen` 新增状态：`listenerAlive`（每 1.2s 轮询 `hasInstance()` 刷新，**判定只看实例是否为 null，不用权限查询代替**）、`rebindMsg`、`rebindSeq`。
+   - 「通知镜像」卡片、同步方向上方新增状态块：仅当 `notifAccess && !listenerAlive` 时显示 `通知监听未生效，消息无法镜像`，右侧 `重新绑定` 按钮点击后即时触发重绑；2.2s 后仍无实例则显示 `仍未连上，请在系统设置中关闭再开启通知使用权，或允许自启动`，成功则显示 `已重新绑定，监听器在线`。
+4. 版本：`versionCode 7 → 8`，`versionName "1.1-beta6" → "1.1-beta7"`。
+
+### 美术改造（Material 3 Expressive，并入本版本）
+
+设计参考：Google《Google in the AI Era》的 energy 视觉语言，克制版 —— 灰阶中性表面，能量只点亮链路状态与两个主按钮。本次只改美术，不改任何业务逻辑。
+
+1. 依赖与构建
+   - `gradle/libs.versions.toml`：`composeBom` `2026.02.01` → `2026.12.00`（material3 1.4.0 → 1.5.0，Compose 1.10.4 → 1.13.1）；新增 `androidx-compose-material-icons-core`（不写版本，BOM 给出 1.7.8）。
+   - `app/build.gradle.kts`：新增 `implementation(libs.androidx.compose.material.icons.core)`；`compileSdk` `release(37)` → `release(37) { minorApiLevel = 1 }`（Compose 1.13.1 的 AAR 元数据要求 compileSdk ≥ 37.1，`targetSdk` 未动）。
+2. 主题
+   - `ui/theme/Theme.kt`：改挂 `MaterialExpressiveTheme` + `MotionScheme.expressive()`，动态取色分支与函数签名不变；显式传 `colorScheme`（不传会落到 `expressiveLightColorScheme()`，深色模式会丢）。
+   - `ui/theme/Color.kt`：追加 hue-shift 静态兜底（主色电光青、辅色暖粉，surface / error 族沿用库默认），旧 `Purple*` 常量保留未删。
+   - 新增 `res/values-night/themes.xml`：修深色模式冷启动白闪（未改 manifest 与 `values/themes.xml`）。
+3. 按钮
+   - 新增 `ui/components/Buttons.kt`：`ConnectionActionRow`（监听 / 连接 / 断开）、`SegmentedChoiceRow`（单选分段）、`MediaTransportRow`（相连胶囊组）。
+   - 「本机角色」「通知方向」「媒体方向」三处 `FilterChip` → 单选分段按钮；「连接」「播放/暂停」为 primary → tertiary 渐变主按钮（全屏仅此两处）；「断开」改 error 描边；媒体三键改相连胶囊组；白名单「返回」改图标按钮；开始页「稍后设置」降为 `TextButton`；去掉按钮上硬编码的 `fontSize`。
+4. 图标
+   - material-icons-core 只有 46 个图标，缺的自绘 8 个 24dp vector（`ic_bluetooth` / `ic_link` / `ic_link_off` / `ic_pause` / `ic_skip_previous` / `ic_skip_next` / `ic_content_copy` / `ic_volume_down`），替换原 emoji 字符。
+5. 链路状态
+   - 新增 `ui/components/LinkStatus.kt`：顶部标题行与连接卡各一个状态胶囊 —— 未连接灰点、监听 / 重连呼吸脉动、连接中 `LoadingIndicator`、已连接亮一次后静止、出错红点；只用 M3 角色色，不写死色值。
+6. 动效
+   - 屏幕切换淡入淡出；权限卡满足后收起；两处「③ 单方向开关」展开 / 收起；播放 ↔ 暂停图标文案快切。规格统一取 `MaterialTheme.motionScheme` 的 spatial / effects spec。
+7. `@Preview`
+   - 连接三键、分段选择、媒体传输、状态胶囊、开关行、权限状态行各补浅色 / 深色预览；三个整屏未加（直接依赖 Context、权限启动器与 1.2s 轮询，加了会崩）。
+
+### 美术改造的验证
+
+编译 `assembleDebug` EXIT=0；**未装机验证** —— 自绘图标造型、渐变主按钮观感、脉动只在监听 / 重连时出现这三点待实机确认。
+
+### 硬规则遵守
+
+监听器自愈部分未改 `gradle/libs.versions.toml`、根 `build.gradle.kts`、settings/wrapper/Gradle/JDK 配置，未新增依赖；同版本并入的美术改造改动了 catalog（`composeBom`）、新增 `material-icons-core` 依赖并把 `compileSdk` 提到 37.1（详见上方「美术改造」小节），根 `build.gradle.kts`、settings/wrapper/Gradle/JDK 仍未改；未改任何 `android:exported`；未动 BootReceiver、RSSI、`hasBtPermissions` 守卫、beta4 媒体逻辑；白名单过滤语义与 beta5/beta6 完全一致（`LinkHub.onLocalNotification` 判断行原样保留）。
+
+### 已知局限
+
+- 若该 ROM 在 AMS 层直接拒绝来自 system 的 `bindService`（大型定制机型的后台启动管控），`requestRebind` 只能让系统重新发起一次绑定请求，**App 侧无法突破**。届时需要用户在系统设置里为 DualLink 放开自启动/后台运行，或关闭再开启通知使用权，或重启整机后再观察。
+- 自愈只解决「系统不重试」这一层，不修 ROM 缺陷本身；如果每次进程被杀后系统仍不重绑，则每次冷启动后需要一次 `onResume` 触发（已自动完成）。
+
+### 验证记录
+
+编译 `assembleDebug` EXIT=0 后覆盖安装到备用机 2edfbb59（versionCode=8 / 1.1-beta7），实测：
+
+| 观测项 | beta6（改前） | beta7（改后，force-stop 冷启动 + onResume 自愈） |
+|---|---|---|
+| `ServiceRecord.app` | `null` | `ProcessRecord{fa40f0 22295:com.duallink.app/u0a371}` |
+| `lastActivity` vs `createTime` | 完全相同（-18m39s287ms），从未建连 | `-21s186ms` vs `-28s424ms`，晚约 7s，即建连成功 |
+| `restartTime` | `--` | `-21s186ms` |
+| `Live notification listeners` | 8 条，无 DualLink | 9 条，含 `com.duallink.app/...NotifListenerService (user 0): INotificationListener$Stub$Proxy@348ef79` |
+| App 内状态 | 假在线，`instance=null` | `✅ 通知监听器已连接`、`🎵 媒体控制已就绪`、首页显示「监听器在线」 |
+
+关键日志（`TAG=DualLink-Hub`）：
+
+```
+12-10 22:30:18.399 I DualLink-Hub: ✅ 通知监听器已连接
+12-10 22:30:19.682 I DualLink-Hub: 重新绑定结果：已连接
+```
+
+另在更早一轮 force-stop 复现中抓到系统侧拦截记录与前次误报：
+
+```
+12-10 22:28:33.725 I OplusAppStartupManager: prevent start com.duallink.app, cmp {com.duallink.app/com.duallink.app.notif.NotifListenerService} by android callingUid 1000, Type bsfn, scenePriority 0
+12-10 22:28:36.354 I DualLink-Hub: 尝试重新绑定通知监听器（onResume）
+12-10 22:28:37.857 I DualLink-Hub: 重新绑定结果：仍未连接
+```
+
+由此确认两点：① 该 ROM 的 `OplusAppStartupManager` 会拦截来自 system(uid 1000) 的后台服务绑定（Type bsfn），这是「系统一直不重试」的真凶；② 系统完成 bind 存在明显延迟（该轮实际在 onResume 触发约 10s 后才绑上），只判 1.5s 会误报失败，故结果检查改为 1.5s / 3.5s / 6s / 10s 连续补检，UI 也改为「等待系统响应…」后再判定。
+
+已连接状态下再次退到后台并回到前台，未产生任何重绑日志（`!hasInstance()` 不成立），确认不会无谓重绑、不会死循环；首页「通知监听未生效，消息无法镜像」状态行也不出现。
+
+结论：**备用机绑定已恢复**，自愈能力生效；但能否长期稳定取决于该 ROM 的启动管控（见已知局限）。

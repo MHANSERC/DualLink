@@ -2,7 +2,9 @@ package com.duallink.app.notif
 
 import android.app.Notification
 import android.content.ComponentName
+import android.content.Context
 import android.os.Handler
+import android.os.SystemClock
 import android.os.Looper
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -29,20 +31,62 @@ class NotifListenerService : NotificationListenerService() {
         @Volatile
         private var instance: NotifListenerService? = null
 
+        /** 重绑节流：同一进程内最多每 30s 触发一次（onResume 频繁前后台切换也不会刷爆系统）。 */
+        private const val REBIND_MIN_INTERVAL_MS = 30_000L
+
+        @Volatile
+        private var lastRebindAtMs = 0L
+
         /**
-         * 主动请求系统重绑。返回 false 说明重绑失败（只能去系统设置里重开授权）。
+         * 主动请求系统重新绑定通知监听器。
          *
-         * 用反射而不是直接调用：requestRebind 在部分 SDK（含本项目用的 API 37）里
-         * 已不在公开方法表里，直接调用编译不过。反射失败也只是退化为手动修复，不影响主流程。
+         * 与旧实现（反射版 forceRebind）的区别：
+         * 1. 走 API 24+ 的公开静态方法 requestRebind(ComponentName)，不反射、不需要实例，
+         *    不受 API 37 隐藏方法表变化影响；旧实现反射失败时会静默返回 false。
+         * 2. **不依赖 instance**。备用机的 ServiceRecord.app=null，系统从未完成 bind，
+         *    instance 永远是 null —— 旧写法「实例为空就直接 return」恰好把最需要自愈的
+         *    场景挡在门外，等于永远不自愈。
+         *
+         * @param ctx    任意 Context（内部取 applicationContext）
+         * @param reason 触发来源，仅用于日志定位：onResume / manual / onListenerDisconnected
+         * @return true 表示重绑请求已发出；是否真的绑上要看 1.5s 后的 hasInstance()
          */
-        fun forceRebind(): Boolean {
-            val s = instance ?: return false
+        fun requestRebind(ctx: Context, reason: String): Boolean {
+            val now = SystemClock.elapsedRealtime()
+            val gap = now - lastRebindAtMs
+            if (gap in 0 until REBIND_MIN_INTERVAL_MS) {
+                LinkHub.log("重绑节流中，跳过本次触发（$reason，距上次 ${gap / 1000}s）")
+                return false
+            }
+            lastRebindAtMs = now
+            val comp = ComponentName(ctx.applicationContext, NotifListenerService::class.java)
+            LinkHub.log("尝试重新绑定通知监听器（$reason）")
             return try {
-                val m = NotificationListenerService::class.java
-                    .getMethod("requestRebind", ComponentName::class.java)
-                m.invoke(s, ComponentName(s, NotifListenerService::class.java))
+                NotificationListenerService.requestRebind(comp)
+                // 实测：ColorOS 移植包上 bind 完成有延迟（onResume 触发后约 10s 才真正绑上），
+                // 只在 1.5s 判一次会误报「仍未连接」，所以从 1.5s 起连续补检（1.5s / 3.5s / 6s / 10s），
+                // 命中即报已连接，最后一次仍为空才下「仍未连接」的结论。
+                val h = Handler(Looper.getMainLooper())
+                val gaps = longArrayOf(2000L, 2500L, 4000L)
+                var idx = 0
+                val checker = object : Runnable {
+                    override fun run() {
+                        if (instance != null) {
+                            LinkHub.log("重新绑定结果：已连接")
+                            return
+                        }
+                        if (idx < gaps.size) {
+                            h.postDelayed(this, gaps[idx])
+                            idx += 1
+                        } else {
+                            LinkHub.log("重新绑定结果：仍未连接")
+                        }
+                    }
+                }
+                h.postDelayed(checker, 1500L)
                 true
             } catch (t: Throwable) {
+                LinkHub.log("重新绑定请求异常：${t.javaClass.simpleName}: ${t.message}")
                 false
             }
         }
@@ -78,7 +122,7 @@ class NotifListenerService : NotificationListenerService() {
         LinkHub.listenerConnected = false
         LinkHub.log("⚠️ 通知监听器已断开，3s 后请求重绑")
         // 不能立刻重绑，否则会和系统的重连流程打转
-        main.postDelayed({ forceRebind() }, 3000)
+        main.postDelayed({ requestRebind(this, "onListenerDisconnected") }, 3000)
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {

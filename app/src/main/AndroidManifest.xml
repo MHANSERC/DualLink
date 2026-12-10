@@ -58,6 +58,13 @@
         <package android:name="com.samsung.android.lool" />
         <package android:name="com.samsung.android.sm" />
         <package android:name="com.hihonor.android.launcher" />
+        <!-- v1.1-beta5「消息同步应用」白名单：queryIntentActivities(MAIN + LAUNCHER) 拿本机
+             可启动应用。Android 11+ 不声明这条 intent 可见性，查询直接返回空列表（不是报错，
+             是空——容易被误判成"本机没有应用"）。不用 QUERY_ALL_PACKAGES，那个权限过宽。 -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
     </queries>
 
     <application

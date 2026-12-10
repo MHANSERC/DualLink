@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  深色模式下的窗口主题。
+  values/themes.xml 里 Theme.DualLink 继承的是 Material.Light，深色模式冷启动时窗口背景仍是浅色，
+  会白闪一下再被 Compose 接管。这里只新增 night 变体，不改 manifest、不改 values/themes.xml。
+-->
+<resources>
+
+    <style name="Theme.DualLink" parent="android:Theme.Material.NoActionBar" />
+</resources>

@@ -5,21 +5,32 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Icon
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -31,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -38,6 +50,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import com.duallink.app.m0.requiredBtPermissions
 import com.duallink.app.rom.NearbyPermGuide
+import com.duallink.app.ui.theme.DualLinkTheme
 import com.duallink.app.rom.RomGuide
 
 /**
@@ -146,7 +159,11 @@ fun StartPermissionScreen(onDone: () -> Unit) {
             Button(
                 onClick = { permLauncher.launch(requiredBtPermissions()) },
                 modifier = Modifier.fillMaxWidth()
-            ) { Text("允许查找附近的设备") }
+            ) {
+                Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("允许查找附近的设备")
+            }
         } else if (!allOk && permanentlyDenied) {
             Text(
                 "系统已不再弹窗，请到设置里手动开启",
@@ -156,10 +173,16 @@ fun StartPermissionScreen(onDone: () -> Unit) {
             Button(
                 onClick = { openError = NearbyPermGuide.openNearbyPermSettings(ctx, rom) ?: "" },
                 modifier = Modifier.fillMaxWidth()
-            ) { Text("去系统设置开启") }
+            ) {
+                Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("去系统设置开启")
+            }
         } else {
             // 已经全给了，别让用户再点一次弹窗，直接放行
             Button(onClick = onDone, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
                 Text("进入 DualLink")
             }
         }
@@ -172,7 +195,8 @@ fun StartPermissionScreen(onDone: () -> Unit) {
             )
         }
 
-        OutlinedButton(onClick = onDone, modifier = Modifier.fillMaxWidth()) {
+        // 「稍后」是全页最轻的层级，用 TextButton
+        TextButton(onClick = onDone, modifier = Modifier.fillMaxWidth()) {
             Text("稍后设置")
         }
 
@@ -194,11 +218,35 @@ private fun PermissionStateRow(name: String, granted: Boolean) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(name, style = MaterialTheme.typography.bodyMedium)
-        Text(
-            if (granted) "已授权" else "未授权",
-            style = MaterialTheme.typography.labelMedium,
-            color = if (granted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = if (granted) Icons.Filled.CheckCircle else Icons.Filled.Warning,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = if (granted) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.error
+            )
+            Text(
+                if (granted) "已授权" else "未授权",
+                style = MaterialTheme.typography.labelMedium,
+                color = if (granted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+            )
+        }
+    }
+}
+
+@Preview(name = "权限状态行 · 浅色", showBackground = true)
+@Preview(name = "权限状态行 · 深色", showBackground = true, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+private fun PermissionStateRowPreview() {
+    DualLinkTheme(dynamicColor = false) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            PermissionStateRow("附近设备（蓝牙扫描）", true)
+            PermissionStateRow("蓝牙连接", false)
+        }
     }
 }
 

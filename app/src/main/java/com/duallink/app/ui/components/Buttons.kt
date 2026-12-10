@@ -1,0 +1,328 @@
+package com.duallink.app.ui.components
+
+import android.content.res.Configuration
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import com.duallink.app.R
+import com.duallink.app.model.Role
+import com.duallink.app.ui.theme.DualLinkTheme
+
+/**
+ * energy 主按钮：primary → tertiary 渐变容器。
+ *
+ * 全屏只允许两处（「连接」与「播放/暂停」），对应设计参考里「能量只在真正有用时出现」；
+ * 两色交汇处自然出第三色，就是文中说的「1 + 1 = 3」。
+ * 禁用态退回 M3 标准禁用外观（onSurface 12% 容器 + 38% 文字），不保留渐变。
+ */
+@Composable
+private fun EnergyButton(
+    onClick: () -> Unit,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    shape: Shape = ButtonDefaults.shape,
+    contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
+    content: @Composable RowScope.() -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val container: Brush = if (enabled) {
+        Brush.linearGradient(listOf(scheme.primary, scheme.tertiary))
+    } else {
+        SolidColor(scheme.onSurface.copy(alpha = 0.12f))
+    }
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        shape = shape,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = Color.Transparent,
+            contentColor = scheme.onPrimary,
+            disabledContainerColor = Color.Transparent,
+            disabledContentColor = scheme.onSurface.copy(alpha = 0.38f),
+        ),
+        contentPadding = contentPadding,
+        modifier = modifier.background(container, shape),
+        content = content,
+    )
+}
+
+/**
+ * 连接卡三键：监听（次）/ 连接（主，energy 点亮）/ 断开（危险，error 描边）。
+ *
+ * 启用条件与点击行为全部由调用方传入，本组件不碰任何业务逻辑。
+ */
+@Composable
+fun ConnectionActionRow(
+    canListen: Boolean,
+    canConnect: Boolean,
+    onListen: () -> Unit,
+    onConnect: () -> Unit,
+    onDisconnect: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    // 三键并排还带图标，M3 默认 24dp 横向内边距会把文字挤掉，收窄到 10dp
+    val padding = PaddingValues(horizontal = 10.dp)
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        FilledTonalButton(
+            onClick = onListen,
+            enabled = canListen,
+            contentPadding = padding,
+            modifier = Modifier.weight(1f),
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_bluetooth),
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(4.dp))
+            Text("监听")
+        }
+
+        EnergyButton(
+            onClick = onConnect,
+            enabled = canConnect,
+            contentPadding = padding,
+            modifier = Modifier.weight(1f),
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_link),
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(4.dp))
+            Text("连接")
+        }
+
+        OutlinedButton(
+            onClick = onDisconnect,
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = scheme.error),
+            border = BorderStroke(1.dp, scheme.error),
+            contentPadding = padding,
+            modifier = Modifier.weight(1f),
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_link_off),
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(4.dp))
+            Text("断开")
+        }
+    }
+}
+
+/**
+ * 单选分段行：用于「本机角色」「通知方向」「媒体方向」这类「当前取值」的选择。
+ *
+ * 原来的 FilterChip 语义是「过滤标签」，这里是「当前取值」，分段按钮才是 M3 的对应组件。
+ * 不放图标：三段并排、文案已有 5 个字，再放对勾会把文字挤掉。
+ */
+@Composable
+fun <T> SegmentedChoiceRow(
+    options: List<T>,
+    selected: T?,
+    label: (T) -> String,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    SingleChoiceSegmentedButtonRow(modifier = modifier) {
+        options.forEachIndexed { index, option ->
+            SegmentedButton(
+                selected = option == selected,
+                onClick = { onSelect(option) },
+                shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
+                icon = {},
+                label = { Text(label(option), maxLines = 1) },
+            )
+        }
+    }
+}
+
+/**
+ * 媒体传输胶囊组：上一首 / 播放暂停（主，energy 点亮）/ 下一首。
+ *
+ * 形状用 SegmentedButtonDefaults.itemShape 连成一颗胶囊（两端全圆、中间小圆角），
+ * 层级靠填充区分：中间填充 primary，两侧 tonal。
+ * 播放/暂停的图标与文案随 playing 切换，用快规格 AnimatedContent —— 高频切换不该拖沓。
+ */
+@Composable
+fun MediaTransportRow(
+    playing: Boolean,
+    enabled: Boolean,
+    onPrev: () -> Unit,
+    onToggle: () -> Unit,
+    onNext: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val count = 3
+    val padding = PaddingValues(horizontal = 10.dp)
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        FilledTonalButton(
+            onClick = onPrev,
+            enabled = enabled,
+            shape = SegmentedButtonDefaults.itemShape(index = 0, count = count),
+            contentPadding = padding,
+            modifier = Modifier.weight(1f),
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_skip_previous),
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(4.dp))
+            Text("上一首")
+        }
+
+        EnergyButton(
+            onClick = onToggle,
+            enabled = enabled,
+            shape = SegmentedButtonDefaults.itemShape(index = 1, count = count),
+            contentPadding = padding,
+            modifier = Modifier.weight(1f),
+        ) {
+            // transitionSpec 不是 @Composable 作用域，spec 必须先在组合里取出来
+            val fastSpatial = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
+            val fastEffects = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+            AnimatedContent(
+                targetState = playing,
+                transitionSpec = {
+                    (scaleIn(animationSpec = fastSpatial) + fadeIn(animationSpec = fastEffects)) togetherWith
+                        (scaleOut(animationSpec = fastSpatial) + fadeOut(animationSpec = fastEffects))
+                },
+                label = "play-pause",
+            ) { isPlaying ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isPlaying) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_pause),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("暂停")
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("播放")
+                    }
+                }
+            }
+        }
+
+        FilledTonalButton(
+            onClick = onNext,
+            enabled = enabled,
+            shape = SegmentedButtonDefaults.itemShape(index = 2, count = count),
+            contentPadding = padding,
+            modifier = Modifier.weight(1f),
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_skip_next),
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(4.dp))
+            Text("下一首")
+        }
+    }
+}
+
+@Preview(name = "连接三键 · 浅色", showBackground = true)
+@Preview(name = "连接三键 · 深色", showBackground = true, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+private fun ConnectionActionRowPreview() {
+    DualLinkTheme(dynamicColor = false) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            ConnectionActionRow(
+                canListen = true,
+                canConnect = true,
+                onListen = {},
+                onConnect = {},
+                onDisconnect = {},
+            )
+            ConnectionActionRow(
+                canListen = true,
+                canConnect = false,
+                onListen = {},
+                onConnect = {},
+                onDisconnect = {},
+            )
+        }
+    }
+}
+
+@Preview(name = "分段选择 · 浅色", showBackground = true)
+@Preview(name = "分段选择 · 深色", showBackground = true, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+private fun SegmentedChoiceRowPreview() {
+    DualLinkTheme(dynamicColor = false) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SegmentedChoiceRow(
+                options = Role.entries,
+                selected = Role.PRIMARY,
+                label = { it.label },
+                onSelect = {},
+            )
+        }
+    }
+}
+
+@Preview(name = "媒体传输 · 浅色", showBackground = true)
+@Preview(name = "媒体传输 · 深色", showBackground = true, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+private fun MediaTransportRowPreview() {
+    DualLinkTheme(dynamicColor = false) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            MediaTransportRow(playing = false, enabled = true, onPrev = {}, onToggle = {}, onNext = {})
+            MediaTransportRow(playing = true, enabled = false, onPrev = {}, onToggle = {}, onNext = {})
+        }
+    }
+}

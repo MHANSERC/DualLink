@@ -6,15 +6,18 @@
 android {
     namespace = "com.duallink.app"
     compileSdk {
-        version = release(37)
+        // Compose 1.13.x 的 AAR 元数据要求 compileSdk >= 37.1（仅影响编译期可用 API，不改 targetSdk 运行时行为）
+        version = release(37) {
+            minorApiLevel = 1
+        }
     }
 
     defaultConfig {
         applicationId = "com.duallink.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 5
-        versionName = "1.1-beta4"
+        versionCode = 8
+        versionName = "1.1-beta7"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -41,6 +44,7 @@ dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.compose.material3)
+    implementation(libs.androidx.compose.material.icons.core)
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.ui.tooling.preview)

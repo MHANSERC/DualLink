@@ -11,6 +11,7 @@ import android.content.Context
 import android.content.IntentSender
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -22,6 +23,13 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -35,6 +43,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -42,7 +52,16 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.FilterChip
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -62,6 +81,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -87,6 +108,8 @@ import com.duallink.app.prefs.Prefs.mediaPreset
 import com.duallink.app.prefs.Prefs.mirrorEnabled
 import com.duallink.app.prefs.Prefs.mirrorPreset
 import com.duallink.app.prefs.Prefs.notifHaptic
+import com.duallink.app.prefs.Prefs.notifWhitelist
+import com.duallink.app.prefs.Prefs.notifWhitelistEnabled
 import com.duallink.app.prefs.Prefs.primaryControlsSecondary
 import com.duallink.app.prefs.Prefs.primaryToSecondary
 import com.duallink.app.prefs.Prefs.role
@@ -95,7 +118,13 @@ import com.duallink.app.prefs.Prefs.autoConnect
 import com.duallink.app.prefs.Prefs.lastPeerMac
 import com.duallink.app.prefs.Prefs.secondaryControlsPrimary
 import com.duallink.app.prefs.Prefs.secondaryToPrimary
+import com.duallink.app.notif.NotifListenerService
 import com.duallink.app.prefs.Prefs.startPermissionDone
+import com.duallink.app.ui.NotifWhitelistScreen
+import com.duallink.app.ui.components.ConnectionActionRow
+import com.duallink.app.ui.components.LinkStatusPill
+import com.duallink.app.ui.components.MediaTransportRow
+import com.duallink.app.ui.components.SegmentedChoiceRow
 import com.duallink.app.ui.StartPermissionScreen
 import com.duallink.app.ui.theme.DualLinkTheme
 import com.duallink.proto.MediaAction
@@ -103,6 +132,22 @@ import com.duallink.proto.MediaState
 import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
+
+    /**
+     * v1.1-beta7：通知监听器绑定自愈的自动触发点。
+     *
+     * 备用机（ColorOS 移植包）上授权链三层齐全，但 AMS 从未完成 bind（ServiceRecord.app=null），
+     * instance 永远为 null，只能靠 App 侧主动 requestRebind 推一下。
+     * 只在「权限已授予 + 还没连上」时触发，且 requestRebind 内部有 30s 节流，
+     * 前后台频繁切换不会形成死循环或刷屏。
+     */
+    override fun onResume() {
+        super.onResume()
+        if (Prefs.isNotificationAccessGranted(this) && !NotifListenerService.hasInstance()) {
+            NotifListenerService.requestRebind(this, "onResume")
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -118,22 +163,45 @@ class MainActivity : ComponentActivity() {
                     // 才发现扫描不到对端。注意 MirrorScreen 内部行为（含 LinkService.ensureRunning）
                     // 一点没动，这里只做入口切换。
                     var startDone by remember { mutableStateOf(appCtx.startPermissionDone) }
-                    if (!startDone) {
-                        StartPermissionScreen(
-                            onDone = {
-                                appCtx.startPermissionDone = true
-                                startDone = true
-                            }
-                        )
-                    } else {
-                        MirrorScreen(
-                            // 主页「打开权限引导」：把首启标记复位再切回开始界面，
-                            // 保证「稍后设置」之后随时能重新进引导
-                            onOpenPermissionGuide = {
-                                appCtx.startPermissionDone = false
-                                startDone = false
-                            }
-                        )
+                    // 消息同步白名单页（v1.1-beta5）：整机只有「开始界面 / 主页 / 白名单」三页，
+                    // 用 Compose 状态切换就够了，不为了这点导航引入 Navigation 库。
+                    var whitelistOpen by remember { mutableStateOf(false) }
+                    // 屏幕切换只做淡入淡出（方案 §6.5：工具型 App 不给方向暗示）
+                    val screen = when {
+                        !startDone -> 0
+                        whitelistOpen -> 1
+                        else -> 2
+                    }
+                    // transitionSpec 不是 @Composable 作用域，spec 先在组合里取出来
+                    val screenEffects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
+                    AnimatedContent(
+                        targetState = screen,
+                        transitionSpec = {
+                            fadeIn(animationSpec = screenEffects) togetherWith
+                                fadeOut(animationSpec = screenEffects)
+                        },
+                        label = "screen-switch",
+                    ) { target ->
+                        when (target) {
+                            0 -> StartPermissionScreen(
+                                onDone = {
+                                    appCtx.startPermissionDone = true
+                                    startDone = true
+                                }
+                            )
+
+                            1 -> NotifWhitelistScreen(onBack = { whitelistOpen = false })
+
+                            else -> MirrorScreen(
+                                // 主页「打开权限引导」：把首启标记复位再切回开始界面，
+                                // 保证「稍后设置」之后随时能重新进引导
+                                onOpenPermissionGuide = {
+                                    appCtx.startPermissionDone = false
+                                    startDone = false
+                                },
+                                onOpenWhitelist = { whitelistOpen = true }
+                            )
+                        }
                     }
                 }
             }
@@ -142,7 +210,10 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun MirrorScreen(onOpenPermissionGuide: () -> Unit = {}) {
+fun MirrorScreen(
+    onOpenPermissionGuide: () -> Unit = {},
+    onOpenWhitelist: () -> Unit = {}
+) {
     val ctx = LocalContext.current
     val main = remember { Handler(Looper.getMainLooper()) }
     val adapter = remember { ctx.getSystemService(BluetoothManager::class.java)?.adapter }
@@ -162,8 +233,38 @@ fun MirrorScreen(onOpenPermissionGuide: () -> Unit = {}) {
     var s2p by remember { mutableStateOf(ctx.secondaryToPrimary) }
     // 收到镜像通知时本机是否震动（本机意愿，不同步对端）
     var haptic by remember { mutableStateOf(ctx.notifHaptic) }
+    // 消息同步白名单状态（v1.1-beta5）：只用于主页卡片显示，由下面的轮询刷新
+    var wlEnabled by remember { mutableStateOf(ctx.notifWhitelistEnabled) }
+    var wlCount by remember { mutableStateOf(ctx.notifWhitelist.size) }
     var postNotifOk by remember { mutableStateOf(postNotificationsGranted(ctx)) }
     var listenerOk by remember { mutableStateOf(LinkHub.listenerConnected) }
+    // v1.1-beta7：监听器「授权在、实例为 null」= 假在线。状态判定只看实例是否为空，
+    // 不用权限查询糊弄——备用机权限查询永远返回已授予，但监听器根本没绑上。
+    var listenerAlive by remember { mutableStateOf(NotifListenerService.hasInstance()) }
+    var rebindMsg by remember { mutableStateOf("") }
+    var rebindSeq by remember { mutableStateOf(0) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            listenerAlive = NotifListenerService.hasInstance()
+            delay(1200)
+        }
+    }
+    LaunchedEffect(rebindSeq) {
+        if (rebindSeq == 0) return@LaunchedEffect
+        delay(2200)
+        if (NotifListenerService.hasInstance()) {
+            rebindMsg = "已重新绑定，监听器在线"
+            return@LaunchedEffect
+        }
+        // 实测系统 bind 完成有约 10s 延迟，先给「等待中」，6s 后再下结论，避免误报失败。
+        rebindMsg = "已发出重绑请求，等待系统响应…"
+        delay(6000)
+        rebindMsg = if (NotifListenerService.hasInstance()) {
+            "已重新绑定，监听器在线"
+        } else {
+            "仍未连上，请在系统设置中关闭再开启通知使用权，或允许自启动"
+        }
+    }
     var peerLine by remember { mutableStateOf("") }
     var rtt by remember { mutableStateOf(-1L) }
     var cdmSummary by remember { mutableStateOf("") }
@@ -227,6 +328,9 @@ fun MirrorScreen(onOpenPermissionGuide: () -> Unit = {}) {
             preset = ctx.mirrorPreset
             p2s = ctx.primaryToSecondary
             s2p = ctx.secondaryToPrimary
+            // 白名单是本机意愿、只在本机改，但改完要退回来才看得到，所以一起轮询刷新
+            wlEnabled = ctx.notifWhitelistEnabled
+            wlCount = ctx.notifWhitelist.size
             delay(1200)
         }
     }
@@ -267,7 +371,15 @@ fun MirrorScreen(onOpenPermissionGuide: () -> Unit = {}) {
             .padding(horizontal = 14.dp)
             .padding(top = 38.dp, bottom = 12.dp)
     ) {
-        Text("DualLink · M0", style = MaterialTheme.typography.titleLarge)
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("DualLink · M0", style = MaterialTheme.typography.titleLarge)
+            // 顶部状态胶囊（方案 §6.3「App 名 + 连接状态胶囊」）：energy 只点亮这一处
+            LinkStatusPill(state = linkState, label = stateText(linkState))
+        }
         Text(
             "状态：${stateText(linkState)} ｜ 本机：${btName(adapter)}",
             style = MaterialTheme.typography.bodySmall,
@@ -282,7 +394,15 @@ fun MirrorScreen(onOpenPermissionGuide: () -> Unit = {}) {
         )
 
         // ---------------- 权限 ----------------
-        if (!granted || !notifAccess || !postNotifOk) {
+        // 三项权限都满足后整卡退场：条件已满足，提示就不该继续占位
+        AnimatedVisibility(
+            visible = !granted || !notifAccess || !postNotifOk,
+            enter = fadeIn(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()) +
+                expandVertically(animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec()),
+            exit = fadeOut(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()) +
+                shrinkVertically(animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec()),
+            label = "permission-card",
+        ) {
             Spacer(Modifier.height(8.dp))
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -291,7 +411,11 @@ fun MirrorScreen(onOpenPermissionGuide: () -> Unit = {}) {
                         Button(
                             onClick = { btPermLauncher.launch(requiredBtPermissions()) },
                             modifier = Modifier.fillMaxWidth()
-                        ) { Text("授予蓝牙权限") }
+                        ) {
+                            Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("授予蓝牙权限")
+                        }
                     }
                     if (!notifAccess) {
                         Button(
@@ -305,7 +429,11 @@ fun MirrorScreen(onOpenPermissionGuide: () -> Unit = {}) {
                                 }
                             },
                             modifier = Modifier.fillMaxWidth()
-                        ) { Text("开启通知使用权（读通知必需）") }
+                        ) {
+                            Icon(Icons.Filled.Notifications, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("开启通知使用权（读通知必需）")
+                        }
                     }
                     if (!postNotifOk) {
                         Button(
@@ -315,14 +443,22 @@ fun MirrorScreen(onOpenPermissionGuide: () -> Unit = {}) {
                                 }
                             },
                             modifier = Modifier.fillMaxWidth()
-                        ) { Text("允许发送通知（镜像必需）") }
+                        ) {
+                            Icon(Icons.Filled.Notifications, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("允许发送通知（镜像必需）")
+                        }
                     }
                     // 权限被永久拒绝（或当初点了「稍后设置」）时的回头路：重新进「开始界面」，
                     // 按本机 ROM 给出精确路径与深链
                     OutlinedButton(
                         onClick = onOpenPermissionGuide,
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text("打开权限引导") }
+                    ) {
+                        Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("打开权限引导")
+                    }
                 }
             }
         }
@@ -337,7 +473,7 @@ fun MirrorScreen(onOpenPermissionGuide: () -> Unit = {}) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("连接", style = MaterialTheme.typography.labelLarge)
-                    Text(stateText(linkState), style = MaterialTheme.typography.labelSmall)
+                    LinkStatusPill(state = linkState, label = stateText(linkState))
                 }
 
                 LazyColumn(Modifier.heightIn(max = 112.dp)) {
@@ -361,27 +497,13 @@ fun MirrorScreen(onOpenPermissionGuide: () -> Unit = {}) {
                     }
                 }
 
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Button(
-                        onClick = { LinkService.listen(ctx) },
-                        enabled = granted && linkState != LinkState.CONNECTED,
-                        modifier = Modifier.weight(1f)
-                    ) { Text("监听", fontSize = 12.sp) }
-
-                    Button(
-                        onClick = { selected?.let { LinkService.connect(ctx, it) } },
-                        enabled = granted && selected != null && linkState != LinkState.CONNECTED,
-                        modifier = Modifier.weight(1f)
-                    ) { Text("连接", fontSize = 12.sp) }
-
-                    OutlinedButton(
-                        onClick = { LinkService.disconnect(ctx) },
-                        modifier = Modifier.weight(1f)
-                    ) { Text("断开", fontSize = 12.sp) }
-                }
+                ConnectionActionRow(
+                    canListen = granted && linkState != LinkState.CONNECTED,
+                    canConnect = granted && selected != null && linkState != LinkState.CONNECTED,
+                    onListen = { LinkService.listen(ctx) },
+                    onConnect = { selected?.let { LinkService.connect(ctx, it) } },
+                    onDisconnect = { LinkService.disconnect(ctx) }
+                )
             }
         }
 
@@ -470,7 +592,7 @@ fun MirrorScreen(onOpenPermissionGuide: () -> Unit = {}) {
                         }
                     },
                     modifier = Modifier.fillMaxWidth()
-                ) { Text("关联对端设备（CDM，可选）", fontSize = 11.sp) }
+                ) { Text("关联对端设备（CDM，可选）") }
                 Text(
                     // 注意括号：`"a" + if (c) "x" else "y" + "z"` 会把 "z" 只接到 else 分支上
                     "自动重连：" + (if (ctx.autoConnect) "开" else "关") +
@@ -518,9 +640,9 @@ fun MirrorScreen(onOpenPermissionGuide: () -> Unit = {}) {
                             RomGuide.openBestSettings(ctx, guide)?.let { LinkHub.log(it) }
                         },
                         modifier = Modifier.weight(1f)
-                    ) { Text("去开启后台权限", fontSize = 11.sp) }
+                    ) { Text("去开启后台权限") }
 
-                    OutlinedButton(
+                    FilledTonalButton(
                         onClick = {
                             runCatching {
                                 ctx.startActivity(RomGuide.requestIgnoreBatteryOptimization(ctx))
@@ -529,7 +651,7 @@ fun MirrorScreen(onOpenPermissionGuide: () -> Unit = {}) {
                             }
                         },
                         modifier = Modifier.weight(1f)
-                    ) { Text("忽略电池优化", fontSize = 11.sp) }
+                    ) { Text("忽略电池优化") }
                 }
             }
         }
@@ -565,7 +687,7 @@ fun MirrorScreen(onOpenPermissionGuide: () -> Unit = {}) {
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Button(
+                    FilledTonalButton(
                         onClick = {
                             val report = CompatReport.build(ctx)
                             val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -579,14 +701,22 @@ fun MirrorScreen(onOpenPermissionGuide: () -> Unit = {}) {
                             }
                         },
                         modifier = Modifier.weight(1f)
-                    ) { Text("复制报告", fontSize = 11.sp) }
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_content_copy),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("复制报告")
+                    }
 
                     OutlinedButton(
                         onClick = {
                             RomGuide.openBestSettings(ctx, guide)?.let { LinkHub.log(it) }
                         },
                         modifier = Modifier.weight(1f)
-                    ) { Text("打开后台设置", fontSize = 11.sp) }
+                    ) { Text("打开后台设置") }
                 }
             }
         }
@@ -601,32 +731,29 @@ fun MirrorScreen(onOpenPermissionGuide: () -> Unit = {}) {
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Role.entries.forEach { r ->
-                        FilterChip(
-                            selected = myRole == r,
-                            onClick = {
-                                if (myRole != r) {
-                                    val oldP2s = p2s
-                                    val oldS2p = s2p
-                                    myRole = r
-                                    ctx.role = r
-                                    // 主副对调后，「主力→备用」指向的是另一台机器了。为了保持实际的
-                                    // 通知流向不变，这里把两个单方向开关翻转一次，再连带角色一起推给对端。
-                                    p2s = oldS2p
-                                    s2p = oldP2s
-                                    ctx.primaryToSecondary = p2s
-                                    ctx.secondaryToPrimary = s2p
-                                    ctx.directionOverridden = true
-                                    preset = switchesToPreset(p2s, s2p)
-                                    ctx.mirrorPreset = preset
-                                    LinkHub.pushDirectionConfig(ctx)
-                                }
-                            },
-                            label = { Text(r.label, fontSize = 12.sp) }
-                        )
+                SegmentedChoiceRow(
+                    options = Role.entries,
+                    selected = myRole,
+                    label = { it.label },
+                    onSelect = { r ->
+                        if (myRole != r) {
+                            val oldP2s = p2s
+                            val oldS2p = s2p
+                            myRole = r
+                            ctx.role = r
+                            // 主副对调后，「主力→备用」指向的是另一台机器了。为了保持实际的
+                            // 通知流向不变，这里把两个单方向开关翻转一次，再连带角色一起推给对端。
+                            p2s = oldS2p
+                            s2p = oldP2s
+                            ctx.primaryToSecondary = p2s
+                            ctx.secondaryToPrimary = s2p
+                            ctx.directionOverridden = true
+                            preset = switchesToPreset(p2s, s2p)
+                            ctx.mirrorPreset = preset
+                            LinkHub.pushDirectionConfig(ctx)
+                        }
                     }
-                }
+                )
             }
         }
 
@@ -657,53 +784,87 @@ fun MirrorScreen(onOpenPermissionGuide: () -> Unit = {}) {
                     )
                 }
 
+                // v1.1-beta7：通知监听「假在线」状态行 —— 只在权限已授予、但监听器实例仍为 null 时出现。
+                if (notifAccess && !listenerAlive) {
+                    Text(
+                        "通知监听未生效，消息无法镜像",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            if (rebindMsg.isBlank()) "授权已给，但系统没有真正绑定监听器" else rebindMsg,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                        )
+                        OutlinedButton(onClick = {
+                            rebindMsg = "已请求重绑，等待系统响应…"
+                            rebindSeq += 1
+                            NotifListenerService.requestRebind(ctx, "manual")
+                        }) { Text("重新绑定", fontSize = 12.sp) }
+                    }
+                }
+
                 Text(
                     "② 同步方向",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(
+                SegmentedChoiceRow(
+                    options = listOf(
                         MirrorPreset.PRIMARY_TO_SECONDARY,
                         MirrorPreset.SECONDARY_TO_PRIMARY,
                         MirrorPreset.BOTH,
-                    ).forEach { p ->
-                        FilterChip(
-                            selected = preset == p,
-                            onClick = {
-                                preset = p
-                                ctx.mirrorPreset = p
-                                ctx.directionOverridden = true
-                                p2s = ctx.primaryToSecondary
-                                s2p = ctx.secondaryToPrimary
-                                LinkHub.pushDirectionConfig(ctx)
-                            },
-                            label = { Text(p.label, fontSize = 12.sp) }
-                        )
+                    ),
+                    selected = preset,
+                    label = { it.label },
+                    onSelect = { p ->
+                        preset = p
+                        ctx.mirrorPreset = p
+                        ctx.directionOverridden = true
+                        p2s = ctx.primaryToSecondary
+                        s2p = ctx.secondaryToPrimary
+                        LinkHub.pushDirectionConfig(ctx)
                     }
-                }
+                )
 
-                if (preset == MirrorPreset.BOTH) {
-                    Text(
-                        "③ 单方向开关",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    SwitchRow("主力机 → 备用机", p2s) {
-                        p2s = it
-                        ctx.primaryToSecondary = it
-                        ctx.directionOverridden = true
-                        preset = switchesToPreset(p2s, s2p)
-                        ctx.mirrorPreset = preset
-                        LinkHub.pushDirectionConfig(ctx)
-                    }
-                    SwitchRow("备用机 → 主力机", s2p) {
-                        s2p = it
-                        ctx.secondaryToPrimary = it
-                        ctx.directionOverridden = true
-                        preset = switchesToPreset(p2s, s2p)
-                        ctx.mirrorPreset = preset
-                        LinkHub.pushDirectionConfig(ctx)
+                // 选到「双向」才展开单方向开关：展开=出现更多控制，收起=配置已简化
+                AnimatedVisibility(
+                    visible = preset == MirrorPreset.BOTH,
+                    enter = fadeIn(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()) +
+                        expandVertically(animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec()),
+                    exit = fadeOut(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()) +
+                        shrinkVertically(animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec()),
+                    label = "mirror-both-switches",
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text(
+                            "③ 单方向开关",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        SwitchRow("主力机 → 备用机", p2s) {
+                            p2s = it
+                            ctx.primaryToSecondary = it
+                            ctx.directionOverridden = true
+                            preset = switchesToPreset(p2s, s2p)
+                            ctx.mirrorPreset = preset
+                            LinkHub.pushDirectionConfig(ctx)
+                        }
+                        SwitchRow("备用机 → 主力机", s2p) {
+                            s2p = it
+                            ctx.secondaryToPrimary = it
+                            ctx.directionOverridden = true
+                            preset = switchesToPreset(p2s, s2p)
+                            ctx.mirrorPreset = preset
+                            LinkHub.pushDirectionConfig(ctx)
+                        }
                     }
                 }
 
@@ -723,6 +884,38 @@ fun MirrorScreen(onOpenPermissionGuide: () -> Unit = {}) {
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary
                 )
+            }
+        }
+
+        // ---------------- 消息同步应用白名单（v1.1-beta5）----------------
+        // 只决定「哪些应用的通知发给对端」，本机通知栏照旧；开关关闭时行为等同 beta4。
+        Spacer(Modifier.height(8.dp))
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text("消息同步应用", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            "选择哪些应用的通知才镜像到另一台手机",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Text(
+                        if (wlEnabled) "仅同步所选 $wlCount 个" else "全部同步",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                FilledTonalButton(onClick = onOpenWhitelist, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("选择要同步的应用")
+                }
             }
         }
 
@@ -764,28 +957,14 @@ fun MirrorScreen(onOpenPermissionGuide: () -> Unit = {}) {
                     style = MaterialTheme.typography.bodySmall
                 )
 
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    val canControl = linkState == LinkState.CONNECTED &&
-                        mayControlPeer(myRole, mediaOn, mP2s, mS2p)
-                    OutlinedButton(
-                        onClick = { LinkHub.sendMediaCmd(ctx, MediaAction.PREV) },
-                        modifier = Modifier.weight(1f),
-                        enabled = canControl
-                    ) { Text("⏮ 上一首", fontSize = 10.sp) }
-                    Button(
-                        onClick = { LinkHub.sendMediaCmd(ctx, MediaAction.TOGGLE) },
-                        modifier = Modifier.weight(1f),
-                        enabled = canControl
-                    ) { Text(if (peerMediaState.playing) "⏸ 暂停" else "▶ 播放", fontSize = 10.sp) }
-                    OutlinedButton(
-                        onClick = { LinkHub.sendMediaCmd(ctx, MediaAction.NEXT) },
-                        modifier = Modifier.weight(1f),
-                        enabled = canControl
-                    ) { Text("下一首 ⏭", fontSize = 10.sp) }
-                }
+                MediaTransportRow(
+                    playing = peerMediaState.playing,
+                    enabled = linkState == LinkState.CONNECTED &&
+                        mayControlPeer(myRole, mediaOn, mP2s, mS2p),
+                    onPrev = { LinkHub.sendMediaCmd(ctx, MediaAction.PREV) },
+                    onToggle = { LinkHub.sendMediaCmd(ctx, MediaAction.TOGGLE) },
+                    onNext = { LinkHub.sendMediaCmd(ctx, MediaAction.NEXT) }
+                )
 
                 // 音量：调的是**对端手机的媒体音量**（系统音频流），不是播放器内部的音量条。
                 // 只在拖动结束时发命令 —— 拖动中每帧都发会把链路打满，而系统音量档位本来就很粗，
@@ -803,7 +982,12 @@ fun MirrorScreen(onOpenPermissionGuide: () -> Unit = {}) {
                 ) {
                     val canSetVolume = linkState == LinkState.CONNECTED &&
                         mayControlPeer(myRole, mediaOn, mP2s, mS2p)
-                    Text("🔈", fontSize = 10.sp)
+                    Icon(
+                        painter = painterResource(R.drawable.ic_volume_down),
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     Slider(
                         value = volDraft,
                         onValueChange = { volDraft = it },
@@ -822,48 +1006,54 @@ fun MirrorScreen(onOpenPermissionGuide: () -> Unit = {}) {
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(
+                SegmentedChoiceRow(
+                    options = listOf(
                         MediaPreset.PRIMARY_CONTROLS_SECONDARY,
                         MediaPreset.SECONDARY_CONTROLS_PRIMARY,
                         MediaPreset.BOTH,
-                    ).forEach { p ->
-                        FilterChip(
-                            selected = mediaPresetState == p,
-                            onClick = {
-                                mediaPresetState = p
-                                ctx.mediaPreset = p
-                                ctx.mediaDirectionOverridden = true
-                                mP2s = ctx.primaryControlsSecondary
-                                mS2p = ctx.secondaryControlsPrimary
-                                LinkHub.pushMediaDirectionConfig(ctx)
-                            },
-                            label = { Text(p.label, fontSize = 11.sp) }
-                        )
+                    ),
+                    selected = mediaPresetState,
+                    label = { it.label },
+                    onSelect = { p ->
+                        mediaPresetState = p
+                        ctx.mediaPreset = p
+                        ctx.mediaDirectionOverridden = true
+                        mP2s = ctx.primaryControlsSecondary
+                        mS2p = ctx.secondaryControlsPrimary
+                        LinkHub.pushMediaDirectionConfig(ctx)
                     }
-                }
+                )
 
-                if (mediaPresetState == MediaPreset.BOTH) {
-                    Text(
-                        "③ 单方向开关",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    SwitchRow("主力机可控制备用机", mP2s) {
-                        mP2s = it
-                        ctx.primaryControlsSecondary = it
-                        ctx.mediaDirectionOverridden = true
-                        mediaPresetState = mediaSwitchesToPreset(mP2s, mS2p)
-                        ctx.mediaPreset = mediaPresetState
-                        LinkHub.pushMediaDirectionConfig(ctx)
-                    }
-                    SwitchRow("备用机可控制主力机", mS2p) {
-                        mS2p = it
-                        ctx.secondaryControlsPrimary = it
-                        ctx.mediaDirectionOverridden = true
-                        mediaPresetState = mediaSwitchesToPreset(mP2s, mS2p)
-                        ctx.mediaPreset = mediaPresetState
-                        LinkHub.pushMediaDirectionConfig(ctx)
+                AnimatedVisibility(
+                    visible = mediaPresetState == MediaPreset.BOTH,
+                    enter = fadeIn(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()) +
+                        expandVertically(animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec()),
+                    exit = fadeOut(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()) +
+                        shrinkVertically(animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec()),
+                    label = "media-both-switches",
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text(
+                            "③ 单方向开关",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        SwitchRow("主力机可控制备用机", mP2s) {
+                            mP2s = it
+                            ctx.primaryControlsSecondary = it
+                            ctx.mediaDirectionOverridden = true
+                            mediaPresetState = mediaSwitchesToPreset(mP2s, mS2p)
+                            ctx.mediaPreset = mediaPresetState
+                            LinkHub.pushMediaDirectionConfig(ctx)
+                        }
+                        SwitchRow("备用机可控制主力机", mS2p) {
+                            mS2p = it
+                            ctx.secondaryControlsPrimary = it
+                            ctx.mediaDirectionOverridden = true
+                            mediaPresetState = mediaSwitchesToPreset(mP2s, mS2p)
+                            ctx.mediaPreset = mediaPresetState
+                            LinkHub.pushMediaDirectionConfig(ctx)
+                        }
                     }
                 }
 
@@ -904,15 +1094,21 @@ fun MirrorScreen(onOpenPermissionGuide: () -> Unit = {}) {
         ) {
             Text("日志", style = MaterialTheme.typography.labelSmall)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedButton(onClick = { LinkHub.repairListener() }) {
-                    Text("修复监听", fontSize = 11.sp)
+                FilledTonalButton(onClick = { LinkHub.repairListener(ctx) }) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("修复监听")
                 }
                 OutlinedButton(
                     onClick = {
                         logs.clear()
                         LinkHub.clearLog()
                     }
-                ) { Text("清空", fontSize = 11.sp) }
+                ) {
+                    Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("清空")
+                }
             }
         }
         Box(
@@ -1042,4 +1238,16 @@ private fun btName(a: android.bluetooth.BluetoothAdapter?): String = try {
     a?.name ?: "无蓝牙"
 } catch (e: SecurityException) {
     "蓝牙（未授权）"
+}
+
+@Preview(name = "开关行 · 浅色", showBackground = true)
+@Preview(name = "开关行 · 深色", showBackground = true, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+private fun SwitchRowPreview() {
+    DualLinkTheme(dynamicColor = false) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            SwitchRow("主力机 → 备用机", true) {}
+            SwitchRow("收到镜像通知时震动", false) {}
+        }
+    }
 }

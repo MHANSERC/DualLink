@@ -32,6 +32,12 @@ object Prefs {
     // 只决定要不要再自动进引导页，不代表权限一定已授予——权限状态每次进页面实时查。
     private const val K_START_PERM_DONE = "start_permission_done"
 
+    // 消息同步白名单（v1.1-beta5）：只把用户勾选的应用通知镜像给对端。
+    // 默认关闭 —— 升级上来的用户行为不变（仍是全量镜像）。
+    // 单端意愿，不同步对端（发不发由本机决定，对端只在收帧时按镜像开关处理）。
+    private const val K_NOTIF_WHITELIST_ENABLED = "notif_whitelist_enabled"
+    private const val K_NOTIF_WHITELIST = "notif_whitelist"
+
     // 音乐控制（§5.8）——刻意用独立的一组键，不复用通知那套
     private const val K_MEDIA_ENABLED = "media_enabled"
     private const val K_MEDIA_PRESET = "media_preset"
@@ -156,4 +162,26 @@ object Prefs {
     var Context.startPermissionDone: Boolean
         get() = sp(this).getBoolean(K_START_PERM_DONE, false)
         set(v) = sp(this).edit().putBoolean(K_START_PERM_DONE, v).apply()
+
+    // ---- 消息同步白名单（v1.1-beta5）----
+
+    /**
+     * 是否「仅同步所选应用」。
+     *
+     * 默认 **false**：老用户升级上来行为完全不变（全量镜像）。这是刻意的——
+     * 一条通知该不该发是用户隐私相关决定，不能让升级动作替用户做。
+     */
+    var Context.notifWhitelistEnabled: Boolean
+        get() = sp(this).getBoolean(K_NOTIF_WHITELIST_ENABLED, false)
+        set(v) = sp(this).edit().putBoolean(K_NOTIF_WHITELIST_ENABLED, v).apply()
+
+    /**
+     * 白名单包名集合，默认空。
+     *
+     * 必须**复制一份**再交给调用方：SharedPreferences 返回的 Set 不允许修改，
+     * 而且直接持有会和内部缓存共享引用，后续 mutate 会绕开 commit 语义。
+     */
+    var Context.notifWhitelist: Set<String>
+        get() = (sp(this).getStringSet(K_NOTIF_WHITELIST, null) ?: emptySet()).toSet()
+        set(v) = sp(this).edit().putStringSet(K_NOTIF_WHITELIST, v.toSet()).apply()
 }

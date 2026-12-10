@@ -19,6 +19,8 @@ import com.duallink.app.prefs.Prefs.mediaDirectionOverridden
 import com.duallink.app.prefs.Prefs.mediaEnabled
 import com.duallink.app.prefs.Prefs.mediaPreset
 import com.duallink.app.prefs.Prefs.mirrorEnabled
+import com.duallink.app.prefs.Prefs.notifWhitelist
+import com.duallink.app.prefs.Prefs.notifWhitelistEnabled
 import com.duallink.app.prefs.Prefs.mirrorPreset
 import com.duallink.app.prefs.Prefs.directionOverridden
 import com.duallink.app.prefs.Prefs.lastPeerId
@@ -50,6 +52,9 @@ object LinkHub {
     private const val TAG = "DualLink-Hub"
     private const val LOG_MAX = 200
     private const val DEDUP_MAX = 500
+
+    /** 白名单诊断日志里最多列出多少个包名，防止用户勾了几百个应用时把日志刷爆。 */
+    private const val WL_LOG_MAX = 20
 
     @Volatile
     private var appCtx: Context? = null
@@ -361,16 +366,58 @@ object LinkHub {
         val p2s = ctx.primaryToSecondary
         val s2p = ctx.secondaryToPrimary
 
+        // 诊断锚点（v1.1-beta6）：这一行是「通知监听器是否真的抓到了这条通知」的唯一证据。
+        // logcat 里没有它，说明根本没走到这里（通知使用权没给 / 监听服务被杀 / 被 buildPayload 过滤）。
+        Log.d(TAG, "收到本机通知 pkg=${p.pkg} app=${p.app}")
+
         if (!shouldSendNotification(role, enabled, p2s, s2p)) {
-            Log.d(TAG, "方向不允许，跳过：${p.app}")
+            // 早退原因必须打全：镜像总开关、角色、两个方向开关，缺一个就会让用户误判成白名单失效
+            Log.d(
+                TAG,
+                "方向不允许，跳过：${p.app} pkg=${p.pkg} role=${role.name} " +
+                    "mirror=$enabled p2s=$p2s s2p=$s2p"
+            )
             return
         }
+
+        // ---- 消息同步白名单（v1.1-beta5）----
+        // 这里是「一条通知从收到到发出」唯一的收口点：NotifListenerService 组好帧后
+        // 只会走 onLocalNotification，真正的发帧就在下面一行 sendText。
+        // 放在方向判断之后：方向不允许时连"该不该发"都不用问，日志也不会被白名单刷屏。
+        // 消除帧（onLocalNotificationRemoved）**不过滤**：对端 cancel 是幂等的，
+        // 且没发出去过的通知对端本来就没有，改了反而会动到既有的消除同步逻辑。
+        if (ctx.notifWhitelistEnabled) {
+            // 每次都重新读 Prefs，不吃快照：UI 侧刚勾完立刻发通知也能拿到最新集合
+            val wl = ctx.notifWhitelist
+            val hit = p.pkg in wl
+            val shown = if (wl.size <= WL_LOG_MAX) {
+                wl.sorted().joinToString(",")
+            } else {
+                wl.sorted().take(WL_LOG_MAX).joinToString(",") + ",...(共 ${wl.size} 个)"
+            }
+            // v1.1-beta6 诊断日志：无论命中与否都打一行，
+            // 一眼就能区分「UI 没勾上 / 集合没落盘」「包名对不上」「白名单根本没生效」
+            log("白名单检查 pkg=${p.pkg} 命中=$hit 集合=${if (wl.isEmpty()) "(空)" else shown}")
+            if (!hit) {
+                log("应用 ${p.pkg} 不在消息同步白名单，跳过镜像")
+                return
+            }
+        }
+
         if (state != LinkState.CONNECTED) {
             Log.d(TAG, "未连接，跳过：${p.app}")
             return
         }
 
-        session?.sendText(Paths.NOTIF_POST, p.toJson())
+        val s = session
+        if (s == null) {
+            // v1.1-beta6 修正：这里原本是 session?.sendText(...) 后无条件打「发出通知」，
+            // 连接状态已 CONNECTED 但 session 还没挂上时会打出「发出去了」的假日志 ——
+            // 排查时会被误导成「对端没渲染」。现在会话为空直接记录真实原因。
+            log("会话为空，通知未发出：${p.app} pkg=${p.pkg}")
+            return
+        }
+        s.sendText(Paths.NOTIF_POST, p.toJson())
         log("→ 发出通知 ${p.app}：${p.title}｜${p.text.take(20)}")
     }
 
@@ -531,10 +578,13 @@ object LinkHub {
      *
      * 实测 HyperOS 上会出现：授权位有、ServiceRecord 有，但 live listener 列表里没有，
      * onNotificationPosted 永不触发。requestRebind() 是官方提供的重绑手段（API 24+）。
+     *
+     * v1.1-beta7：改为走 NotifListenerService.requestRebind(ctx, ...)，不再依赖监听器实例
+     * 是否存在（备用机上实例恒为 null，旧实现那样先判实例就直接失败），内部有 30s 节流。
      */
-    fun repairListener() {
-        val ok = NotifListenerService.forceRebind()
-        log(if (ok) "已请求重绑通知监听器" else "监听器实例不存在，无法重绑（请到系统设置里关掉再打开通知使用权）")
+    fun repairListener(ctx: Context) {
+        val ok = NotifListenerService.requestRebind(ctx, "manual")
+        log(if (ok) "已请求重绑通知监听器" else "重绑请求被节流或失败（30s 内只能触发一次）")
     }
 
     fun roleOf(ctx: Context): Role = ctx.role
