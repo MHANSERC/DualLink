@@ -1,0 +1,136 @@
+package com.duallink.app.prefs
+
+import android.content.Context
+import com.duallink.app.model.MediaPreset
+import com.duallink.app.model.MirrorPreset
+import com.duallink.app.model.Role
+import com.duallink.app.model.toMediaSwitches
+import com.duallink.app.model.toSwitches
+
+/**
+ * 本地配置（方案 §5.6.5 LocalConfig 的子集）。
+ * M0 阶段用 SharedPreferences，正式版换 DataStore。
+ */
+object Prefs {
+
+    private const val NAME = "duallink_prefs"
+    private const val K_ROLE = "role"
+    private const val K_MIRROR = "mirror_enabled"
+    private const val K_PRESET = "mirror_preset"
+    private const val K_P2S = "p2s"
+    private const val K_S2P = "s2p"
+    private const val K_OVERRIDDEN = "direction_overridden"
+    private const val K_PEER_MAC = "peer_mac"
+    private const val K_PEER_ID = "peer_device_id"
+    private const val K_AUTO_CONNECT = "auto_connect"
+
+    // 音乐控制（§5.8）——刻意用独立的一组键，不复用通知那套
+    private const val K_MEDIA_ENABLED = "media_enabled"
+    private const val K_MEDIA_PRESET = "media_preset"
+    private const val K_MEDIA_P2S = "media_p2s"
+    private const val K_MEDIA_S2P = "media_s2p"
+    private const val K_MEDIA_OVERRIDDEN = "media_direction_overridden"
+
+    private fun sp(ctx: Context) = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+
+    var Context.role: Role
+        get() = runCatching {
+            Role.valueOf(sp(this).getString(K_ROLE, Role.PRIMARY.name)!!)
+        }.getOrDefault(Role.PRIMARY)
+        set(v) = sp(this).edit().putString(K_ROLE, v.name).apply()
+
+    var Context.mirrorEnabled: Boolean
+        get() = sp(this).getBoolean(K_MIRROR, true)
+        set(v) = sp(this).edit().putBoolean(K_MIRROR, v).apply()
+
+    var Context.mirrorPreset: MirrorPreset
+        get() = runCatching {
+            MirrorPreset.valueOf(
+                sp(this).getString(K_PRESET, MirrorPreset.PRIMARY_TO_SECONDARY.name)!!
+            )
+        }.getOrDefault(MirrorPreset.PRIMARY_TO_SECONDARY)
+        set(v) {
+            val (p2s, s2p) = v.toSwitches()
+            sp(this).edit()
+                .putString(K_PRESET, v.name)
+                .putBoolean(K_P2S, p2s)
+                .putBoolean(K_S2P, s2p)
+                .apply()
+        }
+
+    var Context.primaryToSecondary: Boolean
+        get() = sp(this).getBoolean(K_P2S, true)
+        set(v) = sp(this).edit().putBoolean(K_P2S, v).apply()
+
+    var Context.secondaryToPrimary: Boolean
+        get() = sp(this).getBoolean(K_S2P, false)
+        set(v) = sp(this).edit().putBoolean(K_S2P, v).apply()
+
+    /** 用户手动改过方向 → 角色变化不再覆盖（方案 §5.6.4 优先级规则）。 */
+    var Context.directionOverridden: Boolean
+        get() = sp(this).getBoolean(K_OVERRIDDEN, false)
+        set(v) = sp(this).edit().putBoolean(K_OVERRIDDEN, v).apply()
+
+    /** 通知监听器授权状态（只能跳系统设置，申请不到）。 */
+    fun isNotificationAccessGranted(ctx: Context): Boolean {
+        val flat = android.provider.Settings.Secure.getString(
+            ctx.contentResolver,
+            "enabled_notification_listeners"
+        ) ?: return false
+        return flat.contains(ctx.packageName)
+    }
+
+    // ---- 音乐播放控制（§5.8）----
+    //
+    // 默认关闭：控制别人的音乐比同步通知「侵入性」强得多，误触一下就把对方正在放的歌暂停了。
+    // 让用户主动打开，比默认开着然后被抱怨要好。
+
+    var Context.mediaEnabled: Boolean
+        get() = sp(this).getBoolean(K_MEDIA_ENABLED, false)
+        set(v) = sp(this).edit().putBoolean(K_MEDIA_ENABLED, v).apply()
+
+    var Context.mediaPreset: MediaPreset
+        get() = runCatching {
+            MediaPreset.valueOf(
+                sp(this).getString(K_MEDIA_PRESET, MediaPreset.SECONDARY_CONTROLS_PRIMARY.name)!!
+            )
+        }.getOrDefault(MediaPreset.SECONDARY_CONTROLS_PRIMARY)
+        set(v) {
+            val (p2s, s2p) = v.toMediaSwitches()
+            sp(this).edit()
+                .putString(K_MEDIA_PRESET, v.name)
+                .putBoolean(K_MEDIA_P2S, p2s)
+                .putBoolean(K_MEDIA_S2P, s2p)
+                .apply()
+        }
+
+    /** 主力机是否被允许控制备用机的播放。 */
+    var Context.primaryControlsSecondary: Boolean
+        get() = sp(this).getBoolean(K_MEDIA_P2S, false)
+        set(v) = sp(this).edit().putBoolean(K_MEDIA_P2S, v).apply()
+
+    /** 备用机是否被允许控制主力机的播放。 */
+    var Context.secondaryControlsPrimary: Boolean
+        get() = sp(this).getBoolean(K_MEDIA_S2P, true)
+        set(v) = sp(this).edit().putBoolean(K_MEDIA_S2P, v).apply()
+
+    var Context.mediaDirectionOverridden: Boolean
+        get() = sp(this).getBoolean(K_MEDIA_OVERRIDDEN, false)
+        set(v) = sp(this).edit().putBoolean(K_MEDIA_OVERRIDDEN, v).apply()
+
+    // ---- 自动重连（开机自启 / 服务重启后自动恢复链路）----
+
+    /** 上次连接的对端 MAC。空串表示还没有过。 */
+    var Context.lastPeerMac: String
+        get() = sp(this).getString(K_PEER_MAC, "") ?: ""
+        set(v) = sp(this).edit().putString(K_PEER_MAC, v).apply()
+
+    /** 对端 deviceId（握手得到，持久化后用于传输角色协商）。 */
+    var Context.lastPeerId: String
+        get() = sp(this).getString(K_PEER_ID, "") ?: ""
+        set(v) = sp(this).edit().putString(K_PEER_ID, v).apply()
+
+    var Context.autoConnect: Boolean
+        get() = sp(this).getBoolean(K_AUTO_CONNECT, true)
+        set(v) = sp(this).edit().putBoolean(K_AUTO_CONNECT, v).apply()
+}

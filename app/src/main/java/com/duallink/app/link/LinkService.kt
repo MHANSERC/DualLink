@@ -1,0 +1,221 @@
+package com.duallink.app.link
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.duallink.app.MainActivity
+import com.duallink.app.prefs.Prefs.autoConnect
+import com.duallink.app.prefs.Prefs.lastPeerId
+import com.duallink.app.prefs.Prefs.lastPeerMac
+
+/**
+ * 保活的第一路：`connectedDevice` 前台服务（方案 §7.1）。
+ *
+ * 为什么链路必须由 Service 持有而不是 Activity：
+ * Activity 一退到后台就可能被销毁，链路跟着断。Service + FGS 才能让进程拿到
+ * 前台优先级（oom_adj 明显降低），熄屏后不被轻易回收。
+ *
+ * 注意：FGS 只是「不容易被杀」，不是「杀不死」。国产 ROM 仍会冻结，
+ * 所以方案里还有第二路 CDM 关联和第三路 BLE 兜底。
+ */
+class LinkService : Service() {
+
+    companion object {
+        private const val CH_ID = "duallink_service"
+        private const val NOTIF_ID = 1001
+
+        const val ACTION_ENSURE = "ensure"
+        const val ACTION_LISTEN = "listen"
+        const val ACTION_CONNECT = "connect"
+        const val ACTION_DISCONNECT = "disconnect"
+        const val EXTRA_MAC = "mac"
+
+        /** 确保服务在跑（拉起前台服务，链路随后由 onCreate 建立）。 */
+        fun ensureRunning(ctx: Context) {
+            val i = Intent(ctx, LinkService::class.java).setAction(ACTION_ENSURE)
+            ContextCompat.startForegroundService(ctx, i)
+        }
+
+        fun listen(ctx: Context) {
+            ContextCompat.startForegroundService(
+                ctx,
+                Intent(ctx, LinkService::class.java).setAction(ACTION_LISTEN)
+            )
+        }
+
+        fun connect(ctx: Context, device: BluetoothDevice) {
+            val i = Intent(ctx, LinkService::class.java)
+                .setAction(ACTION_CONNECT)
+                .putExtra(EXTRA_MAC, device.address)
+            ContextCompat.startForegroundService(ctx, i)
+        }
+
+        fun disconnect(ctx: Context) {
+            val i = Intent(ctx, LinkService::class.java).setAction(ACTION_DISCONNECT)
+            ContextCompat.startForegroundService(ctx, i)
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        LinkHub.init(this)
+        // 服务比监听器可能后起（进程重启时监听器先被系统绑回来），
+        // 所以这里也挂一次；attach() 是幂等的。
+        com.duallink.app.media.MediaBridge.attach(this)
+        createChannel()
+        goForeground("通知镜像待命")
+
+        val adapter = getSystemService(BluetoothManager::class.java)?.adapter
+        if (adapter == null) {
+            LinkHub.log("❌ 没有蓝牙适配器，服务无法建立链路")
+            return
+        }
+        val s = LinkSession(
+            adapter = adapter,
+            onFrame = { f -> LinkHub.onFrame(f) },
+            onState = { st, msg -> LinkHub.setState(st, msg) },
+        ).apply {
+            helloProvider = { LinkHub.buildHello(this@LinkService) }
+            onPeerHello = { m -> LinkHub.onPeerHello(m) }
+            onHeartbeat = { rtt -> LinkHub.lastRttMs = rtt }
+            onPeerDevice = { d -> this@LinkService.lastPeerMac = d.address }
+        }
+        LinkHub.session = s
+        LinkHub.log("前台服务已启动（connectedDevice）")
+
+        // 开机 / 进程重启后自动恢复链路。等 3s 让蓝牙协议栈就绪。
+        Handler(Looper.getMainLooper()).postDelayed({ autoStartIfConfigured() }, 3000)
+    }
+
+    /**
+     * 自动重连。传输角色必须两端算出同一个结果，否则会「都当服务端」互相等。
+     * 方案 §5.5：按 deviceId 字典序，小的当服务端，大的当客户端。
+     */
+    private fun autoStartIfConfigured() {
+        if (!autoConnect) {
+            LinkHub.log("自动重连已关闭")
+            return
+        }
+        if (LinkHub.state != LinkState.IDLE) return
+
+        val mac = lastPeerMac
+        if (mac.isEmpty()) {
+            LinkHub.log("还没记录过对端，等手动连接一次后即可自动重连")
+            return
+        }
+        val dev = findBonded(mac)
+        if (dev == null) {
+            LinkHub.log("自动重连失败：找不到已配对设备 $mac")
+            return
+        }
+
+        val myId = LinkHub.deviceId
+        val peerId = lastPeerId
+        when {
+            peerId.isEmpty() -> {
+                LinkHub.log("自动重连：缺少对端 ID（还没握手过），默认作为客户端")
+                LinkHub.session?.connect(dev)
+            }
+            myId < peerId -> {
+                LinkHub.log("自动重连：本机 ID($myId) < 对端($peerId) → 作为服务端监听")
+                LinkHub.session?.listen()
+            }
+            else -> {
+                LinkHub.log("自动重连：本机 ID($myId) > 对端($peerId) → 作为客户端连接")
+                LinkHub.session?.connect(dev)
+            }
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // 每次收到命令都确保仍在前台，避免被系统降级
+        goForeground(statusText())
+
+        when (intent?.action) {
+            ACTION_LISTEN -> LinkHub.session?.listen()
+            ACTION_CONNECT -> {
+                val mac = intent.getStringExtra(EXTRA_MAC)
+                val dev = mac?.let { findBonded(it) }
+                if (dev != null) {
+                    lastPeerMac = dev.address
+                    LinkHub.session?.connect(dev)
+                }
+                else LinkHub.log("连接失败：找不到已配对设备 $mac")
+            }
+            ACTION_DISCONNECT -> LinkHub.session?.close()
+            else -> Unit
+        }
+        return START_STICKY
+    }
+
+    @Suppress("MissingPermission")
+    private fun findBonded(mac: String): BluetoothDevice? = try {
+        getSystemService(BluetoothManager::class.java)?.adapter?.bondedDevices?.firstOrNull { it.address == mac }
+    } catch (e: SecurityException) {
+        null
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    // ---------------------------------------------------------------- 前台通知
+
+    private fun statusText(): String = when (LinkHub.state) {
+        LinkState.CONNECTED -> "正在同步通知"
+        LinkState.LISTENING -> "等待对端连接"
+        LinkState.CONNECTING, LinkState.RECONNECTING -> "正在连接"
+        else -> "通知镜像待命"
+    }
+
+    private fun createChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val nm = getSystemService(NotificationManager::class.java) ?: return
+        if (nm.getNotificationChannel(CH_ID) != null) return
+        val ch = NotificationChannel(
+            CH_ID,
+            "DualLink 运行状态",
+            NotificationManager.IMPORTANCE_MIN,   // 最低优先级，不打扰
+        ).apply {
+            description = "保持双机链路存活所需的前台服务通知"
+            setShowBadge(false)
+        }
+        nm.createNotificationChannel(ch)
+    }
+
+    private fun goForeground(text: String) {
+        val open = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+
+        val n: Notification = NotificationCompat.Builder(this, CH_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setContentTitle("DualLink")
+            .setContentText(text)
+            .setOngoing(true)
+            .setSilent(true)
+            .setContentIntent(open)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .build()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+        } else {
+            startForeground(NOTIF_ID, n)
+        }
+    }
+}

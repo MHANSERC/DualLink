@@ -1,0 +1,945 @@
+package com.duallink.app
+
+import android.Manifest
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
+import android.companion.AssociationRequest
+import android.companion.CompanionDeviceManager
+import android.content.IntentSender
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.duallink.app.link.LinkHub
+import com.duallink.app.link.LinkService
+import com.duallink.app.link.LinkState
+import com.duallink.app.m0.hasBtPermissions
+import com.duallink.app.m0.requiredBtPermissions
+import com.duallink.app.m0.safeName
+import com.duallink.app.model.MediaPreset
+import com.duallink.app.model.MirrorPreset
+import com.duallink.app.model.Role
+import com.duallink.app.model.mayControlPeer
+import com.duallink.app.model.mediaSwitchesToPreset
+import com.duallink.app.model.switchesToPreset
+import com.duallink.app.prefs.Prefs
+import com.duallink.app.prefs.Prefs.directionOverridden
+import com.duallink.app.prefs.Prefs.mediaDirectionOverridden
+import com.duallink.app.prefs.Prefs.mediaEnabled
+import com.duallink.app.prefs.Prefs.mediaPreset
+import com.duallink.app.prefs.Prefs.mirrorEnabled
+import com.duallink.app.prefs.Prefs.mirrorPreset
+import com.duallink.app.prefs.Prefs.primaryControlsSecondary
+import com.duallink.app.prefs.Prefs.primaryToSecondary
+import com.duallink.app.prefs.Prefs.role
+import com.duallink.app.rom.RomGuide
+import com.duallink.app.prefs.Prefs.autoConnect
+import com.duallink.app.prefs.Prefs.lastPeerMac
+import com.duallink.app.prefs.Prefs.secondaryControlsPrimary
+import com.duallink.app.prefs.Prefs.secondaryToPrimary
+import com.duallink.app.ui.theme.DualLinkTheme
+import com.duallink.proto.MediaAction
+import com.duallink.proto.MediaState
+import kotlinx.coroutines.delay
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        LinkHub.init(this)
+        setContent {
+            DualLinkTheme {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    MirrorScreen()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun MirrorScreen() {
+    val ctx = LocalContext.current
+    val main = remember { Handler(Looper.getMainLooper()) }
+    val adapter = remember { ctx.getSystemService(BluetoothManager::class.java)?.adapter }
+
+    val logs = remember { mutableStateListOf<String>().apply { addAll(LinkHub.logSnapshot()) } }
+
+    var linkState by remember { mutableStateOf(LinkHub.state) }
+    var granted by remember { mutableStateOf(hasBtPermissions(ctx)) }
+    var notifAccess by remember { mutableStateOf(Prefs.isNotificationAccessGranted(ctx)) }
+    var devices by remember { mutableStateOf(emptyList<BluetoothDevice>()) }
+    var selected by remember { mutableStateOf<BluetoothDevice?>(null) }
+
+    var myRole by remember { mutableStateOf(ctx.role) }
+    var mirror by remember { mutableStateOf(ctx.mirrorEnabled) }
+    var preset by remember { mutableStateOf(ctx.mirrorPreset) }
+    var p2s by remember { mutableStateOf(ctx.primaryToSecondary) }
+    var s2p by remember { mutableStateOf(ctx.secondaryToPrimary) }
+    var postNotifOk by remember { mutableStateOf(postNotificationsGranted(ctx)) }
+    var listenerOk by remember { mutableStateOf(LinkHub.listenerConnected) }
+    var peerLine by remember { mutableStateOf("") }
+    var rtt by remember { mutableStateOf(-1L) }
+    var cdmSummary by remember { mutableStateOf("") }
+    var batteryOk by remember { mutableStateOf(RomGuide.isBatteryOptimizationIgnored(ctx)) }
+
+    // 音乐控制（§5.8）
+    var mediaOn by remember { mutableStateOf(ctx.mediaEnabled) }
+    var mediaPresetState by remember { mutableStateOf(ctx.mediaPreset) }
+    var mP2s by remember { mutableStateOf(ctx.primaryControlsSecondary) }
+    var mS2p by remember { mutableStateOf(ctx.secondaryControlsPrimary) }
+    var peerMediaState by remember { mutableStateOf(MediaState()) }
+    var localMediaState by remember { mutableStateOf(MediaState()) }
+
+    // 音量滑块的可编辑值。对端回推一次就覆盖本地草稿：这样「拖完 → 对端按档位取整 → 回推」
+    // 的过程用户能看见，而拖动过程中对端没回推，草稿不会被打断。
+    var volDraft by remember { mutableStateOf(0f) }
+    LaunchedEffect(peerMediaState.vol) {
+        if (peerMediaState.vol >= 0) volDraft = peerMediaState.vol.toFloat()
+    }
+
+    val guide = remember { RomGuide.detect(ctx) }
+
+    // 链路由前台服务持有（Activity 销毁也不断），这里只负责拉起来
+    LaunchedEffect(Unit) { LinkService.ensureRunning(ctx) }
+
+    DisposableEffect(Unit) {
+        LinkHub.uiLog = { line ->
+            main.post {
+                logs.add(line)
+                if (logs.size > 300) logs.removeAt(0)
+            }
+        }
+        onDispose { LinkHub.uiLog = null }
+    }
+
+    // 通知使用权只能跳系统设置，回来靠轮询检测
+    LaunchedEffect(Unit) {
+        while (true) {
+            // 链路状态现在由前台服务持有，界面靠轮询同步（不再自己建 session）
+            linkState = LinkHub.state
+            notifAccess = Prefs.isNotificationAccessGranted(ctx)
+            granted = hasBtPermissions(ctx)
+            postNotifOk = postNotificationsGranted(ctx)
+            listenerOk = LinkHub.listenerConnected
+            rtt = LinkHub.lastRttMs
+            peerLine = peerLineOf()
+            cdmSummary = cdmSummaryOf(ctx)
+            batteryOk = RomGuide.isBatteryOptimizationIgnored(ctx)
+            peerMediaState = LinkHub.peerMedia
+            localMediaState = LinkHub.localMedia
+            // 音乐控制的方向是两端共享的（对端改了会通过 /media/dir 同步过来），
+            // 所以要跟着持久化值走，不能只靠本地点击事件。
+            mediaOn = ctx.mediaEnabled
+            mediaPresetState = ctx.mediaPreset
+            mP2s = ctx.primaryControlsSecondary
+            mS2p = ctx.secondaryControlsPrimary
+            // 主副角色和同步方向同样是两端共享的（对端改了会通过 /notif/dir 同步过来），
+            // 所以要跟着持久化值走，不能只靠本地点击事件刷新界面。
+            myRole = ctx.role
+            mirror = ctx.mirrorEnabled
+            preset = ctx.mirrorPreset
+            p2s = ctx.primaryToSecondary
+            s2p = ctx.secondaryToPrimary
+            delay(1200)
+        }
+    }
+
+    LaunchedEffect(granted) {
+        if (granted) devices = bondedDevices(adapter)
+    }
+
+    val btPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        granted = hasBtPermissions(ctx)
+        devices = bondedDevices(adapter)
+    }
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+
+    val cdmLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { res ->
+        LinkHub.log("CDM 关联返回：resultCode=${res.resultCode}")
+        cdmSummary = cdmSummaryOf(ctx)
+    }
+
+    val listState = rememberLazyListState()
+    LaunchedEffect(logs.size) {
+        if (logs.isNotEmpty()) listState.animateScrollToItem(logs.size - 1)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            // 卡片越加越多，必须可滚动 —— 否则新增的「音乐控制」会被挤出屏幕且够不着。
+            // 注意：滚动容器里不能再用 weight()，日志区改成固定高度。
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 14.dp)
+            .padding(top = 38.dp, bottom = 12.dp)
+    ) {
+        Text("DualLink · M0", style = MaterialTheme.typography.titleLarge)
+        Text(
+            "状态：${stateText(linkState)} ｜ 本机：${btName(adapter)}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            "监听器${if (listenerOk) "在线" else "掉线"} ｜ 心跳${if (rtt >= 0) " ${rtt}ms" else " —"}" +
+                if (peerLine.isEmpty()) "" else " ｜ $peerLine",
+            style = MaterialTheme.typography.labelSmall,
+            color = if (listenerOk) MaterialTheme.colorScheme.onSurfaceVariant
+            else MaterialTheme.colorScheme.error
+        )
+
+        // ---------------- 权限 ----------------
+        if (!granted || !notifAccess || !postNotifOk) {
+            Spacer(Modifier.height(8.dp))
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("还需要授权", style = MaterialTheme.typography.labelLarge)
+                    if (!granted) {
+                        Button(
+                            onClick = { btPermLauncher.launch(requiredBtPermissions()) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("授予蓝牙权限") }
+                    }
+                    if (!notifAccess) {
+                        Button(
+                            onClick = {
+                                runCatching {
+                                    ctx.startActivity(
+                                        Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                                    )
+                                }.onFailure {
+                                    LinkHub.log("无法打开通知使用权页面：${it.message}")
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("开启通知使用权（读通知必需）") }
+                    }
+                    if (!postNotifOk) {
+                        Button(
+                            onClick = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("允许发送通知（镜像必需）") }
+                    }
+                }
+            }
+        }
+
+        // ---------------- 连接 ----------------
+        Spacer(Modifier.height(8.dp))
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("连接", style = MaterialTheme.typography.labelLarge)
+                    Text(stateText(linkState), style = MaterialTheme.typography.labelSmall)
+                }
+
+                LazyColumn(Modifier.heightIn(max = 112.dp)) {
+                    items(devices) { dev ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .selectable(
+                                    selected = selected?.address == dev.address,
+                                    onClick = { selected = dev }
+                                )
+                                .padding(vertical = 1.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = selected?.address == dev.address,
+                                onClick = { selected = dev }
+                            )
+                            Text(dev.safeName(), style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Button(
+                        onClick = { LinkService.listen(ctx) },
+                        enabled = granted && linkState != LinkState.CONNECTED,
+                        modifier = Modifier.weight(1f)
+                    ) { Text("监听", fontSize = 12.sp) }
+
+                    Button(
+                        onClick = { selected?.let { LinkService.connect(ctx, it) } },
+                        enabled = granted && selected != null && linkState != LinkState.CONNECTED,
+                        modifier = Modifier.weight(1f)
+                    ) { Text("连接", fontSize = 12.sp) }
+
+                    OutlinedButton(
+                        onClick = { LinkService.disconnect(ctx) },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("断开", fontSize = 12.sp) }
+                }
+            }
+        }
+
+        // ---------------- 保活（方案 §7.1 三路）----------------
+        Spacer(Modifier.height(8.dp))
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("保活", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        "前台服务运行中",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                // 真正起作用的两路，直接摊开给用户看，而不是藏在下面两张卡里
+                Text(
+                    "① 前台服务（connectedDevice）— 进程优先级已提升\n" +
+                        "② 电池优化 — " + if (batteryOk) "已豁免" else "未豁免（去下面的省电设置里点一下）",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    "③ 自启动 / 省电策略 — 需手动设置，见下方「省电设置」",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    "CDM 关联：$cdmSummary",
+                    style = MaterialTheme.typography.labelSmall
+                )
+                Text(
+                    "实测结论：Android 17 上系统不会因为 CDM 关联去绑定 CompanionDeviceService" +
+                        "（onDeviceAppeared 从不触发），这一路不提供保活收益，" +
+                        "留着只用于记录对端设备。真正的保活靠上面 ①②③。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedButton(
+                    onClick = {
+                        val cdm = ctx.getSystemService(CompanionDeviceManager::class.java)
+                        if (cdm == null) {
+                            LinkHub.log("本机不支持 CompanionDeviceManager")
+                        } else {
+                            try {
+                                // 实测教训：
+                                // 1. 选择器里会同时列出对端手机的 **BLE 广播** 和它的 **Wi-Fi 热点**，
+                                //    蓝牙那一项往往**没有名字**（显示成 ○○），而 Wi-Fi 热点有名字，
+                                //    所以用户极容易选错。选完用 cdmSummaryOf 只看蓝牙项。
+                                // 2. 对端手机只有在蓝牙打开时才会被扫到。
+                                // 3. notifyOnDeviceNearby 在 API 31+ 已无公开 setter，由系统决定；
+                                //    实测本机恒为 false，因此绑不上 CompanionDeviceService。
+                                val req = AssociationRequest.Builder()
+                                    .setSingleDevice(false)
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    req.setDisplayName("DualLink 对端手机")
+                                }
+                                cdm.associate(
+                                    req.build(),
+                                    object : CompanionDeviceManager.Callback() {
+                                        override fun onDeviceFound(chooser: IntentSender) {
+                                            cdmLauncher.launch(
+                                                IntentSenderRequest.Builder(chooser).build()
+                                            )
+                                        }
+
+                                        @androidx.annotation.RequiresApi(Build.VERSION_CODES.TIRAMISU)
+                                        override fun onAssociationCreated(info: android.companion.AssociationInfo) {
+                                            LinkHub.log("CDM 关联成功：${info.displayName}（id=${info.id}）")
+                                            cdmSummary = cdmSummaryOf(ctx)
+                                        }
+
+                                        override fun onFailure(error: CharSequence?) {
+                                            LinkHub.log("CDM 关联失败：$error")
+                                        }
+                                    },
+                                    null
+                                )
+                            } catch (t: Throwable) {
+                                LinkHub.log("CDM 关联异常：${t.javaClass.simpleName}: ${t.message}")
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("关联对端设备（CDM，可选）", fontSize = 11.sp) }
+                Text(
+                    // 注意括号：`"a" + if (c) "x" else "y" + "z"` 会把 "z" 只接到 else 分支上
+                    "自动重连：" + (if (ctx.autoConnect) "开" else "关") +
+                        "｜上次对端 " + ctx.lastPeerMac.ifEmpty { "—" },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        // ---------------- 省电引导（方案 §7.2 第④层）----------------
+        Spacer(Modifier.height(8.dp))
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("省电设置（${guide.rom.label}）", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        if (batteryOk) "已豁免" else "未豁免",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (batteryOk) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.error
+                    )
+                }
+                Text(
+                    "系统会冻结后台 App。不做这几步，熄屏久了收不到通知。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                guide.steps.forEachIndexed { i, step ->
+                    Text(
+                        "${i + 1}. $step",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            var launched = false
+                            for (it in guide.intents) {
+                                if (it.resolveActivity(ctx.packageManager) != null) {
+                                    runCatching { ctx.startActivity(it) }
+                                        .onSuccess { launched = true }
+                                        .onFailure { LinkHub.log("跳转失败：${it.message}") }
+                                    if (launched) break
+                                }
+                            }
+                            if (!launched) {
+                                LinkHub.log("没找到该 ROM 的设置页，请按上面的步骤手动操作")
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("去开启后台权限", fontSize = 11.sp) }
+
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                ctx.startActivity(RomGuide.requestIgnoreBatteryOptimization(ctx))
+                            }.onFailure {
+                                LinkHub.log("无法申请忽略电池优化：${it.message}")
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("忽略电池优化", fontSize = 11.sp) }
+                }
+            }
+        }
+
+        // ---------------- 通知镜像（方案 §5.6.4 三层）----------------
+        Spacer(Modifier.height(8.dp))
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text("通知镜像", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            "① 总开关",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = mirror,
+                        onCheckedChange = {
+                            mirror = it
+                            ctx.mirrorEnabled = it
+                            LinkHub.pushDirectionConfig(ctx)
+                        }
+                    )
+                }
+
+                Text(
+                    "本机角色（切换会同步对端）",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Role.entries.forEach { r ->
+                        FilterChip(
+                            selected = myRole == r,
+                            onClick = {
+                                if (myRole != r) {
+                                    val oldP2s = p2s
+                                    val oldS2p = s2p
+                                    myRole = r
+                                    ctx.role = r
+                                    // 主副对调后，「主力→备用」指向的是另一台机器了。为了保持实际的
+                                    // 通知流向不变，这里把两个单方向开关翻转一次，再连带角色一起推给对端。
+                                    p2s = oldS2p
+                                    s2p = oldP2s
+                                    ctx.primaryToSecondary = p2s
+                                    ctx.secondaryToPrimary = s2p
+                                    ctx.directionOverridden = true
+                                    preset = switchesToPreset(p2s, s2p)
+                                    ctx.mirrorPreset = preset
+                                    LinkHub.pushDirectionConfig(ctx)
+                                }
+                            },
+                            label = { Text(r.label, fontSize = 12.sp) }
+                        )
+                    }
+                }
+
+                Text(
+                    "② 同步方向",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        MirrorPreset.PRIMARY_TO_SECONDARY,
+                        MirrorPreset.SECONDARY_TO_PRIMARY,
+                        MirrorPreset.BOTH,
+                    ).forEach { p ->
+                        FilterChip(
+                            selected = preset == p,
+                            onClick = {
+                                preset = p
+                                ctx.mirrorPreset = p
+                                ctx.directionOverridden = true
+                                p2s = ctx.primaryToSecondary
+                                s2p = ctx.secondaryToPrimary
+                                LinkHub.pushDirectionConfig(ctx)
+                            },
+                            label = { Text(p.label, fontSize = 12.sp) }
+                        )
+                    }
+                }
+
+                if (preset == MirrorPreset.BOTH) {
+                    Text(
+                        "③ 单方向开关",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    SwitchRow("主力机 → 备用机", p2s) {
+                        p2s = it
+                        ctx.primaryToSecondary = it
+                        ctx.directionOverridden = true
+                        preset = switchesToPreset(p2s, s2p)
+                        ctx.mirrorPreset = preset
+                        LinkHub.pushDirectionConfig(ctx)
+                    }
+                    SwitchRow("备用机 → 主力机", s2p) {
+                        s2p = it
+                        ctx.secondaryToPrimary = it
+                        ctx.directionOverridden = true
+                        preset = switchesToPreset(p2s, s2p)
+                        ctx.mirrorPreset = preset
+                        LinkHub.pushDirectionConfig(ctx)
+                    }
+                }
+
+                Text(
+                    if (mirror) "当前：${activeDirection(myRole, p2s, s2p)}" else "已关闭，通知不再同步",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+
+        // ---------------- 音乐播放控制（方案 §5.8）----------------
+        // 和上面的通知镜像**完全独立**：另一套开关、另一套方向、另一套持久化键。
+        Spacer(Modifier.height(8.dp))
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text("音乐控制", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            "① 总开关（与通知镜像互相独立）",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = mediaOn,
+                        onCheckedChange = {
+                            mediaOn = it
+                            ctx.mediaEnabled = it
+                            LinkHub.pushMediaDirectionConfig(ctx)
+                        }
+                    )
+                }
+
+                Text(
+                    "对端正在播放",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    if (linkState == LinkState.CONNECTED) mediaLine(peerMediaState) else "未连接",
+                    style = MaterialTheme.typography.bodySmall
+                )
+
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val canControl = linkState == LinkState.CONNECTED &&
+                        mayControlPeer(myRole, mediaOn, mP2s, mS2p)
+                    OutlinedButton(
+                        onClick = { LinkHub.sendMediaCmd(ctx, MediaAction.PREV) },
+                        modifier = Modifier.weight(1f),
+                        enabled = canControl
+                    ) { Text("⏮ 上一首", fontSize = 10.sp) }
+                    Button(
+                        onClick = { LinkHub.sendMediaCmd(ctx, MediaAction.TOGGLE) },
+                        modifier = Modifier.weight(1f),
+                        enabled = canControl
+                    ) { Text(if (peerMediaState.playing) "⏸ 暂停" else "▶ 播放", fontSize = 10.sp) }
+                    OutlinedButton(
+                        onClick = { LinkHub.sendMediaCmd(ctx, MediaAction.NEXT) },
+                        modifier = Modifier.weight(1f),
+                        enabled = canControl
+                    ) { Text("下一首 ⏭", fontSize = 10.sp) }
+                }
+
+                // 音量：调的是**对端手机的媒体音量**（系统音频流），不是播放器内部的音量条。
+                // 只在拖动结束时发命令 —— 拖动中每帧都发会把链路打满，而系统音量档位本来就很粗，
+                // 中间态没有意义。没有活动播放会话也能调（先把对端音量摆好再放歌是常见操作）。
+                Text(
+                    if (peerMediaState.vol < 0) "对端音量（对端尚未上报）"
+                    else "对端音量 ${peerMediaState.vol}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val canSetVolume = linkState == LinkState.CONNECTED &&
+                        mayControlPeer(myRole, mediaOn, mP2s, mS2p)
+                    Text("🔈", fontSize = 10.sp)
+                    Slider(
+                        value = volDraft,
+                        onValueChange = { volDraft = it },
+                        onValueChangeFinished = {
+                            LinkHub.sendMediaCmd(ctx, MediaAction.SET_VOLUME, volDraft.toInt())
+                        },
+                        valueRange = 0f..100f,
+                        modifier = Modifier.weight(1f),
+                        enabled = canSetVolume
+                    )
+                    Text("${volDraft.toInt()}%", fontSize = 10.sp)
+                }
+
+                Text(
+                    "② 控制方向",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        MediaPreset.PRIMARY_CONTROLS_SECONDARY,
+                        MediaPreset.SECONDARY_CONTROLS_PRIMARY,
+                        MediaPreset.BOTH,
+                    ).forEach { p ->
+                        FilterChip(
+                            selected = mediaPresetState == p,
+                            onClick = {
+                                mediaPresetState = p
+                                ctx.mediaPreset = p
+                                ctx.mediaDirectionOverridden = true
+                                mP2s = ctx.primaryControlsSecondary
+                                mS2p = ctx.secondaryControlsPrimary
+                                LinkHub.pushMediaDirectionConfig(ctx)
+                            },
+                            label = { Text(p.label, fontSize = 11.sp) }
+                        )
+                    }
+                }
+
+                if (mediaPresetState == MediaPreset.BOTH) {
+                    Text(
+                        "③ 单方向开关",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    SwitchRow("主力机可控制备用机", mP2s) {
+                        mP2s = it
+                        ctx.primaryControlsSecondary = it
+                        ctx.mediaDirectionOverridden = true
+                        mediaPresetState = mediaSwitchesToPreset(mP2s, mS2p)
+                        ctx.mediaPreset = mediaPresetState
+                        LinkHub.pushMediaDirectionConfig(ctx)
+                    }
+                    SwitchRow("备用机可控制主力机", mS2p) {
+                        mS2p = it
+                        ctx.secondaryControlsPrimary = it
+                        ctx.mediaDirectionOverridden = true
+                        mediaPresetState = mediaSwitchesToPreset(mP2s, mS2p)
+                        ctx.mediaPreset = mediaPresetState
+                        LinkHub.pushMediaDirectionConfig(ctx)
+                    }
+                }
+
+                Text(
+                    when {
+                        !mediaOn -> "已关闭：两端都不能互相控制播放"
+                        mayControlPeer(myRole, mediaOn, mP2s, mS2p) -> "本机可以控制对端播放"
+                        else -> "只有对端可以控制本机播放"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                // 总开关是「本机意愿」，故意不跟对端同步 —— 但不一致时命令会被静默拒收，
+                // 必须在界面上说清楚，否则用户只会觉得「点了没反应」。
+                if (linkState == LinkState.CONNECTED && LinkHub.peerMediaEnabled != mediaOn) {
+                    Text(
+                        "⚠️ 对端音乐控制开关是「${if (LinkHub.peerMediaEnabled) "开" else "关"}」" +
+                            "，与本机不一致时指令会被拒收",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                Text(
+                    "本机：" + mediaLine(localMediaState),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+
+        // ---------------- 日志 ----------------
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("日志", style = MaterialTheme.typography.labelSmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(onClick = { LinkHub.repairListener() }) {
+                    Text("修复监听", fontSize = 11.sp)
+                }
+                OutlinedButton(
+                    onClick = {
+                        logs.clear()
+                        LinkHub.clearLog()
+                    }
+                ) { Text("清空", fontSize = 11.sp) }
+            }
+        }
+        Box(
+            Modifier
+                .fillMaxWidth()
+                // 外层可滚动后 weight() 会拿到无限高度而崩，改用固定高度
+                .height(220.dp)
+                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(10.dp))
+                .padding(8.dp)
+        ) {
+            LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                items(logs) { line ->
+                    Text(
+                        line,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+        HorizontalDivider(Modifier.padding(top = 6.dp))
+        Text(
+            "A 机点「监听」→ B 机选中 A 点「连接」→ 触发一条微信通知看对端",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Normal,
+            modifier = Modifier.padding(top = 4.dp)
+        )
+    }
+}
+
+@Composable
+private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, style = MaterialTheme.typography.bodySmall)
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+private fun stateText(s: LinkState): String = when (s) {
+    LinkState.IDLE -> "未连接"
+    LinkState.LISTENING -> "等待连接"
+    LinkState.CONNECTING -> "连接中"
+    LinkState.CONNECTED -> "已连接"
+    LinkState.RECONNECTING -> "重连中"
+    LinkState.ERROR -> "出错"
+}
+
+private fun peerLineOf(): String {
+    if (LinkHub.peerRole.isEmpty()) return "未握手"
+    return "对端 ${LinkHub.peerDeviceId}（${LinkHub.peerRole}）" +
+        " p2s=${LinkHub.peerP2s} s2p=${LinkHub.peerS2p}"
+}
+
+private fun activeDirection(role: Role, p2s: Boolean, s2p: Boolean): String = when {
+    p2s && s2p -> "双向同步"
+    role == Role.PRIMARY && p2s -> "本机(主力) → 备用机"
+    role == Role.SECONDARY && s2p -> "本机(备用) → 主力机"
+    role == Role.PRIMARY && s2p -> "备用机 → 本机(主力)"
+    role == Role.SECONDARY && p2s -> "主力机 → 本机(备用)"
+    else -> "无（两个方向都关了）"
+}
+
+/**
+ * 一行描述「在放什么」。
+ *
+ * 三种情况要分清楚，否则 UI 会出现空白行让人以为坏了：
+ * - 没有播放会话 → 「没有正在播放的音乐」
+ * - 有会话但播放器不上报标题 → 用应用名兜底
+ * - 正常 → 「▶ 歌名 — 歌手」
+ */
+private fun mediaLine(s: MediaState): String = when {
+    !s.hasSession -> "没有正在播放的音乐"
+    s.title.isEmpty() -> (if (s.playing) "▶ " else "⏸ ") + s.app.ifEmpty { "未知应用" }
+    else -> (if (s.playing) "▶ " else "⏸ ") + s.title +
+        (if (s.artist.isNotEmpty()) " — ${s.artist}" else "")
+}
+
+@Suppress("MissingPermission")
+private fun bondedDevices(adapter: android.bluetooth.BluetoothAdapter?): List<BluetoothDevice> {
+    val a = adapter ?: return emptyList()
+    return try {
+        a.bondedDevices?.sortedBy { it.safeName() } ?: emptyList()
+    } catch (e: SecurityException) {
+        emptyList()
+    }
+}
+
+/**
+ * CDM 关联摘要。**只统计蓝牙类关联** —— 实测选择器里会同时冒出对端手机的 Wi-Fi 热点
+ * （`android.net.wifi.ScanResult`），那一项对 RFCOMM 链路毫无用处，还会让「已关联 2 台」
+ * 这种文案误导用户以为配好了。
+ */
+private fun cdmSummaryOf(ctx: android.content.Context): String {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+        return "系统版本过低（需 Android 12+）"
+    }
+    val names = try {
+        val cdm = ctx.getSystemService(CompanionDeviceManager::class.java)
+            ?: return "本机不支持"
+        cdm.myAssociations.filter { info ->
+            val ad = info.associatedDevice ?: return@filter false
+            ad.bluetoothDevice != null || ad.bleDevice != null
+        }.mapNotNull { it.displayName?.toString() }
+    } catch (t: Throwable) {
+        return "读取失败：${t.javaClass.simpleName}"
+    }
+    return if (names.isEmpty()) {
+        "未关联（可选，对端靠近时自动唤醒链路）"
+    } else {
+        "${names.size} 台（${names.distinct().joinToString("、")}）"
+    }
+}
+
+/** API 33+ 才有 POST_NOTIFICATIONS 运行时权限；低版本默认有。 */
+private fun postNotificationsGranted(ctx: android.content.Context): Boolean =
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) true
+    else ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+        PackageManager.PERMISSION_GRANTED
+
+/** 没授权时 adapter.name 会抛 SecurityException —— 必须兜住，否则一启动就崩。 */
+@Suppress("MissingPermission")
+private fun btName(a: android.bluetooth.BluetoothAdapter?): String = try {
+    a?.name ?: "无蓝牙"
+} catch (e: SecurityException) {
+    "蓝牙（未授权）"
+}
