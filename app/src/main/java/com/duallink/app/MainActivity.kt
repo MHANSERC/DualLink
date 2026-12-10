@@ -5,6 +5,9 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.companion.AssociationRequest
 import android.companion.CompanionDeviceManager
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.IntentSender
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -63,6 +66,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.duallink.app.diag.CompatReport
 import com.duallink.app.link.LinkHub
 import com.duallink.app.link.LinkService
 import com.duallink.app.link.LinkState
@@ -482,18 +486,7 @@ fun MirrorScreen() {
                 ) {
                     Button(
                         onClick = {
-                            var launched = false
-                            for (it in guide.intents) {
-                                if (it.resolveActivity(ctx.packageManager) != null) {
-                                    runCatching { ctx.startActivity(it) }
-                                        .onSuccess { launched = true }
-                                        .onFailure { LinkHub.log("跳转失败：${it.message}") }
-                                    if (launched) break
-                                }
-                            }
-                            if (!launched) {
-                                LinkHub.log("没找到该 ROM 的设置页，请按上面的步骤手动操作")
-                            }
+                            RomGuide.openBestSettings(ctx, guide)?.let { LinkHub.log(it) }
                         },
                         modifier = Modifier.weight(1f)
                     ) { Text("去开启后台权限", fontSize = 11.sp) }
@@ -508,6 +501,63 @@ fun MirrorScreen() {
                         },
                         modifier = Modifier.weight(1f)
                     ) { Text("忽略电池优化", fontSize = 11.sp) }
+                }
+            }
+        }
+
+        // ---------------- 兼容性自检（分发测试用）----------------
+        Spacer(Modifier.height(8.dp))
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("兼容性自检（${guide.rom.short}）", style = MaterialTheme.typography.labelLarge)
+                    Text(CompatReport.modelLine(), style = MaterialTheme.typography.labelSmall)
+                }
+                Text(
+                    "识别依据：" + guide.evidence,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    "App " + CompatReport.appVersion(ctx),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    "分发测试时让对方点「复制报告」，把整段文本发回即可定位问题。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            val report = CompatReport.build(ctx)
+                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            if (cm == null) {
+                                LinkHub.log("剪贴板不可用，无法复制报告")
+                            } else {
+                                cm.setPrimaryClip(
+                                    ClipData.newPlainText("DualLink 兼容性报告", report)
+                                )
+                                LinkHub.log("兼容性报告已复制（${report.length} 字），直接粘贴发给开发者")
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("复制报告", fontSize = 11.sp) }
+
+                    OutlinedButton(
+                        onClick = {
+                            RomGuide.openBestSettings(ctx, guide)?.let { LinkHub.log(it) }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("打开后台设置", fontSize = 11.sp) }
                 }
             }
         }

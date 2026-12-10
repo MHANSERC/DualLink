@@ -9,167 +9,305 @@ import android.os.PowerManager
 import android.provider.Settings
 
 /**
- * 国产 ROM 的省电/自启动引导（方案 §7.2 的第 ④ 层保活）。
+ * 国产 ROM 的省电 / 自启动 / 后台管理引导（方案 §7.2 第 ④ 层保活）。
  *
  * 为什么必须有这一层：FGS 能把进程优先级提到 oom_score_adj=200，但打不过厂商的
- * 系统级冻结（HyperOS 的「省电策略」、ColorOS 的「智能耗电保护」直接冻结进程）。
+ * 系统级冻结（HyperOS 的「省电策略」、ColorOS 的「智能耗电保护」会直接冻结进程）。
  * App 没法自己绕过，只能「检测 + 给可执行指引」。
  *
- * 原则：
- * 1. **能跳就跳**，跳不过去就给图文步骤（很多 ROM 的 Activity 名会随版本变）
- * 2. 引导必须放在首次配对流程里，而不是等用户发现收不到通知才排查（Vortex 的教训）
+ * 兼容层设计（v1.1：从「两家实测机型」扩到「多厂商可分发」）：
+ *
+ * 1. **识别改用加权打分，不再用 if-else 顺序匹配**。
+ *    证据强弱：系统串 Build.DISPLAY（3 分）> 厂商安全中心包存在（2 分）> 厂商字段（1 分）。
+ *    原因：实测备用机是小米硬件刷 ColorOS 移植包，`com.miui.securitycenter` 这类包
+ *    会残留，`MANUFACTURER` 又常被伪装成 OnePlus。任何单向判据都会在这类机器上翻车，
+ *    只有投票取最高分才稳。
+ *
+ * 2. **深链一律候选列表 + 逐个 try/catch**。国产 ROM 的 Activity 名逐版本变，
+ *    猜错只能是「打不开」，绝不能崩。
+ *
+ * 3. **识别异常回退通用引导**，兼容逻辑不允许成为故障源。
+ *
+ * 4. 步骤文案同时覆盖「后台存活」和「通知可达」——Flyme / OriginOS 都有独立通知管理
+ *    开关，只做省电不做通知，照样收不到镜像。
  */
 object RomGuide {
 
-    enum class Rom(val label: String) {
-        HYPER_OS("小米 HyperOS / MIUI"),
-        COLOR_OS("OPPO / 一加 / realme（ColorOS）"),
-        HARMONY("华为 / 荣耀"),
-        ORIGIN_OS("vivo / iQOO（OriginOS）"),
-        ONE_UI("三星（One UI）"),
-        AOSP("原生 Android")
+    enum class Rom(val label: String, val short: String) {
+        HYPER_OS("小米 HyperOS / MIUI", "HyperOS"),
+        COLOR_OS("OPPO / 一加 / realme（ColorOS）", "ColorOS"),
+        HARMONY("华为（HarmonyOS / EMUI）", "HarmonyOS"),
+        MAGIC_OS("荣耀（MagicOS）", "MagicOS"),
+        ORIGIN_OS("vivo / iQOO（OriginOS）", "OriginOS"),
+        FLYME("魅族（Flyme）", "Flyme"),
+        ONE_UI("三星（One UI）", "One UI"),
+        AOSP("原生 Android", "AOSP"),
     }
 
     data class Guide(
         val rom: Rom,
         val steps: List<String>,
         val intents: List<Intent>,
+        /** 识别依据，直接展示在兼容性自检里，方便外部测试者回报「为什么识别成这个」 */
+        val evidence: String = "",
+    )
+
+    fun detect(ctx: Context): Guide =
+        runCatching { detectInner(ctx) }
+            .getOrElse { aosp(ctx, "识别异常 ${it.javaClass.simpleName}，已回退通用引导") }
+
+    private class Cand {
+        var score = 0
+        val why = mutableListOf<String>()
+        fun hit(points: Int, reason: String) {
+            score += points
+            why += reason
+        }
+    }
+
+    private fun detectInner(ctx: Context): Guide {
+        val pm = ctx.packageManager
+        val display = (Build.DISPLAY ?: "").uppercase()
+        val manu = (Build.MANUFACTURER ?: "").lowercase()
+        val brand = (Build.BRAND ?: "").lowercase()
+
+        fun has(pkg: String) = runCatching { pm.getPackageInfo(pkg, 0) }.isSuccess
+        fun vendor(vararg names: String) = names.any { manu == it || brand == it }
+
+        val cands = linkedMapOf<Rom, Cand>()
+        fun c(rom: Rom) = cands.getOrPut(rom) { Cand() }
+
+        // ① 系统串（3 分）：最贴近「实际跑的是哪家 ROM」
+        if (display.contains("FLYME")) c(Rom.FLYME).hit(3, "系统串含 Flyme")
+        if (display.contains("ORIGIN")) c(Rom.ORIGIN_OS).hit(3, "系统串含 OriginOS")
+        if (display.contains("FUNTOUCH")) c(Rom.ORIGIN_OS).hit(3, "系统串含 Funtouch")
+        if (display.contains("HYPEROS") || display.contains("MIUI")) c(Rom.HYPER_OS).hit(3, "系统串含 HyperOS/MIUI")
+        if (display.contains("COLOROS") || display.contains("OPLUS")) c(Rom.COLOR_OS).hit(3, "系统串含 ColorOS")
+        if (display.contains("MAGIC")) c(Rom.MAGIC_OS).hit(3, "系统串含 MagicOS")
+        if (display.contains("HARMONY") || display.contains("EMUI")) {
+            c(Rom.HARMONY).hit(3, "系统串含 HarmonyOS/EMUI")
+        }
+        if (display.contains("SAMSUNG") || display.contains("ONEUI")) c(Rom.ONE_UI).hit(3, "系统串含 OneUI")
+
+        // ② 厂商安全中心包（2 分）：强证据，但刷机/移植会互相残留，不能独占判定
+        if (has("com.meizu.safe")) c(Rom.FLYME).hit(2, "com.meizu.safe")
+        if (has("com.vivo.permissionmanager")) c(Rom.ORIGIN_OS).hit(2, "com.vivo.permissionmanager")
+        if (has("com.iqoo.secure")) c(Rom.ORIGIN_OS).hit(2, "com.iqoo.secure")
+        if (has("com.oplus.safecenter")) c(Rom.COLOR_OS).hit(2, "com.oplus.safecenter")
+        if (has("com.coloros.safecenter")) c(Rom.COLOR_OS).hit(2, "com.coloros.safecenter")
+        if (has("com.miui.securitycenter")) c(Rom.HYPER_OS).hit(2, "com.miui.securitycenter")
+        if (has("com.huawei.systemmanager")) c(Rom.HARMONY).hit(2, "com.huawei.systemmanager")
+        if (has("com.hihonor.systemmanager")) c(Rom.MAGIC_OS).hit(2, "com.hihonor.systemmanager")
+        if (has("com.hihonor.android.launcher")) c(Rom.MAGIC_OS).hit(1, "com.hihonor.android.launcher")
+        if (has("com.samsung.android.lool")) c(Rom.ONE_UI).hit(2, "com.samsung.android.lool")
+
+        // ③ 厂商字段（1 分）：会被刷机改写/伪装，只作兜底
+        if (vendor("meizu")) c(Rom.FLYME).hit(1, "厂商=$manu")
+        if (vendor("vivo", "iqoo")) c(Rom.ORIGIN_OS).hit(1, "厂商=$manu")
+        if (vendor("oppo", "oneplus", "realme")) c(Rom.COLOR_OS).hit(1, "厂商=$manu")
+        if (vendor("xiaomi", "redmi", "poco")) c(Rom.HYPER_OS).hit(1, "厂商=$manu")
+        if (vendor("honor")) c(Rom.MAGIC_OS).hit(1, "厂商=$manu")
+        if (vendor("huawei")) c(Rom.HARMONY).hit(1, "厂商=$manu")
+        if (vendor("samsung")) c(Rom.ONE_UI).hit(1, "厂商=$manu")
+
+        val fieldLine = "厂商=$manu/品牌=$brand，系统串=" + (Build.DISPLAY ?: "?")
+        val best = cands.entries.maxByOrNull { it.value.score }
+        if (best == null || best.value.score <= 0) {
+            return aosp(ctx, "$fieldLine；未命中任何厂商特征")
+        }
+        val evidence = best.value.why.joinToString(" + ") + "（${best.value.score} 分）；$fieldLine"
+        return guideOf(ctx, best.key, evidence)
+    }
+
+    private fun guideOf(ctx: Context, rom: Rom, evidence: String): Guide = when (rom) {
+        Rom.FLYME -> Guide(
+            rom = rom,
+            steps = listOf(
+                "手机管家 → 权限管理 → 自启动 → 允许 DualLink 自启动（Flyme 10+ 也可能在 设置 → 应用 → 权限管理）",
+                "设置 → 应用管理 → DualLink → 耗电管理 → 允许后台运行 / 允许后台高耗电",
+                "设置 → 通知和状态栏 → 通知管理 → DualLink → 允许通知、允许横幅",
+                "最近任务卡片下拉锁定 DualLink，避免一键清理带走",
+            ),
+            intents = listOf(
+                comp("com.meizu.safe", "com.meizu.safe.permission.PermissionMainActivity"),
+                comp("com.meizu.safe", "com.meizu.safe.permission.SysPermissionSetActivity"),
+                comp("com.meizu.safe", "com.meizu.safe.security.SafeMainActivity"),
+                comp("com.meizu.safe", "com.meizu.safe.power.PowerActivity"),
+                comp("com.meizu.safe", "com.meizu.safe.power.PowerMainActivity"),
+                appDetail(ctx),
+                ignoreBatteryPage(),
+            ),
+            evidence = evidence,
+        )
+
+        Rom.ORIGIN_OS -> Guide(
+            rom = rom,
+            steps = listOf(
+                "设置 → 电池 → 后台耗电管理 → DualLink → 允许后台高耗电",
+                "i管家 → 应用管理 → 自启动 → 打开 DualLink 的自启动",
+                "i管家 → 应用管理 → DualLink → 后台弹窗 / 关联启动 建议一并允许",
+                "设置 → 通知与状态栏 → DualLink → 允许通知（OriginOS 默认会折叠第三方通知）",
+                "最近任务下拉锁定 DualLink",
+            ),
+            intents = listOf(
+                comp("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"),
+                comp("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.PurviewTabActivity"),
+                comp("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.WhiteListActivity"),
+                comp("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager"),
+                comp("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity"),
+                comp("com.iqoo.secure", "com.iqoo.secure.MainActivity"),
+                appDetail(ctx),
+                ignoreBatteryPage(),
+            ),
+            evidence = evidence,
+        )
+
+        Rom.HYPER_OS -> Guide(
+            rom = rom,
+            steps = listOf(
+                "设置 → 应用设置 → 应用管理 → DualLink → 省电策略 → 选「无限制」",
+                "设置 → 应用设置 → 应用管理 → DualLink → 自启动 → 打开",
+                "最近任务里把 DualLink 卡片下拉加锁（防止一键清理带走）",
+            ),
+            intents = listOf(
+                comp("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"),
+                comp("com.miui.securitycenter", "com.miui.powercenter.PowerSettings"),
+                appDetail(ctx),
+                ignoreBatteryPage(),
+            ),
+            evidence = evidence,
+        )
+
+        Rom.COLOR_OS -> Guide(
+            rom = rom,
+            steps = listOf(
+                "设置 → 应用管理 → DualLink → 耗电管理 → 选「完全允许后台行为」",
+                "设置 → 电池 → 更多设置 → 睡眠待机优化 → 关闭",
+                "最近任务里给 DualLink 加锁",
+            ),
+            intents = listOf(
+                // ColorOS 15+ 把「自启动」并进了耗电管理；真正的 PowerControlActivity 受
+                // OPLUS_COMPONENT_SAFE 保护，第三方直启会抛 SecurityException。候选全试一遍后
+                // 必然落到「应用详情页」，属预期。
+                comp("com.oplus.safecenter", "com.oplus.safecenter.permission.startup.StartupAppListActivity"),
+                comp("com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity"),
+                comp("com.oplus.safecenter", "com.oplus.safecenter.startupapp.StartupAppListActivity"),
+                appDetail(ctx),
+                ignoreBatteryPage(),
+            ),
+            evidence = evidence,
+        )
+
+        Rom.HARMONY -> Guide(
+            rom = rom,
+            steps = listOf(
+                "设置 → 应用和服务 → 应用启动管理 → DualLink → 改为「手动管理」",
+                "把「自启动」「关联启动」「后台活动」三项全部打开",
+                "设置 → 电池 → 更多电池设置 → 关闭「休眠时始终保持网络连接」的省电限制",
+                "设置 → 通知和状态栏 → DualLink → 允许通知",
+            ),
+            intents = listOf(
+                comp("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"),
+                comp("com.huawei.systemmanager", "com.huawei.systemmanager.appcontrol.activity.StartupAppControlActivity"),
+                appDetail(ctx),
+                ignoreBatteryPage(),
+            ),
+            evidence = evidence,
+        )
+
+        Rom.MAGIC_OS -> Guide(
+            rom = rom,
+            steps = listOf(
+                "设置 → 应用 → 应用启动管理 → DualLink → 关闭「自动管理」，手动打开「自启动」「关联启动」「后台活动」",
+                "设置 → 电池 → 更多电池设置 → 关闭「休眠时始终保持网络连接」的省电限制",
+                "设置 → 电池 → 耗电排行 → DualLink → 允许后台活动",
+                "设置 → 通知和状态栏 → DualLink → 允许通知、横幅、锁屏显示",
+                "最近任务里下拉 DualLink 卡片加锁，避免一键清理时被结束",
+            ),
+            intents = listOf(
+                comp("com.hihonor.systemmanager", "com.hihonor.systemmanager.startupmgr.ui.StartupNormalAppListActivity"),
+                comp("com.hihonor.systemmanager", "com.hihonor.systemmanager.appcontrol.activity.StartupAppControlActivity"),
+                comp("com.hihonor.systemmanager", "com.hihonor.systemmanager.optimize.process.ProtectActivity"),
+                appDetail(ctx),
+                ignoreBatteryPage(),
+            ),
+            evidence = evidence,
+        )
+
+        Rom.ONE_UI -> Guide(
+            rom = rom,
+            steps = listOf(
+                "设置 → 电池 → 后台使用限制 → 「休眠应用」里确认 DualLink 未被加入",
+                "设置 → 电池 → 后台使用限制 → 关闭「将未使用的应用置于休眠」",
+                "设置 → 电池 → 关闭「自适应电池」（会按使用习惯限制后台）",
+                "设置 → 电池 → 更多电池设置 → 关闭「省电模式」",
+                "设置 → 通知 → DualLink → 允许通知、横幅、锁屏",
+                "设备维护（Device care）→ 电池 → 关闭「自动优化」，避免自动清理后台",
+            ),
+            intents = listOf(
+                comp("com.samsung.android.lool", "com.samsung.android.sm.ui.battery.BatteryActivity"),
+                comp("com.samsung.android.lool", "com.samsung.android.sm.ui.devicecare.DeviceCareActivity"),
+                comp("com.samsung.android.sm", "com.samsung.android.sm.ui.battery.BatteryActivity"),
+                appDetail(ctx),
+                ignoreBatteryPage(),
+            ),
+            evidence = evidence,
+        )
+
+        Rom.AOSP -> aosp(ctx, evidence)
+    }
+
+    private fun aosp(ctx: Context, note: String) = Guide(
+        rom = Rom.AOSP,
+        steps = listOf(
+            "设置 → 电池 → 电池优化 → 找到 DualLink → 选「不优化」",
+            "设置 → 通知 → DualLink → 允许通知",
+        ),
+        intents = listOf(
+            appDetail(ctx),
+            ignoreBatteryPage(),
+        ),
+        evidence = note,
     )
 
     /**
-     * 品牌判定用「包名存在性」而不是只靠 Build.MANUFACTURER ——
-     * 实测备用机是刷了 ColorOS 的小米硬件，Build.MANUFACTURER 报的是 OnePlus，
-     * 但真正决定省电策略的是**实际装着的安全中心/管家 App**。
+     * 依次尝试厂商设置页候选，返回 null 表示成功，否则返回给用户看的原因。
+     *
+     * 刻意**不做** resolveActivity 预判：Android 11+ 的包可见性会把「存在但不可见」的
+     * 组件判成 null，而显式 ComponentName 启动往往反而成功。直接 try 更接近真实。
      */
-    fun detect(ctx: Context): Guide {
-        val pm = ctx.packageManager
-        fun has(pkg: String) = runCatching {
-            pm.getPackageInfo(pkg, 0)
-        }.isSuccess
-
-        return when {
-            has("com.miui.securitycenter") || Build.MANUFACTURER.equals("Xiaomi", true) -> Guide(
-                Rom.HYPER_OS,
-                listOf(
-                    "设置 → 应用设置 → 应用管理 → DualLink → 省电策略 → 选「无限制」",
-                    "设置 → 应用设置 → 应用管理 → DualLink → 自启动 → 打开",
-                    "最近任务里把 DualLink 卡片下拉加锁（防止一键清理带走）",
-                ),
-                listOf(
-                    Intent().setComponent(
-                        ComponentName(
-                            "com.miui.securitycenter",
-                            "com.miui.permcenter.autostart.AutoStartManagementActivity"
-                        )
-                    ),
-                    appDetail(ctx),
-                )
-            )
-
-            has("com.oplus.safecenter") || has("com.coloros.safecenter") ||
-                Build.MANUFACTURER.equals("OPPO", true) ||
-                Build.MANUFACTURER.equals("OnePlus", true) -> Guide(
-                Rom.COLOR_OS,
-                listOf(
-                    "设置 → 应用管理 → DualLink → 耗电管理 → 选「完全允许后台行为」",
-                    "设置 → 电池 → 更多设置 → 睡眠待机优化 → 关闭",
-                    "最近任务里给 DualLink 加锁",
-                ),
-                listOf(
-                    // ColorOS 15+ 把「自启动」并进了「耗电管理 → 完全允许后台行为」，
-                    // 老的 StartupAppListActivity 在实测机（ColorOS 17 / marble）上已不存在；
-                    // 而真正的 PowerControlActivity 被 oplus.permission.OPLUS_COMPONENT_SAFE
-                    // 保护，第三方 App 直接 startActivity 会抛 SecurityException。
-                    // 所以这里只能退到「应用详情页」——用户再从那里点「耗电管理」。
-                    Intent().setComponent(
-                        ComponentName(
-                            "com.oplus.safecenter",
-                            "com.oplus.safecenter.permission.startup.StartupAppListActivity"
-                        )
-                    ),
-                    Intent().setComponent(
-                        ComponentName(
-                            "com.coloros.safecenter",
-                            "com.coloros.safecenter.permission.startup.StartupAppListActivity"
-                        )
-                    ),
-                    appDetail(ctx),
-                )
-            )
-
-            has("com.huawei.systemmanager") || Build.MANUFACTURER.equals("HUAWEI", true) -> Guide(
-                Rom.HARMONY,
-                listOf(
-                    "设置 → 应用和服务 → 应用启动管理 → DualLink → 改为「手动管理」",
-                    "把「自启动」「关联启动」「后台活动」三项全部打开",
-                    "设置 → 电池 → 更多电池设置 → 关闭「休眠时始终保持网络连接」以外无需改动",
-                ),
-                listOf(
-                    Intent().setComponent(
-                        ComponentName(
-                            "com.huawei.systemmanager",
-                            "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"
-                        )
-                    ),
-                    appDetail(ctx),
-                )
-            )
-
-            has("com.vivo.permissionmanager") || Build.MANUFACTURER.equals("vivo", true) -> Guide(
-                Rom.ORIGIN_OS,
-                listOf(
-                    "设置 → 电池 → 后台耗电管理 → DualLink → 允许后台高耗电",
-                    "i管家 → 应用管理 → 权限管理 → 自启动 → 打开 DualLink",
-                ),
-                listOf(
-                    Intent().setComponent(
-                        ComponentName(
-                            "com.vivo.permissionmanager",
-                            "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"
-                        )
-                    ),
-                    appDetail(ctx),
-                )
-            )
-
-            has("com.samsung.android.lool") || Build.MANUFACTURER.equals("samsung", true) -> Guide(
-                Rom.ONE_UI,
-                listOf(
-                    "设置 → 电池 → 后台使用限制 → 从「休眠应用」列表里排除 DualLink",
-                    "设置 → 电池 → 关闭「自适应电池」对 DualLink 的限制",
-                ),
-                listOf(appDetail(ctx))
-            )
-
-            else -> Guide(
-                Rom.AOSP,
-                listOf(
-                    "设置 → 电池 → 电池优化 → 找到 DualLink → 选「不优化」",
-                ),
-                listOf(appDetail(ctx), Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-            )
+    fun openBestSettings(ctx: Context, guide: Guide): String? {
+        for (intent in guide.intents) {
+            if (runCatching { ctx.startActivity(intent) }.isSuccess) return null
         }
+        return "没找到该 ROM 的设置页，请按上面的步骤手动操作"
     }
 
     /** 是否已被排除在 Doze 电池优化之外（标准 API，所有 ROM 通用）。 */
     fun isBatteryOptimizationIgnored(ctx: Context): Boolean {
         val pm = ctx.getSystemService(PowerManager::class.java) ?: return false
-        return pm.isIgnoringBatteryOptimizations(ctx.packageName)
+        return runCatching { pm.isIgnoringBatteryOptimizations(ctx.packageName) }.getOrDefault(false)
     }
 
     /**
      * 弹出系统「允许忽略电池优化」对话框（标准路径，比跳设置页更省事）。
      *
      * 实测差异：
-     * - AOSP / ColorOS：正常弹「要允许应用一直在后台运行吗？」，选允许后
-     *   `dumpsys deviceidle whitelist` 立刻出现 `user,<pkg>,<uid>`。
-     * - HyperOS / MIUI：系统把这个 intent **拦截**成「电量详情 → 省电策略」页，
-     *   用户手动选「无限制」同样会进 deviceidle 白名单。效果等价，只是没有确认弹窗。
-     * - 已经在白名单里时：各 ROM 都是静默 no-op（Activity 起完立即结束），不是 bug。
+     * - AOSP / ColorOS：正常弹确认框，允许后 deviceidle 白名单立刻出现 user,<pkg>,<uid>。
+     * - HyperOS / MIUI：系统把这个 intent 改写成「电量详情 → 省电策略」页，用户手动选
+     *   「无限制」效果等价，不是故障。
+     * - Flyme / OriginOS：部分版本同样改写为自家省电页，属预期行为。
+     * - 已在白名单时：各 ROM 都是静默 no-op。
      */
     fun requestIgnoreBatteryOptimization(ctx: Context): Intent =
         Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
             .setData(Uri.parse("package:${ctx.packageName}"))
+
+    private fun ignoreBatteryPage(): Intent =
+        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+
+    private fun comp(pkg: String, cls: String): Intent =
+        Intent().setComponent(ComponentName(pkg, cls))
 
     private fun appDetail(ctx: Context): Intent =
         Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)

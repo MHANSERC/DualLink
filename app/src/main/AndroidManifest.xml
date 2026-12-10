@@ -44,6 +44,22 @@
         android:name="android.software.companion_device_setup"
         android:required="false" />
 
+    <!-- Android 11+ 包可见性：ROM 识别（厂商安全中心包名）与厂商设置页深链都依赖这些包可查询。
+         不开这个，getPackageInfo 在 targetSdk>=30 上会直接抛 NameNotFound，识别只能退化到厂商字段。 -->
+    <queries>
+        <package android:name="com.miui.securitycenter" />
+        <package android:name="com.oplus.safecenter" />
+        <package android:name="com.coloros.safecenter" />
+        <package android:name="com.huawei.systemmanager" />
+        <package android:name="com.hihonor.systemmanager" />
+        <package android:name="com.vivo.permissionmanager" />
+        <package android:name="com.iqoo.secure" />
+        <package android:name="com.meizu.safe" />
+        <package android:name="com.samsung.android.lool" />
+        <package android:name="com.samsung.android.sm" />
+        <package android:name="com.hihonor.android.launcher" />
+    </queries>
+
     <application
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
