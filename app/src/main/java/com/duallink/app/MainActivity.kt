@@ -82,6 +82,7 @@ import com.duallink.app.prefs.Prefs.mediaEnabled
 import com.duallink.app.prefs.Prefs.mediaPreset
 import com.duallink.app.prefs.Prefs.mirrorEnabled
 import com.duallink.app.prefs.Prefs.mirrorPreset
+import com.duallink.app.prefs.Prefs.notifHaptic
 import com.duallink.app.prefs.Prefs.primaryControlsSecondary
 import com.duallink.app.prefs.Prefs.primaryToSecondary
 import com.duallink.app.prefs.Prefs.role
@@ -132,6 +133,8 @@ fun MirrorScreen() {
     var preset by remember { mutableStateOf(ctx.mirrorPreset) }
     var p2s by remember { mutableStateOf(ctx.primaryToSecondary) }
     var s2p by remember { mutableStateOf(ctx.secondaryToPrimary) }
+    // 收到镜像通知时本机是否震动（本机意愿，不同步对端）
+    var haptic by remember { mutableStateOf(ctx.notifHaptic) }
     var postNotifOk by remember { mutableStateOf(postNotificationsGranted(ctx)) }
     var listenerOk by remember { mutableStateOf(LinkHub.listenerConnected) }
     var peerLine by remember { mutableStateOf("") }
@@ -624,6 +627,17 @@ fun MirrorScreen() {
                         LinkHub.pushDirectionConfig(ctx)
                     }
                 }
+
+                // 震动反馈开关：只控制本机收通知时震不震，不影响对端发送
+                SwitchRow("收到镜像通知时震动", haptic) {
+                    haptic = it
+                    ctx.notifHaptic = it
+                }
+                Text(
+                    "可能要应用管理同步关闭才生效",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
 
                 Text(
                     if (mirror) "当前：${activeDirection(myRole, p2s, s2p)}" else "已关闭，通知不再同步",

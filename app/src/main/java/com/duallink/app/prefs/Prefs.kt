@@ -24,6 +24,10 @@ object Prefs {
     private const val K_PEER_ID = "peer_device_id"
     private const val K_AUTO_CONNECT = "auto_connect"
 
+    // 通知震动开关（M0 #7 之后新增）：本机收到镜像通知时要不要震动。
+    // 单端意愿，不同步对端；默认开，保持和原来行为一致。
+    private const val K_NOTIF_HAPTIC = "notif_haptic"
+
     // 音乐控制（§5.8）——刻意用独立的一组键，不复用通知那套
     private const val K_MEDIA_ENABLED = "media_enabled"
     private const val K_MEDIA_PRESET = "media_preset"
@@ -133,4 +137,9 @@ object Prefs {
     var Context.autoConnect: Boolean
         get() = sp(this).getBoolean(K_AUTO_CONNECT, true)
         set(v) = sp(this).edit().putBoolean(K_AUTO_CONNECT, v).apply()
+
+    /** 收到镜像通知时本机是否震动。默认开，只影响本机，不同步对端。 */
+    var Context.notifHaptic: Boolean
+        get() = sp(this).getBoolean(K_NOTIF_HAPTIC, true)
+        set(v) = sp(this).edit().putBoolean(K_NOTIF_HAPTIC, v).apply()
 }

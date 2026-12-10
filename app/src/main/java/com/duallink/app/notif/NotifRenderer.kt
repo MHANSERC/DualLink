@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
+import com.duallink.app.prefs.Prefs.notifHaptic
 import com.duallink.proto.NotifPayload
 
 /**
@@ -78,7 +79,10 @@ object NotifRenderer {
 
         // 渠道震动在部分 ROM 上会被系统策略拦掉（M0 #7 实测：ColorOS 移植包不震动），
         // 这里再主动震一次，保证「另一台手机来通知」一定有感。
-        NotifHaptics.vibrateOnce(ctx)
+        // 震动做成可关闭（本机意愿），关掉后只发通知不震。
+        if (ctx.notifHaptic) {
+            NotifHaptics.vibrateOnce(ctx)
+        }
     }
 
     fun cancel(ctx: Context, p: NotifPayload) {
