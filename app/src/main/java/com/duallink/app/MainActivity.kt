@@ -948,7 +948,8 @@ fun MirrorScreen(
                 }
 
                 Text(
-                    "对端正在播放",
+                    // 未连接时不报具体播放状态，避免把上次缓存的旧状态当成现状。
+                    if (linkState == LinkState.CONNECTED) mediaStatusLabel(peerMediaState) else "对端播放控制",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1188,6 +1189,19 @@ private fun mediaLine(s: MediaState): String = when {
     s.title.isEmpty() -> (if (s.playing) "▶ " else "⏸ ") + s.app.ifEmpty { "未知应用" }
     else -> (if (s.playing) "▶ " else "⏸ ") + s.title +
         (if (s.artist.isNotEmpty()) " — ${s.artist}" else "")
+}
+
+/**
+ * 媒体卡片的小标题：**必须跟着对端真实状态走**。
+ *
+ * v1.1-beta7 之前这里写死「对端正在播放」，对端暂停、甚至根本没有播放会话时仍显示"正在播放"，
+ * 与下一行由 [mediaLine] 给出的 ▶ / ⏸ / 无会话文案自相矛盾。
+ * 现在按 hasSession / playing 分三态，语义与 [mediaLine] 一一对应。
+ */
+private fun mediaStatusLabel(s: MediaState): String = when {
+    !s.hasSession -> "对端没有播放会话"
+    s.playing -> "对端正在播放"
+    else -> "对端已暂停"
 }
 
 @Suppress("MissingPermission")
