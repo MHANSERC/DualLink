@@ -101,6 +101,11 @@ class LinkService : Service() {
         }
         goForeground("通知镜像待命")
 
+        // v1.1-beta8（阶段一第 3 项）：前台服务是后台自愈的支点。
+        // 服务常驻 → 进程 PID 活着 → NotifGuard 的周期巡检和亮屏/解锁接收器才有效，
+        // 否则「后台请求重绑」连发起的机会都没有（beta7 只有 onResume 一个自动触发点）。
+        com.duallink.app.notif.NotifGuard.start(this)
+
         val adapter = getSystemService(BluetoothManager::class.java)?.adapter
         if (adapter == null) {
             LinkHub.log("❌ 没有蓝牙适配器，服务无法建立链路")

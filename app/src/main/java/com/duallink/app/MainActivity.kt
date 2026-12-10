@@ -118,6 +118,7 @@ import com.duallink.app.prefs.Prefs.autoConnect
 import com.duallink.app.prefs.Prefs.lastPeerMac
 import com.duallink.app.prefs.Prefs.secondaryControlsPrimary
 import com.duallink.app.prefs.Prefs.secondaryToPrimary
+import com.duallink.app.notif.NotifGuard
 import com.duallink.app.notif.NotifListenerService
 import com.duallink.app.prefs.Prefs.startPermissionDone
 import com.duallink.app.ui.NotifWhitelistScreen
@@ -243,9 +244,16 @@ fun MirrorScreen(
     var listenerAlive by remember { mutableStateOf(NotifListenerService.hasInstance()) }
     var rebindMsg by remember { mutableStateOf("") }
     var rebindSeq by remember { mutableStateOf(0) }
+    // v1.1-beta8（阶段一第 3 项）：守护模块的后台自愈计数。
+    // 卡片要能如实回答「自动重试过几次、现在是不是还在被拦」，否则用户只看到一句
+    // 「授权已给但没绑定」，除了干等没有别的判断依据。
+    var guardAttempts by remember { mutableStateOf(NotifGuard.attempts) }
+    var guardFailures by remember { mutableStateOf(NotifGuard.consecutiveFailures) }
     LaunchedEffect(Unit) {
         while (true) {
             listenerAlive = NotifListenerService.hasInstance()
+            guardAttempts = NotifGuard.attempts
+            guardFailures = NotifGuard.consecutiveFailures
             delay(1200)
         }
     }
@@ -785,6 +793,7 @@ fun MirrorScreen(
                 }
 
                 // v1.1-beta7：通知监听「假在线」状态行 —— 只在权限已授予、但监听器实例仍为 null 时出现。
+                // v1.1-beta8：并入 NotifGuard 的后台自愈计数，把「自动重试了几次、还在被拦」讲明白。
                 if (notifAccess && !listenerAlive) {
                     Text(
                         "通知监听未生效，消息无法镜像",
@@ -798,7 +807,12 @@ fun MirrorScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            if (rebindMsg.isBlank()) "授权已给，但系统没有真正绑定监听器" else rebindMsg,
+                            when {
+                                rebindMsg.isNotBlank() -> rebindMsg
+                                guardFailures > 0 ->
+                                    "后台已自动重试 $guardAttempts 次仍未生效，系统仍在拦截绑定"
+                                else -> "授权已给，但系统没有真正绑定监听器（后台每 60s 自动重试）"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f).padding(end = 8.dp)
@@ -808,6 +822,14 @@ fun MirrorScreen(
                             rebindSeq += 1
                             NotifListenerService.requestRebind(ctx, "manual")
                         }) { Text("重新绑定", fontSize = 12.sp) }
+                    }
+                    // 连续失败 3 次以上：自动重试已经属于碰运气，说明这台 ROM 的策略窗口
+                    // 对后台 bind 是硬拦，给一条确定的系统侧出路，别让用户死等。
+                    if (guardFailures >= 3) {
+                        OutlinedButton(
+                            onClick = { RomGuide.openBestSettings(ctx, guide) },
+                            modifier = Modifier.padding(top = 6.dp)
+                        ) { Text("去放行自启动 / 后台运行", fontSize = 12.sp) }
                     }
                 }
 

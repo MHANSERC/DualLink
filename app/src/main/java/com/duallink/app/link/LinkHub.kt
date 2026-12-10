@@ -131,8 +131,15 @@ object LinkHub {
     }
 
     fun setState(s: LinkState, msg: String) {
+        val prev = state
         state = s
         log(msg)
+        // v1.1-beta8（阶段一第 3 项）：链路刚连上的瞬间是后台 bind 最容易放行的窗口
+        // ——进程正被对端读写、系统刚处理完蓝牙回调，ColorOS 的 AppStartupManager
+        // 对这种「活跃进程」通常不拦。借这个时机补一次监听器自愈，成本为零。
+        if (s == LinkState.CONNECTED && prev != LinkState.CONNECTED) {
+            com.duallink.app.notif.NotifGuard.kick("link_connected")
+        }
     }
 
     fun log(msg: String) {

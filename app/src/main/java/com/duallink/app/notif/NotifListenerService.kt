@@ -64,10 +64,10 @@ class NotifListenerService : NotificationListenerService() {
             return try {
                 NotificationListenerService.requestRebind(comp)
                 // 实测：ColorOS 移植包上 bind 完成有延迟（onResume 触发后约 10s 才真正绑上），
-                // 只在 1.5s 判一次会误报「仍未连接」，所以从 1.5s 起连续补检（1.5s / 3.5s / 6s / 10s），
+                // 只在 1.5s 判一次会误报「仍未连接」，所以从 1.5s 起连续补检（1.5s / 3.5s / 6s / 10s / 15s），
                 // 命中即报已连接，最后一次仍为空才下「仍未连接」的结论。
                 val h = Handler(Looper.getMainLooper())
-                val gaps = longArrayOf(2000L, 2500L, 4000L)
+                val gaps = longArrayOf(2000L, 2500L, 4000L, 5000L)
                 var idx = 0
                 val checker = object : Runnable {
                     override fun run() {
@@ -109,6 +109,9 @@ class NotifListenerService : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         LinkHub.listenerConnected = true
+        // v1.1-beta8：把「真活」时刻回填给守护模块，主页据此把连续失败计数清零，
+        // 避免已恢复却还挂着「自愈 N 次未生效」的旧文案。
+        NotifGuard.noteListenerConnected()
         LinkHub.log("✅ 通知监听器已连接")
         // 通知使用权是读媒体会话的「钥匙」（MediaSessionManager.getActiveSessions
         // 接受已启用的监听器 ComponentName），所以每次连上都顺手挂一次媒体桥。
