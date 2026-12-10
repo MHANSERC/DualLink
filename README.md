@@ -1,2 +1,134 @@
 # DualLink
-Android phone to Android phone connect
+
+Android 双机蓝牙互通：两台安卓手机通过经典蓝牙 RFCOMM 建立一条常在线的点对点通道，**通知镜像**为主、**音乐控制**为辅。不依赖云端、账号体系、局域网，整个 App 没有声明 `INTERNET` 权限。
+
+- 当前版本：`1.1-beta6`（versionCode 7），迭代记录见 [CHANGES.md](CHANGES.md)
+- 语言/框架：Kotlin + Jetpack Compose（Material 3），无第三方 SDK
+- 许可证：GPL-3.0（见 [LICENSE](LICENSE)）
+
+## 功能现状
+
+### 已实现
+
+| 功能 | 说明 |
+| --- | --- |
+| 主力机 / 备用机角色 | App 内选择，随时可改，与传输层监听/连接角色无关 |
+| 通知镜像 | 标题/正文/包名/时间镜像到对端；支持方向预设（主力→备用 / 备用→主力 / 双向 / 自定义） |
+| 通知消除同步 | 本机划掉，对端同步消失 |
+| 消息同步白名单 | 选择哪些应用的通知才同步；默认关闭，关闭时行为与旧版一致 |
+| 音乐控制 | 远程播放 / 暂停 / 上一首 / 下一首 / 音量调节 + 对端 mini player；带会话重排与生效校验重试（见 v1.1-beta4） |
+| 镜像到达震动 | 通知到达时本机主动震一下（渠道震动在部分 ROM 被吞，由 App 兜底） |
+| ROM 识别与保活引导 | 加权打分识别 ColorOS / HyperOS / OriginOS / Flyme / HarmonyOS / MagicOS / One UI / AOSP，逐 ROM 给出后台权限设置路径并支持深链跳转 |
+| 兼容性自检 | 生成设备/权限/链路/诊断建议四段文本报告，一键复制回传 |
+| 首启权限引导 | 「附近的设备」（Android 12+ 蓝牙运行时权限）、通知使用权、通知发送权限逐步引导 |
+| 链路可靠性 | 心跳判活、断线自动重连（保留原角色）、前台服务单写者发送 |
+
+### 保活手段（熄屏不断连）
+
+1. `connectedDevice` 前台服务（`LinkService`）持有链路
+2. CompanionDeviceManager 关联（`DualLinkCompanionService`），对端在附近时进程升为 perceptible
+3. 开机自启（`BootReceiver`，仅监听系统保护广播）
+4. 申请忽略电池优化 + 各 ROM 安全中心逐项引导
+
+### 协议已预留、功能未实现
+
+`/find/ring`（找手机）、`/poke`（戳一下）、`/battery`（电量联动）已在协议层定义，应用层尚未实现。
+
+### 明确不做
+
+验证码/OTP 同步（系统权限限制）、文件传输（厂商互联已覆盖）、云端中转与账号体系、短信读取、无障碍读剪贴板。
+
+## 架构
+
+```
+├── app            UI（Compose）+ 链路 + 通知 + 媒体 + ROM 适配
+│   ├── link/      LinkService（前台服务）、LinkSession（RFCOMM 会话）、LinkHub（帧路由）、BootReceiver
+│   ├── notif/     NotifListenerService（收）、NotifRenderer（发）、NotifHaptics
+│   ├── media/     MediaBridge（MediaSession 控制与状态）
+│   ├── rom/       RomGuide（ROM 识别与保活引导）、NearbyPermGuide（附近设备权限引导）
+│   ├── diag/      CompatReport（兼容性自检）
+│   ├── prefs/     Prefs（SharedPreferences 封装）
+│   └── ui/        主界面、消息同步白名单页、首启权限引导页
+└── core-proto     纯 Kotlin/JVM 协议层，无 Android 依赖
+    └── FrameCodec / JsonFlat / NotifPayload / MediaPayload / Paths
+```
+
+### 线上帧格式（`core-proto`）
+
+```
++--------+------+-------+-------------+--------+------+------+
+| magic  | ver  | flags | len (4B BE) | pathL  | path | body |
+| 2B     | 1B   | 1B    |             | 2B BE  | UTF8 | N B  |
+  0xD1 0x4C  0x01   bit0=加密
+```
+
+- 「长度前缀 + path 路由」设计：新增功能只加新 path，帧头不变
+- 读循环处理半包/粘包；帧头非法直接断开重连，不尝试恢复
+- 加密标志位已预留，应用层加密见「已知限制」
+
+### 连接模型
+
+一端点「监听」（RFCOMM Server），另一端从已配对设备列表点「连接」（Client）。角色固定在 `listen()/connect()` 时，重连不换边。连接后走 `/hello` 握手，之后按 path 分发到通知/媒体各处理器。
+
+## 权限说明
+
+| 权限 | 用途 | 授权方式 |
+| --- | --- | --- |
+| BLUETOOTH_SCAN / BLUETOOTH_CONNECT | 建立链路（Android 12+ 运行时权限） | 首启引导页弹窗 |
+| 通知使用权（NotificationListener） | 读取本机通知用于镜像 | 系统设置手动开启 |
+| POST_NOTIFICATIONS | 渲染对端镜像通知 | 运行时弹窗 |
+| 前台服务（connectedDevice） | 熄屏保持链路 | 声明即用 |
+| 忽略电池优化 / 自启动 | 保活 | 系统设置，App 引导跳转 |
+| MODIFY_AUDIO_SETTINGS / VIBRATE | 音量调节、到达震动 | 安装时普通权限 |
+
+Android 11+ 包可见性（`<queries>`）仅声明厂商安全中心包名与 MAIN/LAUNCHER intent，未申请 `QUERY_ALL_PACKAGES`。
+
+## 系统要求
+
+- 双端均为 Android 8.0+（minSdk 26），targetSdk 37
+- **两端必须安装同一构建**，版本不一致会出现「功能无效」的假故障
+- 当前分发为 debug 签名，安装需允许未知来源
+
+### 已实测机型
+
+| 机型 | ROM | 角色 |
+| --- | --- | --- |
+| Xiaomi 17 Max | HyperOS 3 | 主力机 |
+| Redmi Note 12 Turbo（marble） | ColorOS 17 移植包 | 备用机 |
+
+Flyme、OriginOS、HarmonyOS、MagicOS、One UI 仅有代码分支与引导文案，待外部测试者回报（回报方式见各版本「测试说明」）。
+
+## 构建
+
+- JDK 17+（Android Studio 自带 JBR 即可），Gradle 9.6 + AGP 9.5.3 + Kotlin 2.2.10 + Compose BOM 2026.12.00
+- 依赖仅 AndroidX / Compose 与 `:core-proto` 本地模块，无任何第三方 SDK
+
+```bash
+./gradlew assembleDebug     # Windows 下 gradlew.bat assembleDebug
+./gradlew :core-proto:test  # 协议层单元测试
+```
+
+产物：`app/build/outputs/apk/debug/app-debug.apk`
+
+## 快速上手
+
+1. 两台手机安装同一个 APK，首次启动按引导授权蓝牙（附近设备）权限
+2. App 内开启「通知使用权」与「允许发送通知」
+3. 按「省电设置」卡片提示完成电池优化豁免与自启动（保活关键）
+4. A 机点「监听」，B 机选中 A 机点「连接」，出现「握手完成」即可
+5. A 机触发一条通知，验证 B 机是否镜像；熄屏静置再测一次是保活最关键项
+
+## 已知限制
+
+- RFCOMM 仅依赖系统配对层加密，应用层对端身份校验与帧加密尚未实现（安全评估 R4，转正式版）
+- 通知监听器「假在线」（显示开启但实际不回调）无真活判据，Flyme / OriginOS 上可能遇到
+- 分发包为 debug 签名，仅用于测试分发
+
+## 项目文档
+
+设计文档、测试说明与安全加固记录独立于代码仓库维护（`D:\安卓互联`）：
+
+- 《双机互通项目起始方案》—— 协议、模块拆分、验收标准
+- 《目标机型确认与M0实测方案》—— 机型与里程碑实测
+- 《网络安全风险与加固记录》—— 风险评估与修复状态
+- 《DualLink-1.1-beta1-测试说明》—— 外部测试者操作与回报格式
