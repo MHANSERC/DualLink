@@ -105,12 +105,11 @@
             </intent-filter>
         </service>
 
-        <!-- M0 #12 RSSI 探针已解除注册（安全加固，2026-12-10）：
-             原声明 exported=true 且无权限保护，任意第三方应用都能伪造显式广播触发本机蓝牙扫描、
-             枚举周边设备 MAC 与 RSSI。M0 已结项、#12 结论已归档，故不再对外暴露该入口。
-             RssiProbe.kt / RssiProbeReceiver.kt 代码保留；如确需复测 RSSI，临时加回下面这一行，
-             并只在调试机上使用，测完立即移除：
-             <receiver android:name=".m0.RssiProbeReceiver" android:exported="true" /> -->
+        <!-- M0 #12 RSSI 探针已彻底移除（安全加固，2026-12-10 解除注册 → 2026-12-11 删除源码）：
+             该 receiver 原为 exported=true 且无权限保护，任意第三方应用都能伪造显式广播触发本机
+             蓝牙扫描、枚举周边设备 MAC 与 RSSI。M0 已结项、#12 结论已归档，
+             RssiProbe.kt / RssiProbeReceiver.kt 两个文件连同本声明一并删除，不再保留复测入口。
+             若将来确需复测 RSSI，应以临时分支新增探针并在验证后销毁，不得合入主干。 -->
 
         <!-- 开机自启：exported=false 后系统广播（系统进程发送）仍能送达，
              但第三方应用无法再伪造 QUICKBOOT_POWERON（非 protected broadcast）拉起本服务 -->

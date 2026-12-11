@@ -350,3 +350,30 @@ install -r 覆盖安装至 `2edfbb59`、`9e1d07a6`，双端同 APK（`app-debug.
 硬规则遵守：未改 `libs.versions.toml`、`build.gradle.kts`、Gradle wrapper / JDK 配置、版本号、`android:exported`、`BootReceiver`、RSSI 与既有业务逻辑；本轮仅两个 xml 资源文件。
 
 已知局限：排除粒度是整域（`path="."`），后续若新增需云备份的非敏感 prefs，需改为按文件名细化；`device-transfer` 仍会带走对端标识，属有意保留的迁移体验。
+
+
+### 追加改动：L-01 移除 RSSI 测试探针源码（方案 A）
+
+待办清单阶段二第 6 项。M0 #12 的 RSSI 自检探针在 `59ef756` 已解除 Manifest 注册，源码 `m0/RssiProbe.kt`、`m0/RssiProbeReceiver.kt` 仍留在仓库，本轮按方案 A 删除。
+
+1. 删除 `app/src/main/java/com/duallink/app/m0/RssiProbe.kt`（起 `startDiscovery()` 扫描 12 秒、逐台打印 MAC + RSSI + verdict，输出 PASS/FAIL）。
+2. 删除 `app/src/main/java/com/duallink/app/m0/RssiProbeReceiver.kt`（`am broadcast` 触发口）。
+3. `AndroidManifest.xml` 注释段改写：由「代码保留、复测时临时加回该行」改为「两个文件已删除、不再保留复测入口、将来复测须走临时分支」。
+
+理由：M0 已结项、#12 结论已归档，保留一段可一键复原的对外可触发扫描代码只增加被误用或复制的风险；全仓无其他代码引用这两个文件，删除不影响任何运行逻辑。
+
+验证记录：
+
+| 观测项 | 结果 |
+|---|---|
+| `assembleDebug` | BUILD SUCCESSFUL |
+| APK dex 符号 | 14 个 dex 均无 `RssiProbe` |
+| APK Manifest | 无 `RssiProbeReceiver` 条目 |
+| 双端 `install -r` | `2edfbb59`、`9e1d07a6` 均 Success |
+| `pm dump` 组件表 | 双端均不含 `RssiProbe` |
+| 显式广播 | `am broadcast -n com.duallink.app/.m0.RssiProbeReceiver` 返回 `result=0`（无接收者），`logcat -s DualLink-RSSI` 无输出 |
+| 应用运行 | 双端启动正常，`MainActivity` 前台，进程存活 |
+
+硬规则遵守：未改 `libs.versions.toml`、`build.gradle.kts`、Gradle wrapper / JDK 配置、版本号、`android:exported`、`BootReceiver`、RSSI 之外的任何业务逻辑；本轮仅删除 2 个 m0 测试文件 + Manifest 注释文字。
+
+APK：`app-debug.apk`，13,961,950 字节，SHA256 `59E037F168AF4B748F7F346AEC6F6BD7C4DAAEBBE07A5A4E4E0D31CCD88B96C2`。
