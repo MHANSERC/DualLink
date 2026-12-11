@@ -31,18 +31,11 @@
          同为 install-time 普通权限，不弹授权框。 -->
     <uses-permission android:name="android.permission.VIBRATE" />
 
-    <!-- 这三条是 CDM 关联「兑现」保活收益的关键，都是 install-time 普通权限。
-         没有它们，关联只是建立了一条记录，拿不到后台运行豁免。
-         （实测：只关联不声明，CompanionDeviceService 仍会被绑，但后台受限不变） -->
-    <uses-permission android:name="android.permission.REQUEST_COMPANION_RUN_IN_BACKGROUND" />
-    <uses-permission android:name="android.permission.REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND" />
-    <uses-permission android:name="android.permission.REQUEST_COMPANION_USE_DATA_IN_BACKGROUND" />
-
-    <!-- CDM 关联必须声明这个 feature，否则 associate() 直接抛 IllegalStateException。
-         required=false：没有该特性的设备也能装，只是用不了 CDM 这一路保活。 -->
-    <uses-feature
-        android:name="android.software.companion_device_setup"
-        android:required="false" />
+    <!-- CDM（CompanionDeviceManager）关联路线已彻底移除（2026-12-11）：
+         实测 Android 17 上系统不会因为 CDM 关联去绑定 CompanionDeviceService（onDeviceAppeared 从不触发），
+         这一路没有保活收益，也不再承担「记录对端设备」的职责。相关首页 UI、DualLinkCompanionService、
+         3 条 REQUEST_COMPANION_* 权限与 android.software.companion_device_setup feature 一并删除，
+         不再保留复测入口。真正的保活靠 ① 前台服务 ② 通知使用权 ③ 自启动 / 省电策略。 -->
 
     <!-- Android 11+ 包可见性：ROM 识别（厂商安全中心包名）与厂商设置页深链都依赖这些包可查询。
          不开这个，getPackageInfo 在 targetSdk>=30 上会直接抛 NameNotFound，识别只能退化到厂商字段。 -->
@@ -95,15 +88,7 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
 
-        <!-- 保活①：CDM 关联服务。对端在附近时由系统绑定，进程变 perceptible -->
-        <service
-            android:name=".link.DualLinkCompanionService"
-            android:exported="true"
-            android:permission="android.permission.BIND_COMPANION_DEVICE_SERVICE">
-            <intent-filter>
-                <action android:name="android.companion.CompanionDeviceService" />
-            </intent-filter>
-        </service>
+        <!-- 保活①：CDM 关联服务已移除（2026-12-11，见上方权限区 CDM 移除说明） -->
 
         <!-- M0 #12 RSSI 探针已彻底移除（安全加固，2026-12-10 解除注册 → 2026-12-11 删除源码）：
              该 receiver 原为 exported=true 且无权限保护，任意第三方应用都能伪造显式广播触发本机

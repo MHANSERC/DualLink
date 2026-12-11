@@ -24,6 +24,10 @@ object Prefs {
     private const val K_PEER_ID = "peer_device_id"
     private const val K_AUTO_CONNECT = "auto_connect"
 
+    // 已信任对端 deviceId 集合（K-01 应用层准入，§8 第7项）。
+    // 首次握手按 TOFU 写入；之后只有集合内的 deviceId 才允许完成握手。
+    private const val K_TRUSTED_PEERS = "trusted_peer_ids"
+
     // 通知震动开关（M0 #7 之后新增）：本机收到镜像通知时要不要震动。
     // 单端意愿，不同步对端；默认开，保持和原来行为一致。
     private const val K_NOTIF_HAPTIC = "notif_haptic"
@@ -143,6 +147,26 @@ object Prefs {
     var Context.lastPeerId: String
         get() = sp(this).getString(K_PEER_ID, "") ?: ""
         set(v) = sp(this).edit().putString(K_PEER_ID, v).apply()
+
+    /** 已信任对端 deviceId 集合。 */
+    var Context.trustedPeerIds: Set<String>
+        get() = sp(this).getStringSet(K_TRUSTED_PEERS, emptySet())?.toSet() ?: emptySet()
+        set(v) = sp(this).edit().putStringSet(K_TRUSTED_PEERS, v).apply()
+
+    /**
+     * 重置对端绑定（换对端设备、对端恢复出厂 / 换机后用）。
+     *
+     * 必须连 `peer_device_id` 与 `peer_mac` 一起清：只清信任列表的话，
+     * 准入判定的 TOFU 分支会因为「历史 lastPeerId 存在且不是这台」继续拒绝新设备，
+     * 反而把用户锁死。
+     */
+    fun Context.resetPeerBinding() {
+        sp(this).edit()
+            .remove(K_TRUSTED_PEERS)
+            .remove(K_PEER_ID)
+            .remove(K_PEER_MAC)
+            .apply()
+    }
 
     var Context.autoConnect: Boolean
         get() = sp(this).getBoolean(K_AUTO_CONNECT, true)

@@ -3,12 +3,9 @@ package com.duallink.app
 import android.Manifest
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
-import android.companion.AssociationRequest
-import android.companion.CompanionDeviceManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.IntentSender
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -21,7 +18,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -112,6 +108,7 @@ import com.duallink.app.prefs.Prefs.mediaPreset
 import com.duallink.app.prefs.Prefs.mirrorEnabled
 import com.duallink.app.prefs.Prefs.mirrorPreset
 import com.duallink.app.prefs.Prefs.notifHaptic
+import com.duallink.app.prefs.Prefs.trustedPeerIds
 import com.duallink.app.prefs.Prefs.notifWhitelist
 import com.duallink.app.prefs.Prefs.notifWhitelistEnabled
 import com.duallink.app.prefs.Prefs.primaryControlsSecondary
@@ -241,6 +238,8 @@ fun MirrorScreen(
     // 消息同步白名单状态（v1.1-beta5）：只用于主页卡片显示，由下面的轮询刷新
     var wlEnabled by remember { mutableStateOf(ctx.notifWhitelistEnabled) }
     var wlCount by remember { mutableStateOf(ctx.notifWhitelist.size) }
+    // 已信任对端数量（K-01 应用层准入）：换备用机时用卡片里的「清除」重新配对
+    var trustedCount by remember { mutableStateOf(ctx.trustedPeerIds.size) }
     var postNotifOk by remember { mutableStateOf(postNotificationsGranted(ctx)) }
     var listenerOk by remember { mutableStateOf(LinkHub.listenerConnected) }
     // v1.1-beta7：监听器「授权在、实例为 null」= 假在线。状态判定只看实例是否为空，
@@ -279,7 +278,6 @@ fun MirrorScreen(
     }
     var peerLine by remember { mutableStateOf("") }
     var rtt by remember { mutableStateOf(-1L) }
-    var cdmSummary by remember { mutableStateOf("") }
     var batteryOk by remember { mutableStateOf(RomGuide.isBatteryOptimizationIgnored(ctx)) }
 
     // 音乐控制（§5.8）
@@ -323,7 +321,6 @@ fun MirrorScreen(
             listenerOk = LinkHub.listenerConnected
             rtt = LinkHub.lastRttMs
             peerLine = peerLineOf()
-            cdmSummary = cdmSummaryOf(ctx)
             batteryOk = RomGuide.isBatteryOptimizationIgnored(ctx)
             peerMediaState = LinkHub.peerMedia
             localMediaState = LinkHub.localMedia
@@ -361,13 +358,6 @@ fun MirrorScreen(
     val notifPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { }
-
-    val cdmLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartIntentSenderForResult()
-    ) { res ->
-        LinkHub.log("CDM 关联返回：resultCode=${res.resultCode}")
-        cdmSummary = cdmSummaryOf(ctx)
-    }
 
     val listState = rememberLazyListState()
     // 日志独立成页后，切回「日志」页也要能自动落到底部
@@ -531,9 +521,22 @@ fun MirrorScreen(
 
                 ConnectionActionRow(
                     canListen = granted && linkState != LinkState.CONNECTED,
-                    canConnect = granted && selected != null && linkState != LinkState.CONNECTED,
+                    // 「连接」只要权限够、又没连上就可以点：之前要求 selected != null，
+                    // 解绑后没有任何选中项时按钮是灰的，用户看不出为什么点不动。
+                    // 现在改成可点 + 点了给明确提示。
+                    canConnect = granted && linkState != LinkState.CONNECTED,
                     onListen = { LinkService.listen(ctx) },
-                    onConnect = { selected?.let { LinkService.connect(ctx, it) } },
+                    onConnect = {
+                        val target = selected
+                        if (target == null) {
+                            LinkHub.log(
+                                if (devices.isEmpty()) "没有已配对设备，请先在系统蓝牙里配对，再点「刷新」"
+                                else "请先在上方列表里选择要连接的对端设备"
+                            )
+                        } else {
+                            LinkService.connect(ctx, target)
+                        }
+                    },
                     onDisconnect = { LinkService.disconnect(ctx) }
                 )
             }
@@ -567,64 +570,6 @@ fun MirrorScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.height(2.dp))
-                Text(
-                    "CDM 关联：$cdmSummary",
-                    style = MaterialTheme.typography.labelSmall
-                )
-                Text(
-                    "实测结论：Android 17 上系统不会因为 CDM 关联去绑定 CompanionDeviceService" +
-                        "（onDeviceAppeared 从不触发），这一路不提供保活收益，" +
-                        "留着只用于记录对端设备。真正的保活靠上面 ①②③。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                OutlinedButton(
-                    onClick = {
-                        val cdm = ctx.getSystemService(CompanionDeviceManager::class.java)
-                        if (cdm == null) {
-                            LinkHub.log("本机不支持 CompanionDeviceManager")
-                        } else {
-                            try {
-                                // 实测教训：
-                                // 1. 选择器里会同时列出对端手机的 **BLE 广播** 和它的 **Wi-Fi 热点**，
-                                //    蓝牙那一项往往**没有名字**（显示成 ○○），而 Wi-Fi 热点有名字，
-                                //    所以用户极容易选错。选完用 cdmSummaryOf 只看蓝牙项。
-                                // 2. 对端手机只有在蓝牙打开时才会被扫到。
-                                // 3. notifyOnDeviceNearby 在 API 31+ 已无公开 setter，由系统决定；
-                                //    实测本机恒为 false，因此绑不上 CompanionDeviceService。
-                                val req = AssociationRequest.Builder()
-                                    .setSingleDevice(false)
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                    req.setDisplayName("DualLink 对端手机")
-                                }
-                                cdm.associate(
-                                    req.build(),
-                                    object : CompanionDeviceManager.Callback() {
-                                        override fun onDeviceFound(chooser: IntentSender) {
-                                            cdmLauncher.launch(
-                                                IntentSenderRequest.Builder(chooser).build()
-                                            )
-                                        }
-
-                                        @androidx.annotation.RequiresApi(Build.VERSION_CODES.TIRAMISU)
-                                        override fun onAssociationCreated(info: android.companion.AssociationInfo) {
-                                            LinkHub.log("CDM 关联成功：${info.displayName}（id=${info.id}）")
-                                            cdmSummary = cdmSummaryOf(ctx)
-                                        }
-
-                                        override fun onFailure(error: CharSequence?) {
-                                            LinkHub.log("CDM 关联失败：$error")
-                                        }
-                                    },
-                                    null
-                                )
-                            } catch (t: Throwable) {
-                                LinkHub.log("CDM 关联异常：${t.javaClass.simpleName}: ${t.message}")
-                            }
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("关联对端设备（CDM，可选）") }
                 Text(
                     // 注意括号：`"a" + if (c) "x" else "y" + "z"` 会把 "z" 只接到 else 分支上
                     "自动重连：" + (if (ctx.autoConnect) "开" else "关") +
@@ -929,6 +874,39 @@ fun MirrorScreen(
                     if (mirror) "当前：${activeDirection(myRole, p2s, s2p)}" else "已关闭，通知不再同步",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+
+        // ---------------- 对端绑定（K-01 应用层准入）----------------
+        // 握手时只有信任列表里的 deviceId 才被放行。换对端手机 / 对端恢复出厂后，
+        // 本机必须先点一次「解除绑定」，否则旧记录会让新设备一直被拒。
+        Spacer(Modifier.height(8.dp))
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("对端绑定", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            if (trustedCount == 0) "尚未绑定，下一台连接的设备会被自动信任"
+                            else "已绑定 $trustedCount 台设备，其他设备握手时会被拒绝",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    OutlinedButton(onClick = {
+                        LinkHub.resetPeerBinding(ctx)
+                        trustedCount = 0
+                    }) { Text("解除绑定") }
+                }
+                Text(
+                    "换备用机、对端恢复出厂或换机后：本机点「解除绑定」，两端重新配对再连接",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
@@ -1310,32 +1288,6 @@ private fun bondedDevices(adapter: android.bluetooth.BluetoothAdapter?): List<Bl
         a.bondedDevices?.sortedBy { it.safeName() } ?: emptyList()
     } catch (e: SecurityException) {
         emptyList()
-    }
-}
-
-/**
- * CDM 关联摘要。**只统计蓝牙类关联** —— 实测选择器里会同时冒出对端手机的 Wi-Fi 热点
- * （`android.net.wifi.ScanResult`），那一项对 RFCOMM 链路毫无用处，还会让「已关联 2 台」
- * 这种文案误导用户以为配好了。
- */
-private fun cdmSummaryOf(ctx: android.content.Context): String {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-        return "系统版本过低（需 Android 12+）"
-    }
-    val names = try {
-        val cdm = ctx.getSystemService(CompanionDeviceManager::class.java)
-            ?: return "本机不支持"
-        cdm.myAssociations.filter { info ->
-            val ad = info.associatedDevice ?: return@filter false
-            ad.bluetoothDevice != null || ad.bleDevice != null
-        }.mapNotNull { it.displayName?.toString() }
-    } catch (t: Throwable) {
-        return "读取失败：${t.javaClass.simpleName}"
-    }
-    return if (names.isEmpty()) {
-        "未关联（可选，对端靠近时自动唤醒链路）"
-    } else {
-        "${names.size} 台（${names.distinct().joinToString("、")}）"
     }
 }
 

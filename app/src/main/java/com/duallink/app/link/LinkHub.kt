@@ -24,6 +24,8 @@ import com.duallink.app.prefs.Prefs.notifWhitelistEnabled
 import com.duallink.app.prefs.Prefs.mirrorPreset
 import com.duallink.app.prefs.Prefs.directionOverridden
 import com.duallink.app.prefs.Prefs.lastPeerId
+import com.duallink.app.prefs.Prefs.trustedPeerIds
+import com.duallink.app.prefs.Prefs.resetPeerBinding
 import com.duallink.app.prefs.Prefs.primaryControlsSecondary
 import com.duallink.app.prefs.Prefs.primaryToSecondary
 import com.duallink.app.prefs.Prefs.role
@@ -158,6 +160,51 @@ object LinkHub {
 
     // ---------------------------------------------------------------- 握手
 
+    /** 对端 deviceId 长度上限（K-02）。正常是本机哈希出的短串，这里留足余量。 */
+    private const val MAX_DEVICE_ID_LEN = 128
+
+    /** 日志 / 状态栏只露短标识，不写完整 deviceId（K-12）。 */
+    private fun shortId(id: String): String = if (id.length <= 8) id else id.take(8)
+
+    /**
+     * 解除对端绑定（换对端手机 / 对端恢复出厂时用）。
+     *
+     * 清信任列表、`lastPeerId`、`lastPeerMac`，三者缺一不可：只清信任列表时，
+     * TOFU 分支会认为「历史对端不是这台」而继续拒绝新设备。
+     * 断开方式按模式区分——服务端继续监听等新设备，客户端停止重连不再追旧机。
+     */
+    fun resetPeerBinding(ctx: Context) {
+        ctx.resetPeerBinding()
+        peerDeviceId = ""
+        log("已解除对端绑定，下一台连接的设备会重新被信任")
+        val s = session ?: return
+        if (s.isServer) s.dropPeer("已解除对端绑定") else s.close()
+    }
+
+    /**
+     * 准入判定 + 信任列表维护（K-01）。
+     *
+     * 规则：在集合内 → 直通；集合为空 → 按 TOFU 接纳，但历史 lastPeerId 存在且
+     * 不是这台时拒绝，避免老用户升级后被陌生设备顶掉；集合非空且不含该 id → 拒绝。
+     */
+    private fun admitPeer(ctx: Context, pid: String): Boolean {
+        val trusted = ctx.trustedPeerIds
+        if (pid in trusted) return true
+        val last = ctx.lastPeerId
+        if (trusted.isNotEmpty() || (last.isNotEmpty() && last != pid)) return false
+        ctx.trustedPeerIds = trusted + pid
+        log("首次信任对端 ${shortId(pid)}")
+        return true
+    }
+
+    /** 准入失败：把原因交给状态机（会进日志栏）后断开当前链路，监听 / 重连循环照常继续。 */
+    private fun rejectPeer(reason: String) {
+        // 不再单独 log(reason)：dropPeer 会把同一句 reason 写进状态并落到日志栏，
+        // 之前两边都写，实测一次拒绝出现两条几乎一样的记录。
+        log("若是刚换了手机，请在本机首页点「解除绑定」，再让新设备连")
+        session?.dropPeer(reason)
+    }
+
     /** 组 /hello：交换 deviceId、角色、方向配置、能力集。 */
     fun buildHello(ctx: Context): String = JsonFlat.encode(
         linkedMapOf(
@@ -177,7 +224,22 @@ object LinkHub {
     )
 
     fun onPeerHello(map: Map<String, Any?>) {
-        peerDeviceId = (map["deviceId"] as? String).orEmpty()
+        // K-02：deviceId 是传输角色协商的输入（§5.5 字典序），空串或超长会操纵角色让位，
+        // 必须在进入任何状态更新之前挡掉。
+        val pid = (map["deviceId"] as? String).orEmpty().trim()
+        if (pid.isEmpty() || pid.length > MAX_DEVICE_ID_LEN) {
+            rejectPeer("对端 deviceId 非法（${pid.length} 字符），已断开")
+            return
+        }
+        // K-01：RFCOMM 的 secure socket 只保证链路层加密，不保证对端就是上次那台设备，
+        // 这里补一层应用层准入。
+        val ctxChk = appCtx
+        if (ctxChk != null && !admitPeer(ctxChk, pid)) {
+            rejectPeer("未信任设备 ${shortId(pid)} 尝试连接，已拒绝")
+            return
+        }
+
+        peerDeviceId = pid
         peerRole = (map["role"] as? String).orEmpty()
         peerEnabled = map["enabled"] as? Boolean ?: true
         peerP2s = map["p2s"] as? Boolean ?: true

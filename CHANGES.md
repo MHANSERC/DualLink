@@ -377,3 +377,29 @@ install -r 覆盖安装至 `2edfbb59`、`9e1d07a6`，双端同 APK（`app-debug.
 硬规则遵守：未改 `libs.versions.toml`、`build.gradle.kts`、Gradle wrapper / JDK 配置、版本号、`android:exported`、`BootReceiver`、RSSI 之外的任何业务逻辑；本轮仅删除 2 个 m0 测试文件 + Manifest 注释文字。
 
 APK：`app-debug.apk`，13,961,950 字节，SHA256 `59E037F168AF4B748F7F346AEC6F6BD7C4DAAEBBE07A5A4E4E0D31CCD88B96C2`。
+
+
+### 追加改动：移除 CDM 关联板块（方案 B）
+
+CDM（CompanionDeviceManager）关联路线原本作为保活①：对端在附近时由系统绑定 `CompanionDeviceService`，进程变 perceptible。实测结论是这条路在 Android 17 上不成立——`onDeviceAppeared` 从不触发，系统不会因为 CDM 关联去绑定该服务，保活收益为零；剩下的唯一用途只是「记录对端设备」，而这项职责已由 K-01/K-02 的信任列表（`trusted_peer_ids`）承担。既然没有依赖、没有收益、也没有替代价值，按方案 B 整体删除，不做「只清界面、保留服务便于回退」的折中。
+
+1. `app/src/main/java/com/duallink/app/MainActivity.kt`：删除 `cdmSummary` 状态与 1.2s 轮询里的 `cdmSummaryOf(ctx)` 赋值；删除 `cdmLauncher`（`StartIntentSenderForResult`）；删除首页保活卡内的「CDM 关联：…」「实测结论：…」两行文案与「关联对端设备（CDM，可选）」按钮（含 `CompanionDeviceManager.associate()` 回调流程与三处实测教训注释）；删除顶层 `cdmSummaryOf()`；清理随之失效的 4 个 import：`android.companion.AssociationRequest`、`android.companion.CompanionDeviceManager`、`android.content.IntentSender`、`androidx.activity.result.IntentSenderRequest`。
+2. 删除 `app/src/main/java/com/duallink/app/link/DualLinkCompanionService.kt`（仅实现 `onDeviceAppeared` / `onDeviceDisappeared` 打日志）。
+3. `AndroidManifest.xml`：删除 `.link.DualLinkCompanionService` service 声明（含 `android.permission.BIND_COMPANION_DEVICE_SERVICE` 与 `android.companion.CompanionDeviceService` intent-filter）；删除 3 条 install-time 权限 `REQUEST_COMPANION_RUN_IN_BACKGROUND`、`REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND`、`REQUEST_COMPANION_USE_DATA_IN_BACKGROUND`；删除 `<uses-feature android:name="android.software.companion_device_setup">`。原两处注释段改写为一段「CDM 路线已彻底移除」说明，保留可追溯性，不再保留复测入口。
+
+未动的部分（与本板块无关，属于真实保活与连接能力）：保活卡 `① 前台服务 / ② 电池优化 / ③ 自启动·省电策略`、「自动重连：开/关｜上次对端」整行、`LinkService` 前台服务、`BootReceiver`、`NotifListenerService`、RFCOMM 链路、信任列表准入与解绑流程。对端信任与绑定存于 `Prefs.trusted_peer_ids` / `peer_device_id` / `peer_mac`，与 CDM 无任何数据依赖。
+
+验证记录：
+
+| 观测项 | 结果 |
+|---|---|
+| `assembleDebug` | BUILD SUCCESSFUL（38 tasks，无 error） |
+| 全仓活引用检索 | `CompanionDeviceManager` / `CompanionDeviceService` / `AssociationRequest` / `cdmSummary` / `cdmLauncher` / `REQUEST_COMPANION` / `companion_device_setup` / `DualLinkCompanionService` 仅剩 Manifest 内说明注释 |
+| APK 内 Manifest | 无任何 `companion` 相关声明（aapt2 dump xmltree 无命中） |
+| APK dex 符号 | 无 `DualLinkCompanionService` 类；`classes13.dex` 内 `Landroid/companion/CompanionDeviceService;` 与 `BluetoothSocketException`、`CompanionException` 并列出现的平台类型索引，非本项目定义 |
+| 保留项核对 | `MainActivity.kt` 保活卡 ①②③ 与「自动重连｜上次对端」仍在位 |
+| 双端装机复测 | 未做，留待本批（K-01/K-02 + 本轮修复 + CDM 移除）一起覆盖安装验证 |
+
+硬规则遵守：未改 `libs.versions.toml`、根 `build.gradle.kts`、Gradle wrapper / JDK 配置、版本号（仍 8 / `1.1-beta7`）、`android:exported` 既有值、`BootReceiver`、通知监听器与既有业务逻辑；本轮仅 1 个 Kotlin 文件增删改、1 个 xml 声明清理、1 个 Kotlin 文件删除。
+
+APK：`app-debug.apk`，13,961,950 字节，SHA256 `10037564A68686F4D4915CEA9B95416221666B6E419B8008A3F51B087BC797BE`。
