@@ -120,6 +120,8 @@ class LinkService : Service() {
             onPeerHello = { m -> LinkHub.onPeerHello(m) }
             onHeartbeat = { rtt -> LinkHub.lastRttMs = rtt }
             onPeerDevice = { d -> this@LinkService.lastPeerMac = d.address }
+            // K-05：注入本机 deviceId，供 /hello 准入通过后派生会话 HMAC 密钥。
+            localDeviceIdProvider = { LinkHub.deviceId }
         }
         LinkHub.session = s
         LinkHub.log("前台服务已启动（connectedDevice）")

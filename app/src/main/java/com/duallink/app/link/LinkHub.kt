@@ -242,6 +242,10 @@ object LinkHub {
         }
 
         peerDeviceId = pid
+        // K-05：准入已通过，立刻建立本会话的 HMAC 密钥。必须早于后面任何一次 send
+        // （角色让位 pushDirectionConfig、媒体状态补推都会发帧），否则这些帧会因
+        // 密钥未就绪被传输层丢弃。
+        session?.establishCrypto(pid)
         peerRole = (map["role"] as? String).orEmpty()
         peerEnabled = map["enabled"] as? Boolean ?: true
         peerP2s = map["p2s"] as? Boolean ?: true

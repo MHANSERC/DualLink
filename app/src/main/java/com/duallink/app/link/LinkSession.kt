@@ -9,9 +9,12 @@ import android.os.SystemClock
 import android.util.Log
 import com.duallink.proto.Frame
 import com.duallink.proto.FrameCodec
+import com.duallink.proto.FrameHmac
+import com.duallink.proto.FrameSequence
 import com.duallink.proto.JsonFlat
 import com.duallink.proto.Paths
 import com.duallink.proto.ProtocolException
+import com.duallink.proto.ReplayGuard
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -24,6 +27,8 @@ import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.OutputStream
 import java.util.UUID
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 enum class LinkState { IDLE, LISTENING, CONNECTING, CONNECTED, RECONNECTING, ERROR }
 
@@ -66,6 +71,9 @@ class LinkSession(
         const val HEARTBEAT_TIMEOUT_MS = 8_000L
         const val WATCHDOG_TICK_MS = 2_000L
 
+        /** 探针魔数：PING/PONG 体以它为前缀，避免解析到旧版本的空 body。 */
+        const val PROBE_MAGIC = "D1"
+
         /** 方案 §5.4：1s → 2s → 4s → 8s → 16s → 32s（上限） */
         private val BACKOFF_MS = longArrayOf(1_000, 2_000, 4_000, 8_000, 16_000, 32_000)
 
@@ -91,8 +99,46 @@ class LinkSession(
     /** 链路建立后告知对端设备（用于持久化 MAC，供开机自启重连）。 */
     var onPeerDevice: ((BluetoothDevice) -> Unit)? = null
 
+    /**
+     * K-05：本机 deviceId 注入点。
+     *
+     * 不放进构造参数是为了保持最小侵入 —— 传输层原本不认识应用层身份，
+     * 也不该为此改动所有构造调用点。由 LinkService 在装配时注入。
+     */
+    var localDeviceIdProvider: (() -> String)? = null
+
+    /** K-05：发送侧 seq / nonce 发生器（§7.7.2）。 */
+    private val sequence = FrameSequence()
+
+    /** K-05：接收侧重放 / 乱序防护（§7.7.2）。 */
+    private val replayGuard = ReplayGuard()
+
+    /**
+     * K-05：当前会话的 HMAC 密钥，null = 尚未协商（只能发明文 /hello）。
+     *
+     * 不落盘：由两端 deviceId 各自派生，够用于「挡住链路上的第三方明文注入」，
+     * 但挡不住已准入对端伪造 —— 见方案 §7.7.4 已知局限。
+     */
+    @Volatile
+    private var hmacKey: ByteArray? = null
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val writeQueue = Channel<ByteArray>(Channel.UNLIMITED)
+
+    /**
+     * writer 唤醒信号。只用于叫醒 writer，不复用 writeQueue ——
+     * 这样 writer 可以在锁内 tryReceive 取帧，不留「已出队但还没写出」的在途窗口。
+     */
+    private val writeSignal = Channel<Unit>(Channel.CONFLATED)
+
+    /** 是否有帧已出队、正在写 socket。只在 pipeLock 内读写。 */
+    private var frameInFlight = false
+
+    /**
+     * 写管道锁：socket 永远是单写者通道。
+     * 心跳回包直写会绕过写队列，必须与 writerLoop 互斥，否则两帧交错、对端直接失步。
+     */
+    private val pipeLock = ReentrantLock()
 
     private var socket: BluetoothSocket? = null
     private var serverSocket: BluetoothServerSocket? = null
@@ -147,10 +193,52 @@ class LinkSession(
             Log.w(TAG, "未连接，丢弃 $path")
             return
         }
-        writeQueue.trySend(FrameCodec.encode(path, body))
+        // K-05：/hello 是密钥协商帧，对端收到它之前没有密钥，必须明文发；
+        // 其余路径在密钥未就绪时一律丢弃 —— 宁可不发，也不发能被第三方注入的明文。
+        val key = if (path == Paths.HELLO) null else hmacKey
+        if (key == null && path != Paths.HELLO) {
+            Log.w(TAG, "会话密钥未就绪，丢弃 $path（等 /hello 协商完成）")
+            return
+        }
+        pipeLock.withLock {
+            val frame = FrameCodec.encode(
+                path = path,
+                body = body,
+                seq = sequence.nextSeq(),
+                nonce = sequence.nextNonce(),
+                hmacKey = key,
+            )
+            if (writeQueue.trySend(frame).isSuccess) {
+                writeSignal.trySend(Unit)
+            } else {
+                Log.w(TAG, "写队列已关闭，丢弃 $path")
+            }
+        }
     }
 
     fun sendText(path: String, text: String) = send(path, text.toByteArray())
+
+    /**
+     * K-05：收到对端 /hello 且应用层准入通过后，建立本会话的 HMAC 密钥（§7.7.4）。
+     *
+     * 任一侧 deviceId 为空就断链而不是「装个空密钥继续跑」：后者会造成
+     * 「链路显示已连接、但数据帧全被对端丢弃」的静默半残状态，比直接断开难排查得多。
+     */
+    fun establishCrypto(peerDeviceId: String) {
+        val mine = localDeviceIdProvider?.invoke().orEmpty().trim()
+        val peerId = peerDeviceId.trim()
+        if (mine.isEmpty() || peerId.isEmpty()) {
+            Log.w(TAG, "会话密钥协商失败：本机 deviceId=${maskId(mine)} 对端=${maskId(peerId)}")
+            dropPeer("会话密钥协商失败：deviceId 缺失，已断开")
+            return
+        }
+        hmacKey = FrameHmac.deriveKey(mine, peerId)
+        Log.i(TAG, "会话密钥已建立｜本机 ${maskId(mine)}｜对端 ${maskId(peerId)}")
+    }
+
+    /** K-05（§K-12）：日志只露前 6 位，不写完整 deviceId。 */
+    private fun maskId(id: String): String =
+        if (id.isEmpty()) "(空)" else if (id.length <= 6) "$id…" else "${id.take(6)}…"
 
     /** 用户主动断开：关掉自动重连。 */
     fun close() {
@@ -266,6 +354,12 @@ class LinkSession(
         attachedAt = now()
         drainQueue()
 
+        // K-05：新 socket = 新会话。旧密钥、旧序号、旧重放窗口一律作废，
+        // 否则重连后对端会用新密钥收到的帧被判「序号回退」而整批丢弃。
+        hmacKey = null
+        sequence.reset()
+        replayGuard.reset()
+
         setState(LinkState.CONNECTED, "已连接：${safeName(s.remoteDevice)}")
         onPeerDevice?.invoke(s.remoteDevice)
 
@@ -274,19 +368,40 @@ class LinkSession(
         watchdogJob = scope.launch { watchdogLoop() }
 
         // 握手：交换 deviceId / 角色 / 方向配置 / capabilities
+        // 这一帧必须明文（send 内部对 HELLO 强制 hmacKey=null），对端靠它派生密钥。
         helloProvider?.let { sendText(Paths.HELLO, it()) }
     }
 
     private suspend fun writerLoop() {
         try {
-            for (bytes in writeQueue) {
-                val out = output ?: break
-                out.write(bytes)
-                out.flush()
-                lastTxAt = now()
+            while (true) {
+                // 出队必须在锁内：出队即置在途标记，pong 直写才不会插到在途帧前面。
+                val bytes = pipeLock.withLock {
+                    writeQueue.tryReceive().getOrNull()?.also { frameInFlight = true }
+                }
+                if (bytes != null) {
+                    var stopped = false
+                    pipeLock.withLock {
+                        val out = output
+                        if (out == null) {
+                            stopped = true
+                        } else {
+                            out.write(bytes)
+                            out.flush()
+                            lastTxAt = now()
+                        }
+                        frameInFlight = false
+                    }
+                    if (stopped) break
+                    continue
+                }
+                // 队列已空：挂起等信号。CONFLATED 信号保证 send 抢在挂起前触发也不会丢。
+                if (writeSignal.receiveCatching().isFailure) break
             }
         } catch (t: Throwable) {
             Log.w(TAG, "写失败：${t.message}")
+            // 写失败退出时必须清在途标记，否则 replyPong 会永久走队列回退分支。
+            pipeLock.withLock { frameInFlight = false }
             closeSocketQuietly()
         }
     }
@@ -295,8 +410,25 @@ class LinkSession(
         try {
             val input = BufferedInputStream(s.inputStream)
             while (true) {
-                val frame = FrameCodec.read(input)
+                // 每轮取当前密钥：/hello 到达前是 null（只能读明文 hello），
+                // 应用层准入通过、establishCrypto() 之后才要求 AUTH 位。
+                val frame = FrameCodec.read(input, hmacKey)
+                // 读到完整一帧才更新存活时间：半帧卡住不能算「链路活着」。
                 lastRxAt = now()
+
+                // K-05：非 /hello 的帧必须带有效 HMAC —— 否则就是链路上的第三方
+                // 明文注入（或对端还没升级到 V2）。按协议失步走关会话重连。
+                if (frame.path != Paths.HELLO && !frame.isAuthenticated) {
+                    throw ProtocolException("收到未认证帧 ${frame.path}，疑似第三方注入")
+                }
+
+                // K-05：重放 / 乱序帧只丢弃本帧，不关会话 —— 关会话等于给攻击者
+                // 一个「发旧帧就能把链路踢断」的免费拒绝服务入口。
+                if (!replayGuard.accept(frame.seq, frame.nonce)) {
+                    Log.w(TAG, "丢弃重放/陈旧帧 ${frame.path}（seq=${frame.seq}）")
+                    continue
+                }
+
                 dispatch(frame)
             }
         } catch (e: ProtocolException) {
@@ -314,15 +446,17 @@ class LinkSession(
         when (frame.path) {
             // 传输层自己处理，不打扰应用层
             Paths.PING -> {
-                Log.i(TAG, "收到 ping，回 pong")
-                sendText(Paths.PONG, frame.bodyText())
+                replyPong(frame.bodyText())
             }
 
             Paths.PONG -> {
+                // 探针 T4 取在解析前，尽量贴近真实收到时刻
+                val t4 = SystemClock.elapsedRealtimeNanos()
                 // 只有 PONG 才清 pingSentAt —— 对端发来的 PING 不能算「我的 ping 有回应」，
                 // 否则两边同时发心跳时 RTT 永远算不出来（实测踩过）。
                 val rtt = if (pingSentAt > 0) now() - pingSentAt else -1L
                 pingSentAt = 0
+                logProbe(frame.bodyText(), t4)
                 if (rtt >= 0) {
                     Log.i(TAG, "心跳正常，RTT ${rtt}ms")
                     onHeartbeat?.invoke(rtt)
@@ -335,6 +469,104 @@ class LinkSession(
             }
 
             else -> onFrame(frame)
+        }
+    }
+
+    /**
+     * 心跳探针：PING 体带本端 T1（elapsedRealtimeNanos），占位字段留给对端填 T2/T3。
+     *
+     * 用 NTP 四时间戳法拆单向延迟：
+     *   T1 本端发 ping / T2 对端收 ping / T3 对端发 pong / T4 本端收 pong
+     *   RTT    = T4 - T1
+     *   delay  = (T4 - T1) - (T3 - T2)
+     *   offset = ((T2 - T1) + (T3 - T4)) / 2
+     *   上行   = (T2 - T1) - offset
+     *   下行   = (T4 - T3) + offset
+     * 两端 elapsedRealtimeNanos 基准不同不影响结果 —— 基准差被 offset 吸收。
+     */
+    private fun probePingBody(): String = "$PROBE_MAGIC|${SystemClock.elapsedRealtimeNanos()}|0|0"
+
+    /** 从 ping 体取 T1；对端未升级（空 body / 格式不符）返回 -1。 */
+    private fun parseProbeT1(body: String): Long {
+        val parts = body.split('|')
+        if (parts.size != 4 || parts[0] != PROBE_MAGIC) return -1L
+        return parts[1].toLongOrNull() ?: -1L
+    }
+
+    /** 收到 PONG 时按四时间戳解算并打印单向延迟；格式不符直接跳过（兼容旧 body）。 */
+    private fun logProbe(body: String, t4: Long) {
+        val parts = body.split('|')
+        if (parts.size != 4 || parts[0] != PROBE_MAGIC) return
+        val t1 = parts[1].toLongOrNull() ?: return
+        val t2 = parts[2].toLongOrNull() ?: return
+        val t3 = parts[3].toLongOrNull() ?: return
+        if (t1 <= 0L) return
+        val rtt = (t4 - t1).toDouble()
+        val offset = ((t2 - t1).toDouble() + (t3 - t4).toDouble()) / 2.0
+        val up = (t2 - t1).toDouble() - offset
+        val down = (t4 - t3).toDouble() + offset
+        Log.i(
+            TAG,
+            "探针 RTT %.0fms｜上行 %.0fms｜下行 %.0fms｜偏移 %.0fms".format(
+                rtt / 1e6, up / 1e6, down / 1e6, offset / 1e6
+            )
+        )
+    }
+
+    /**
+     * 心跳回包直写（性能优化 A）。
+     *
+     * 原路径是 PING → sendText → writeQueue → writer 协程调度 → socket，
+     * 实测上行 53ms、下行 383ms 严重不对称，多出来的就是「投递 + 唤醒协程」这一段。
+     * 这里在 reader 线程上直接写进 socket，省掉队列与调度。
+     *
+     * 两个前提缺一不可，否则退回写队列：
+     * 1. 写队列为空 —— seq 是随帧单调递增的，对端 ReplayGuard 严格拒绝序号回退。
+     *    队列有积压时插队直写，直写的 seq 更大却先落 socket，后面那些小 seq 帧会被对端全部丢弃。
+     * 2. 持有 pipeLock —— socket 是单写者通道，必须与 writerLoop 互斥。
+     */
+    private fun replyPong(body: String) {
+        val t1 = parseProbeT1(body)
+        val t2 = SystemClock.elapsedRealtimeNanos()
+        pipeLock.withLock {
+            val out = output
+            if (out != null && writeQueue.isEmpty && !frameInFlight) {
+                try {
+                    val t3 = SystemClock.elapsedRealtimeNanos()
+                    val pongBody = if (t1 >= 0L) "$PROBE_MAGIC|$t1|$t2|$t3" else ""
+                    out.write(
+                        FrameCodec.encode(
+                            path = Paths.PONG,
+                            body = pongBody.toByteArray(),
+                            seq = sequence.nextSeq(),
+                            nonce = sequence.nextNonce(),
+                            hmacKey = hmacKey,
+                        )
+                    )
+                    out.flush()
+                    lastTxAt = now()
+                    Log.i(TAG, "收到 ping，直写 pong（绕过写队列）")
+                    return@withLock
+                } catch (t: Throwable) {
+                    // 已写进 socket 的字节无法回滚，链路已污染，按写失败处理。
+                    Log.w(TAG, "pong 直写失败：${t.message}")
+                    closeSocketQuietly()
+                    return@withLock
+                }
+            }
+            val t3b = SystemClock.elapsedRealtimeNanos()
+            val frame = FrameCodec.encode(
+                path = Paths.PONG,
+                body = (if (t1 >= 0L) "$PROBE_MAGIC|$t1|$t2|$t3b" else "").toByteArray(),
+                seq = sequence.nextSeq(),
+                nonce = sequence.nextNonce(),
+                hmacKey = hmacKey,
+            )
+            if (writeQueue.trySend(frame).isSuccess) {
+                writeSignal.trySend(Unit)
+            } else {
+                Log.w(TAG, "写队列已关闭，丢弃 pong")
+            }
         }
     }
 
@@ -369,7 +601,7 @@ class LinkSession(
             // ② 空闲够久且没有待回应的 ping → 主动探活
             if (pingSentAt == 0L && t - lastTxAt > HEARTBEAT_IDLE_MS) {
                 pingSentAt = t
-                sendText(Paths.PING, "")
+                sendText(Paths.PING, probePingBody())
                 Log.i(TAG, "空闲 ${HEARTBEAT_IDLE_MS / 1000}s，发送心跳 ping")
             }
         }
@@ -393,9 +625,13 @@ class LinkSession(
         while (true) {
             if (writeQueue.tryReceive().isFailure) break
         }
+        while (!writeSignal.tryReceive().isFailure) { }
+        pipeLock.withLock { frameInFlight = false }
     }
 
     private fun closeSocketQuietly() {
+        // K-05：密钥随会话一起销毁，避免下次连接沿用旧密钥（对端已换设备时会全帧校验失败）。
+        hmacKey = null
         try { socket?.close() } catch (_: Throwable) {}
         socket = null
         output = null
