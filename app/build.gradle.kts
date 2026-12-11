@@ -16,8 +16,8 @@ android {
         applicationId = "com.duallink.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 8
-        versionName = "1.1-beta7"
+        versionCode = 9
+        versionName = "1.1-beta8"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

@@ -447,3 +447,116 @@ APK：`app-debug.apk`，13,961,950 字节，SHA256 `10037564A68686F4D4915CEA9B95
 硬规则遵守：未改 `libs.versions.toml`、根 `build.gradle.kts`、Gradle wrapper / JDK 配置、版本号（仍 8 / `1.1-beta7`）、`android:exported` 既有值；未删除既有逻辑与 workaround；一次只动语义闸门这一件事。
 
 APK：`app-debug.apk`，13,961,950 字节，SHA256 `2655E2CB90B7B8F52D666985802DA01EEE60CB945D9CB380A93CB0C6E28405D8`。
+
+---
+
+## 追加改动：K-05 V2 帧级加固（seq / nonce / HMAC、PONG 直写、NTP 四时间戳探针）— beta8 定版
+
+> **双端必须同时升级。** V2 帧头与 V1 互斥（收到 `version != 2` 立即关会话重连），本版不保留兼容窗口：一端装 beta8、另一端仍是 beta7 时握手必然失败（表现为连上即断、日志「协议版本不匹配」）。两台机器必须换成同一个 `app-debug.apk`。
+
+### 背景
+
+K-05（`D:\安卓互联\网络安全风险与加固记录.md`）指出：RFCOMM 链路目前只靠配对层保护，帧本身无完整性校验，任何能在 socket 上写入字节的一方（含 root / 同 MAC 欺骗 / 中间人）都能构造 `/notif`、`/media/dir` 等控制帧。本轮把「帧级完整性」落到协议层，并顺带清掉两个遗留项：PONG 走写队列导致的心跳 RTT 虚高，以及 RTT 无法拆出单向延迟。
+
+### 改动
+
+**1. `core-proto/.../proto/FrameCodec.kt`：帧格式 V1 → V2（硬切）**
+
+```
++--------+-----+-------+------------+--------+--------+--------+------+------+-------+
+| magic  | ver | flags | len (4B BE)| pathL  |  seq   | nonce  | path | body | hmac  |
+| 2B     | 1B  |  1B   |            | 2B BE  | 4B BE  | 8B BE  | UTF8 | N B  | 32B?  |
++--------+-----+-------+------------+--------+--------+--------+------+------+-------+
+ 0xD1 0x4C  0x02   bit0=加密 bit1=带HMAC；len = pathLen + path 字节 + body 字节 +（带 HMAC 时 32）
+```
+
+| 项 | 内容 |
+|---|---|
+| 头长 | `V1_HEADER_SIZE = 10` → `HEADER_SIZE = 22`（新增 seq 4B、nonce 8B） |
+| 版本硬切 | `VERSION = 2`；读到 `version != 2` 抛 `ProtocolException("协议版本不匹配…V1/V2 互斥，双端需同时升级")`，不做降级、不做兼容窗口 |
+| 半包 / 粘包 | 仍全部走 `readFully` 读满：先读 10 字节识别 magic/version/len/pathL，再读 12 字节扩展（seq + nonce），最后读 payload；一次 `read()` 拿到半个头不会解析错位 |
+| 边界校验 | `MAX_LEN 16 MiB`、`MIN_LEN 2`、`MAX_PATH 256`；`pathLen > len`、`payloadLen < pathLen` 一律判失步 |
+| 调用兼容 | `encode()` 新增 `seq` / `nonce` / `hmacKey` 全部带默认值，旧调用 `FrameCodec.encode(path, body)` 原样编译；`Frame` 新增字段同样置尾带默认值 |
+
+**2. `core-proto/.../proto/FrameGuard.kt`（新增 137 行）**
+
+| 组件 | 职责 |
+|---|---|
+| `FrameHmac` | HMAC-SHA256，覆盖 `header[0..21] || path || body`（`hmac` 自身不参与，避免自指）；比较用 `MessageDigest.isEqual`（常量时间，挡时序侧信道）；`deriveKey(a, b)` = `SHA-256("DualLink/HMAC/v1" ‖ min ‖ max)`，min/max 按 deviceId 字典序取，保证双端算出一致结果且不落盘、不上线 |
+| `FrameSequence` | 发送侧：`seq` 从 1 单调递增、溢出回绕到 1（绝不发 0/负数）；`nonce` 取 `SecureRandom.nextLong()` |
+| `ReplayGuard` | 接收侧双条件：`seq` 必须严格大于已接受最大值、`nonce` 不得在窗口内重复；nonce 表按 5 分钟窗口 + 8192 条容量双裁剪，长会话内存不无界增长 |
+
+**3. `app/.../link/LinkSession.kt`（+256 行）：会话密钥与加密通道**
+
+| 项 | 内容 |
+|---|---|
+| 密钥协商 | `/hello` 是协商帧，必须明文发；其余路径在 `hmacKey` 未就绪时**直接丢弃**（宁可不发，也不发明文） |
+| 建链 | `establishCrypto(peerDeviceId)` 用双方 deviceId 派生密钥；任一侧 deviceId 为空即 `dropPeer()` 断链，不做「空密钥继续跑」的静默半残 |
+| 收帧 | `FrameCodec.read(input, hmacKey)`；`ReplayGuard.accept(seq, nonce)` 不通过即丢帧 |
+| 日志脱敏 | `maskId()` 只露 deviceId 前 6 位（K-12） |
+| 接线 | `LinkHub.kt` / `LinkService.kt` 各 +4 / +2 行接入 `establishCrypto`，`send()` 对外签名不变 |
+
+**4. PONG 直写快路径**
+
+`replyPong()` 在 reader 线程直接写 socket（`out.write` + `flush`），省掉队列与两次线程调度。两个前提缺一不可，任一不满足即回退写队列：
+
+1. `writeQueue.isEmpty && !frameInFlight` —— `seq` 随帧单调递增，队列有积压时插队直写会让「大 seq 先落、小 seq 后落」，对端 `ReplayGuard` 会把后续帧全部当回退丢弃；
+2. 持 `pipeLock` —— socket 是单写者通道，必须与 `writerLoop` 互斥。
+
+配套：出队置「在途」标记在锁内完成；写失败退出时清在途标记（否则 `replyPong` 会永久走队列回退分支）；直写抛错即 `closeSocketQuietly()`（已写入 socket 的字节无法回滚，链路按污染处理）。
+
+**5. NTP 四时间戳 RTT 探针（仅诊断）**
+
+| 项 | 内容 |
+|---|---|
+| 魔数 | `PROBE_MAGIC = "D1"`，避免与旧版空 body 混淆 |
+| 帧体 | ping `D1|T1|0|0`；pong `D1|T1|T2|T3`（`elapsedRealtimeNanos`，单调时钟，不受墙钟跳变影响） |
+| 解算 | `RTT = T4-T1`；`delay = (T4-T1)-(T3-T2)`；`offset = ((T2-T1)+(T3-T4))/2`；上行 `= (T2-T1)-offset`、下行 `= (T4-T3)+offset` |
+| 兼容 | 对端未升级时 ping 体解析失败（`parseProbeT1` 返回 -1）→ pong 回空 body，探针自动退化为普通心跳；不参与任何业务判定 |
+
+**6. 单元测试**
+
+`FrameCodecTest` 15 例（magic 错误判失步、V1 头被拒、seq/nonce 往返、中文路径不乱码、加密位可读、带 HMAC 正常编解码、body 被篡改校验失败、帧头 seq 被篡改校验失败、半包逐字节读、len 越界、带 HMAC 无密钥报错、派生密钥与 deviceId 顺序无关、空 body、粘包连续两帧）+ `FrameGuardTest` 6 例（新增）。core-proto 4 套件合计 41 例。
+
+### 版本（本次升版）
+
+只改 `app/build.gradle.kts` 第 19–20 行，其余位置无硬编码版本号（`BuildConfig` 读取，全仓 `1.1-beta7` 仅剩历史注释）：
+
+```
+-        versionCode = 8
+-        versionName = "1.1-beta7"
++        versionCode = 9
++        versionName = "1.1-beta8"
+```
+
+| 项 | 改动前 | 改动后 |
+|---|---|---|
+| `versionCode` | `8` | `9` |
+| `versionName` | `"1.1-beta7"` | `"1.1-beta8"` |
+
+### 升级要求
+
+**双端必须同时升级。** 本版帧格式与 beta7 不兼容且无兼容窗口：beta7 对端发出的 10 字节 V1 头会被 beta8 在读完 10 字节后按 `version != 2` 拒绝并断链；beta8 发出的 22 字节头会让 beta7 的解析错位。因此不存在「先升一台、另一台稍后」的过渡期，两台机器必须安装同一份 `app-debug.apk` 后再建链。
+
+### 验证记录
+
+| 观测项 | 结果 |
+|---|---|
+| `:app:assembleDebug` | BUILD SUCCESSFUL（2026-12-11 22:08，38 tasks：7 executed / 31 up-to-date，无 error） |
+| `output-metadata.json` | `versionCode: 9`、`versionName: "1.1-beta8"` |
+| `aapt2 dump badging` | `package: name='com.duallink.app' versionCode='9' versionName='1.1-beta8'` |
+| `:core-proto:test`（`--rerun-tasks` 强制重跑） | BUILD SUCCESSFUL，4 套件 41 例 0 失败（FrameCodec 15 / FrameGuard 6 / JsonFlat 8 / MediaPayload 12） |
+| `:app:testDebugUnitTest` | BUILD SUCCESSFUL（ExampleUnitTest 1 例，0 失败） |
+| APK | `app-debug.apk`，13,424,577 字节 |
+
+### 硬规则遵守
+
+未改 `gradle/libs.versions.toml`、根 `build.gradle.kts`、`settings.gradle.kts`、Gradle wrapper / JDK 配置、`AndroidManifest.xml` 中任何声明与 `android:exported` 既有值；未删除任何既有逻辑、workaround 或 CHANGES.md 历史记录；本轮相对工作区仅 `app/build.gradle.kts` 两行 + 本文件追加，代码改动来自上一次提交（`14f1fbf`）。按要求未执行 `git commit`。
+
+### 已知局限
+
+- 双端真机 `install -r` 覆盖安装与建链复测未在本轮执行，需两台机器同时装本 APK 后验证（单端升级必然握手失败，不能作为验收依据）。
+- 密钥仅由 deviceId 派生、无 DH 交换：拿到双方 deviceId 的一方可推导同一密钥，只能防「不知 deviceId 的第三方注入」，不能防「已知 deviceId 的伪造」。真正的不可伪造需等 DH 密钥交换。
+- 探针只有日志输出，未做界面化 RTT 展示；单向延迟结论需人工读 logcat `DualLink-Session`。
+
+APK：`app-debug.apk`，13,424,577 字节，SHA256 `4A5F2C1E9715DB5FC5722C63DC81D54A06591A84A876D76083293B241A679441`。
