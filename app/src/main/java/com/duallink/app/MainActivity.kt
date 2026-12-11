@@ -85,6 +85,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.duallink.app.diag.CompatReport
@@ -538,6 +539,12 @@ fun MirrorScreen(
                         }
                     },
                     onDisconnect = { LinkService.disconnect(ctx) }
+                )
+
+                // 操作提示从主页最底部上移到「连接」卡内，紧贴按钮更易看到
+                Text(
+                    "A 机点「监听」→ B 机选中 A 点「连接」→ 触发一条微信通知看对端",
+                    style = MaterialTheme.typography.labelSmall
                 )
             }
         }
@@ -1111,13 +1118,21 @@ fun MirrorScreen(
 
         Spacer(Modifier.height(6.dp))
 
-        // 日志面板已移到「日志」页（底部菜单栏），主页只保留这一句操作提示
+        // 主页最底部：两句产品文案（操作提示已上移到「连接」卡内）
         HorizontalDivider(Modifier.padding(top = 6.dp))
         Text(
-            "A 机点「监听」→ B 机选中 A 点「连接」→ 触发一条微信通知看对端",
+            "云飞：「其实人是可以带两台手机的」",
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.Normal,
-            modifier = Modifier.padding(top = 4.dp)
+            modifier = Modifier.padding(top = 4.dp).fillMaxWidth(),
+            textAlign = TextAlign.Center
+        )
+        Text(
+            "你的第二部手机，何必是苹果",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Normal,
+            modifier = Modifier.padding(top = 2.dp).fillMaxWidth(),
+            textAlign = TextAlign.Center
         )
             }   // 主页滚动内容结束
         }

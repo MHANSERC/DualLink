@@ -403,3 +403,15 @@ CDM（CompanionDeviceManager）关联路线原本作为保活①：对端在附�
 硬规则遵守：未改 `libs.versions.toml`、根 `build.gradle.kts`、Gradle wrapper / JDK 配置、版本号（仍 8 / `1.1-beta7`）、`android:exported` 既有值、`BootReceiver`、通知监听器与既有业务逻辑；本轮仅 1 个 Kotlin 文件增删改、1 个 xml 声明清理、1 个 Kotlin 文件删除。
 
 APK：`app-debug.apk`，13,961,950 字节，SHA256 `10037564A68686F4D4915CEA9B95416221666B6E419B8008A3F51B087BC797BE`。
+
+---
+
+## 追加改动：主页底部文案调整
+
+| 改动项 | 内容 |
+|---|---|
+| 操作提示上移 | 「A 机点「监听」→ B 机选中 A 点「连接」→ 触发一条微信通知看对端」从主页滚动内容末尾移入「连接」卡内（按钮下方） |
+| 底部新文案 | 主页最底部改为两行居中 labelSmall：`云飞：「其实人是可以带两台手机的」` / `你的第二部手机，何必是苹果` |
+| 代码范围 | 仅 `app/src/main/java/com/duallink/app/MainActivity.kt`：新增 `TextAlign` import，2 处 Text 改动 |
+| 验证 | `assembleDebug` BUILD SUCCESSFUL；双机 2edfbb59 / 9e1d07a6 覆盖安装成功；force-stop 重启后截图确认底部两行文案居中显示 |
+| 硬规则 | 未改构建配置、版本号（仍 1.1-beta7）、Gradle wrapper / JDK |
