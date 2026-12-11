@@ -46,6 +46,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
@@ -55,6 +56,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
@@ -64,6 +66,8 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
@@ -366,19 +370,39 @@ fun MirrorScreen(
     }
 
     val listState = rememberLazyListState()
+    // 日志独立成页后，切回「日志」页也要能自动落到底部
     LaunchedEffect(logs.size) {
         if (logs.isNotEmpty()) listState.animateScrollToItem(logs.size - 1)
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            // 卡片越加越多，必须可滚动 —— 否则新增的「音乐控制」会被挤出屏幕且够不着。
-            // 注意：滚动容器里不能再用 weight()，日志区改成固定高度。
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp)
-            .padding(top = 38.dp, bottom = 12.dp)
-    ) {
+    // v1.1-beta8（阶段二第 4 项）：底部菜单栏分页。日志面板原本常驻主页底部，
+    // 任意界面截图（含日后商店图/README 配图）都会把对端 deviceId 带出去；
+    // 独立成页后，主页回归纯状态展示，日志页只在主动查看时出现。
+    var tab by remember { mutableStateOf(0) }
+
+    Column(Modifier.fillMaxSize()) {
+        if (tab == 1) {
+            LogPane(
+                logs = logs,
+                listState = listState,
+                onRepair = { LinkHub.repairListener(ctx) },
+                onClear = {
+                    logs.clear()
+                    LinkHub.clearLog()
+                },
+                // 必须带走 weight：否则内层 fillMaxSize 会吃掉整个屏幕高度，底栏被挤出屏幕
+                modifier = Modifier.weight(1f)
+            )
+        } else {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    // 卡片越加越多，必须可滚动 —— 否则新增的「音乐控制」会被挤出屏幕且够不着。
+                    // 注意：滚动容器里不能再用 weight()，所以日志区没有留在本页，而是独立成页。
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp)
+                    .padding(top = 38.dp, bottom = 12.dp)
+            ) {
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1109,50 +1133,7 @@ fun MirrorScreen(
 
         Spacer(Modifier.height(6.dp))
 
-        // ---------------- 日志 ----------------
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("日志", style = MaterialTheme.typography.labelSmall)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                FilledTonalButton(onClick = { LinkHub.repairListener(ctx) }) {
-                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("修复监听")
-                }
-                OutlinedButton(
-                    onClick = {
-                        logs.clear()
-                        LinkHub.clearLog()
-                    }
-                ) {
-                    Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("清空")
-                }
-            }
-        }
-        Box(
-            Modifier
-                .fillMaxWidth()
-                // 外层可滚动后 weight() 会拿到无限高度而崩，改用固定高度
-                .height(220.dp)
-                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(10.dp))
-                .padding(8.dp)
-        ) {
-            LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-                items(logs) { line ->
-                    Text(
-                        line,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 10.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        }
+        // 日志面板已移到「日志」页（底部菜单栏），主页只保留这一句操作提示
         HorizontalDivider(Modifier.padding(top = 6.dp))
         Text(
             "A 机点「监听」→ B 机选中 A 点「连接」→ 触发一条微信通知看对端",
@@ -1160,6 +1141,96 @@ fun MirrorScreen(
             fontWeight = FontWeight.Normal,
             modifier = Modifier.padding(top = 4.dp)
         )
+            }   // 主页滚动内容结束
+        }
+
+        // 底部菜单栏：主页 / 日志（v1.1-beta8 阶段二第 4 项）
+        NavigationBar {
+            NavigationBarItem(
+                selected = tab == 0,
+                onClick = { tab = 0 },
+                icon = { Icon(Icons.Filled.Home, contentDescription = null) },
+                label = { Text("主页") }
+            )
+            NavigationBarItem(
+                selected = tab == 1,
+                onClick = { tab = 1 },
+                icon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) },
+                label = { Text("日志") }
+            )
+        }
+    }
+}
+
+/**
+ * 日志页（v1.1-beta8）：把原本常驻主页底部的日志面板独立成一整页。
+ * 主页负责权限、连接与开关，这一页只负责看日志、修复监听、清空。
+ */
+@Composable
+private fun LogPane(
+    logs: List<String>,
+    listState: LazyListState,
+    onRepair: () -> Unit,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier
+            .fillMaxSize()
+            .padding(horizontal = 14.dp)
+            .padding(top = 38.dp, bottom = 8.dp)
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("运行日志", style = MaterialTheme.typography.titleMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilledTonalButton(onClick = onRepair) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("修复监听")
+                }
+                OutlinedButton(onClick = onClear) {
+                    Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("清空")
+                }
+            }
+        }
+        Text(
+            "共 ${logs.size} 条 ｜ 只记包名与状态，不含通知标题正文",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(8.dp))
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(10.dp))
+                .padding(8.dp)
+        ) {
+            if (logs.isEmpty()) {
+                Text(
+                    "暂无日志",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                    items(logs) { line ->
+                        Text(
+                            line,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

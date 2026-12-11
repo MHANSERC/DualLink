@@ -281,3 +281,43 @@ AIGC:
 已连接状态下再次退到后台并回到前台，未产生任何重绑日志（`!hasInstance()` 不成立），确认不会无谓重绑、不会死循环；首页「通知监听未生效，消息无法镜像」状态行也不出现。
 
 结论：**备用机绑定已恢复**，自愈能力生效；但能否长期稳定取决于该 ROM 的启动管控（见已知局限）。
+
+
+## v1.1-beta8（待发布）— 底部导航栏与日志独立页
+
+> 本次未升 versionCode / versionName（仍为 8 / "1.1-beta7"），构建标识待发布时统一升级。
+
+### 背景
+
+`D:\安卓互联\网络安全风险与加固记录.md` 第 137 行 R5：通知标题/正文已不落 logcat，但 `LinkHub.log()` 会把对端 deviceId 片段推进 UI 日志面板，主页常驻显示时，任何系统截屏外发都会带出设备标识。本轮不做日志内容脱敏，改为 UI 结构隔离：日志移出主页，进入独立页，只有主动进入才显示。
+
+### 改动
+
+1. `MainActivity.kt` / `MirrorScreen`：新增 `var tab by remember { mutableStateOf(0) }`（0=主页，1=日志）；外层 `Column(Modifier.fillMaxSize())`，主页内容 `Modifier.weight(1f).verticalScroll(...)`，底部 `NavigationBar` + 两个 `NavigationBarItem`（`Icons.Filled.Home` / `Icons.Filled.List`）。
+2. 主页末尾常驻日志面板（标题「日志」+「修复监听」「清空」+ 220.dp `Box` + `LazyColumn`）整体抽出为 `LogPane(logs, listState, onRepair, onClear, modifier)`，只在 `tab == 1` 时渲染，标题改为「运行日志」。
+3. `LogPane` 的 `Column` 接收外部 `modifier` 并在调用处传 `Modifier.weight(1f)`：内层 `fillMaxSize()` 若无 weight 会吃掉整屏高度，把底部 `NavigationBar` 挤出屏幕，导致切到日志页后无法切回（本轮已实测复现并修复）。
+4. 「修复监听」仍为 `LinkHub.repairListener(ctx)`；「清空」仍为 `logs.clear()` + `LinkHub.clearLog()`；日志缓冲条数上限（300）与 `LinkHub.uiLog` 注册/注销逻辑未改。
+5. 新增 imports：`LazyListState`、`Icons.Filled.Home`、`NavigationBar`、`NavigationBarItem`。
+
+### 验证记录
+
+install -r 覆盖安装至 `2edfbb59`、`9e1d07a6`，双端同 APK（`app-debug.apk`，13,961,950 字节）。
+
+| 观测项 | 结果 |
+|---|---|
+| 首页 / 日志 Tab 均显示 | 双端均有「主页」「日志」两项，无截断 |
+| 主页日志残留 | 无，主页内容完整，无灰色日志框 |
+| 日志页填充高度 | 填满至底栏上方，无大片空白、无内容被遮挡 |
+| 主页 → 日志 → 主页 往返 | 双端均成功，底栏始终可见 |
+| 日志实时性 | 日志页持续追加新条目（如「← 对端已划掉 Android 系统」） |
+| 链路状态 | 双端「已连接」，监听器在线，心跳 55ms / 59ms，对端 ID 互相匹配（PRIMARY / SECONDARY） |
+| crash buffer | 无 `com.duallink.app` 记录（仅有第三方应用历史崩溃） |
+
+### 硬规则遵守
+
+未改 `libs.versions.toml`、`build.gradle.kts`、Gradle wrapper / JDK 配置、`android:exported`、`BootReceiver`、RSSI、`hasBtPermissions` 守卫与 beta4 媒体逻辑；本轮仅 `app/src/main/java/com/duallink/app/MainActivity.kt` 一个文件。
+
+### 已知局限
+
+- 本轮只做页面隔离，未做 deviceId 脱敏：日志页内的对端 ID 仍是明文，进入日志页后截屏仍会带出。
+- deviceId 脱敏（R5 原始建议）仍未实施，留待下一项。
