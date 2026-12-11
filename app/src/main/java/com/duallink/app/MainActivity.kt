@@ -102,8 +102,11 @@ import com.duallink.app.model.mayControlPeer
 import com.duallink.app.model.mediaSwitchesToPreset
 import com.duallink.app.model.switchesToPreset
 import com.duallink.app.prefs.Prefs
+import com.duallink.app.prefs.Prefs.DIRECTION_SOURCE_PEER
 import com.duallink.app.prefs.Prefs.directionOverridden
+import com.duallink.app.prefs.Prefs.directionSource
 import com.duallink.app.prefs.Prefs.mediaDirectionOverridden
+import com.duallink.app.prefs.Prefs.mediaDirectionSource
 import com.duallink.app.prefs.Prefs.mediaEnabled
 import com.duallink.app.prefs.Prefs.mediaPreset
 import com.duallink.app.prefs.Prefs.mirrorEnabled
@@ -234,6 +237,11 @@ fun MirrorScreen(
     var preset by remember { mutableStateOf(ctx.mirrorPreset) }
     var p2s by remember { mutableStateOf(ctx.primaryToSecondary) }
     var s2p by remember { mutableStateOf(ctx.secondaryToPrimary) }
+
+    // 方向配置的来源（K-03 / K-04）：对端同步下来的方向必须标出来，
+    // 否则用户会以为这套方向是自己设的。
+    var dirSource by remember { mutableStateOf(ctx.directionSource) }
+    var mediaDirSource by remember { mutableStateOf(ctx.mediaDirectionSource) }
     // 收到镜像通知时本机是否震动（本机意愿，不同步对端）
     var haptic by remember { mutableStateOf(ctx.notifHaptic) }
     // 消息同步白名单状态（v1.1-beta5）：只用于主页卡片显示，由下面的轮询刷新
@@ -338,6 +346,8 @@ fun MirrorScreen(
             preset = ctx.mirrorPreset
             p2s = ctx.primaryToSecondary
             s2p = ctx.secondaryToPrimary
+            dirSource = ctx.directionSource
+            mediaDirSource = ctx.mediaDirectionSource
             // 白名单是本机意愿、只在本机改，但改完要退回来才看得到，所以一起轮询刷新
             wlEnabled = ctx.notifWhitelistEnabled
             wlCount = ctx.notifWhitelist.size
@@ -832,6 +842,15 @@ fun MirrorScreen(
                     }
                 )
 
+                // K-03：对端同步下来的方向必须显式标注来源，不能让用户以为是自己设的。
+                if (dirSource == DIRECTION_SOURCE_PEER) {
+                    Text(
+                        "当前方向由对端设备同步而来；在本机改动会覆盖对端的设置",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
                 // 选到「双向」才展开单方向开关：展开=出现更多控制，收起=配置已简化
                 AnimatedVisibility(
                     visible = preset == MirrorPreset.BOTH,
@@ -1055,6 +1074,15 @@ fun MirrorScreen(
                         LinkHub.pushMediaDirectionConfig(ctx)
                     }
                 )
+
+                // K-04：同通知镜像，对端同步下来的控制方向要标出来。
+                if (mediaDirSource == DIRECTION_SOURCE_PEER) {
+                    Text(
+                        "当前控制方向由对端设备同步而来；在本机改动会覆盖对端的设置",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
 
                 AnimatedVisibility(
                     visible = mediaPresetState == MediaPreset.BOTH,

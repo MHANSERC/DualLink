@@ -15,14 +15,16 @@ import com.duallink.app.model.switchesToPreset
 import com.duallink.app.notif.NotifListenerService
 import com.duallink.app.notif.NotifRenderer
 import com.duallink.app.prefs.Prefs
-import com.duallink.app.prefs.Prefs.mediaDirectionOverridden
+import com.duallink.app.prefs.Prefs.DIRECTION_SOURCE_LOCAL
+import com.duallink.app.prefs.Prefs.DIRECTION_SOURCE_PEER
+import com.duallink.app.prefs.Prefs.mediaDirectionSource
 import com.duallink.app.prefs.Prefs.mediaEnabled
 import com.duallink.app.prefs.Prefs.mediaPreset
 import com.duallink.app.prefs.Prefs.mirrorEnabled
 import com.duallink.app.prefs.Prefs.notifWhitelist
 import com.duallink.app.prefs.Prefs.notifWhitelistEnabled
 import com.duallink.app.prefs.Prefs.mirrorPreset
-import com.duallink.app.prefs.Prefs.directionOverridden
+import com.duallink.app.prefs.Prefs.directionSource
 import com.duallink.app.prefs.Prefs.lastPeerId
 import com.duallink.app.prefs.Prefs.trustedPeerIds
 import com.duallink.app.prefs.Prefs.resetPeerBinding
@@ -318,36 +320,46 @@ object LinkHub {
                 //
                 // 注意：**只同步角色和方向，不同步总开关**。总开关是「这台机要不要参与镜像」，
                 // 属于本机意愿，被对端强行打开会很唐突（和 /media/dir 的处理保持一致）。
+                //
+                // K-03（v1.1-beta8）两道收口：
+                // 1. 本机镜像总开关关闭时整帧不采纳。否则对端可以先把方向拨到「双向」，
+                //    再靠 /notif/post 把本机通知拉走——总开关本该是这一层的闸门。
+                // 2. 角色不再由对端静默翻转。角色既是本机意愿，又是 /media/cmd 授权判据
+                //    （[peerMayControlMe]）的输入，被对端改写等于让它自己把权限门打开。
+                //    撞车让位只在握手阶段按 deviceId 字典序做一次（见 onPeerHello）。
                 val m = runCatching { JsonFlat.decode(frame.bodyText()) }.getOrNull()
                 if (m == null) {
                     log("同步方向配置解析失败：${frame.bodyText()}")
-                } else {
-                    val ctx = appCtx
-                    if (ctx != null) {
-                        val p = m["p2s"] as? Boolean ?: ctx.primaryToSecondary
-                        val s = m["s2p"] as? Boolean ?: ctx.secondaryToPrimary
-                        // 角色互补：对端说自己是什么，本机就得是另一个。对端切换主副后，
-                        // 本机这里跟着让位，两端才不会撞成同一个角色。
-                        val remoteRole = (m["role"] as? String)?.let { r ->
-                            runCatching { Role.valueOf(r) }.getOrNull()
-                        }
-                        if (remoteRole != null) {
-                            peerRole = remoteRole.name
-                            if (ctx.role == remoteRole) {
-                                val mine = if (remoteRole == Role.PRIMARY) Role.SECONDARY else Role.PRIMARY
-                                ctx.role = mine
-                                log("主副对调：对端=${remoteRole.label}，本机改为${mine.label}")
-                            }
-                        }
-                        // 先写预设再写两个开关：mirrorPreset 的 setter 会顺带写 p2s/s2p，
-                        // 反过来的顺序会把对端传过来的自定义方向覆盖掉
-                        ctx.mirrorPreset = switchesToPreset(p, s)
-                        ctx.primaryToSecondary = p
-                        ctx.secondaryToPrimary = s
-                        ctx.directionOverridden = true
-                        log("已采纳对端同步方向：主力→备用=$p 备用→主力=$s")
+                    return
+                }
+                val ctx = appCtx ?: return
+                if (!ctx.mirrorEnabled) {
+                    log("镜像已关闭，忽略对端方向同步（K-03）")
+                    return
+                }
+                val p = m["p2s"] as? Boolean ?: ctx.primaryToSecondary
+                val s = m["s2p"] as? Boolean ?: ctx.secondaryToPrimary
+                // 对端角色只做记录和冲突提示，不改本机角色。
+                val remoteRole = (m["role"] as? String)?.let { r ->
+                    runCatching { Role.valueOf(r) }.getOrNull()
+                }
+                if (remoteRole != null) {
+                    peerRole = remoteRole.name
+                    if (ctx.role == remoteRole) {
+                        log(
+                            "⚠️ 对端声称与本体同为${remoteRole.label}——本机角色保持${ctx.role.label}，" +
+                                "不按对端帧改写（K-03）"
+                        )
                     }
                 }
+                // 先写预设再写两个开关：mirrorPreset 的 setter 会顺带写 p2s/s2p，
+                // 反过来的顺序会把对端传过来的自定义方向覆盖掉
+                ctx.mirrorPreset = switchesToPreset(p, s)
+                ctx.primaryToSecondary = p
+                ctx.secondaryToPrimary = s
+                // 来源标记：界面上要标「由对端同步」，不能伪装成本机手动设置。
+                ctx.directionSource = DIRECTION_SOURCE_PEER
+                log("已采纳对端同步方向（来源=对端）：主力→备用=$p 备用→主力=$s")
             }
 
             Paths.MEDIA_CMD -> {
@@ -377,25 +389,36 @@ object LinkHub {
                 //
                 // 注意：**只同步方向，不同步总开关**。总开关表达的是「这台机要不要参与音乐控制」，
                 // 属于本机意愿，被对端强行打开会很唐突。
+                //
+                // K-04（v1.1-beta8）：本机音乐控制总开关关闭时整帧不采纳方向。
+                // 这是 /media/cmd 授权链的第一道闸——[peerMayControlMe] 的第一个入参就是
+                // mediaEnabled，若允许对端在本机关闭时把方向拨开，第二道闸就形同虚设。
                 val m = runCatching { JsonFlat.decode(frame.bodyText()) }.getOrNull()
                 if (m == null) {
                     log("音乐控制配置解析失败：${frame.bodyText()}")
-                } else {
-                    val ctx = appCtx
-                    if (ctx != null) {
-                        val e = m["enabled"] as? Boolean ?: ctx.mediaEnabled
-                        val p = m["p2s"] as? Boolean ?: ctx.primaryControlsSecondary
-                        val s = m["s2p"] as? Boolean ?: ctx.secondaryControlsPrimary
-                        peerMediaEnabled = e
-                        peerMediaP2s = p
-                        peerMediaS2p = s
-                        ctx.primaryControlsSecondary = p
-                        ctx.secondaryControlsPrimary = s
-                        ctx.mediaPreset = mediaSwitchesToPreset(p, s)
-                        ctx.mediaDirectionOverridden = true
-                        log("已采纳对端的音乐控制方向：主力控备用=$p 备用控主力=$s")
-                    }
+                    return
                 }
+                val ctx = appCtx ?: return
+                val e = m["enabled"] as? Boolean ?: ctx.mediaEnabled
+                val p = m["p2s"] as? Boolean ?: ctx.primaryControlsSecondary
+                val s = m["s2p"] as? Boolean ?: ctx.secondaryControlsPrimary
+                if (!ctx.mediaEnabled) {
+                    // 对端状态照记（界面要显示对端开没开），但本机方向一律不动。
+                    peerMediaEnabled = e
+                    peerMediaP2s = p
+                    peerMediaS2p = s
+                    log("音乐控制已关闭，忽略对端方向同步（K-04）")
+                    return
+                }
+                peerMediaEnabled = e
+                peerMediaP2s = p
+                peerMediaS2p = s
+                ctx.primaryControlsSecondary = p
+                ctx.secondaryControlsPrimary = s
+                ctx.mediaPreset = mediaSwitchesToPreset(p, s)
+                // 来源标记：界面要标「由对端同步」。
+                ctx.mediaDirectionSource = DIRECTION_SOURCE_PEER
+                log("已采纳对端的音乐控制方向（来源=对端）：主力控备用=$p 备用控主力=$s")
                 // 方向可能刚变，立刻补推一次本机状态
                 refreshMediaState()
             }
@@ -515,6 +538,9 @@ object LinkHub {
 
     /** 把本端方向配置推给对端（方案 §5.6.4 的 /notif/dir）。 */
     fun pushDirectionConfig(ctx: Context) {
+        // K-03：只有本机改动才会走到这里，所以来源标记回落「本机」。
+        // 对端同步进来的路径走 /notif/dir 分支，由那里写成「对端」。
+        ctx.directionSource = DIRECTION_SOURCE_LOCAL
         val body = JsonFlat.encode(
             linkedMapOf(
                 "enabled" to ctx.mirrorEnabled,
@@ -625,6 +651,8 @@ object LinkHub {
 
     /** 把本端音乐控制方向配置推给对端（和 /notif/dir 同构）。 */
     fun pushMediaDirectionConfig(ctx: Context) {
+        // K-04：同 pushDirectionConfig，本机改动才走到这里。
+        ctx.mediaDirectionSource = DIRECTION_SOURCE_LOCAL
         val body = JsonFlat.encode(
             linkedMapOf(
                 "enabled" to ctx.mediaEnabled,

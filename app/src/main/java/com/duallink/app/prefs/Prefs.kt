@@ -20,6 +20,10 @@ object Prefs {
     private const val K_P2S = "p2s"
     private const val K_S2P = "s2p"
     private const val K_OVERRIDDEN = "direction_overridden"
+
+    // 方向配置的来源（K-03 / K-04，v1.1-beta8）：区分「本机手动设置」与「对端同步下发」。
+    // 只用于界面提示与排查，不参与任何业务判断——判据始终是实际的开关值。
+    private const val K_DIRECTION_SOURCE = "direction_source"
     private const val K_PEER_MAC = "peer_mac"
     private const val K_PEER_ID = "peer_device_id"
     private const val K_AUTO_CONNECT = "auto_connect"
@@ -48,6 +52,15 @@ object Prefs {
     private const val K_MEDIA_P2S = "media_p2s"
     private const val K_MEDIA_S2P = "media_s2p"
     private const val K_MEDIA_OVERRIDDEN = "media_direction_overridden"
+
+    // 音乐控制方向的来源（K-04）：同 K_DIRECTION_SOURCE，只用于界面提示。
+    private const val K_MEDIA_DIRECTION_SOURCE = "media_direction_source"
+
+    /** 方向配置来自本机手动设置。 */
+    const val DIRECTION_SOURCE_LOCAL = "local"
+
+    /** 方向配置由对端同步下发（K-03：界面需显式标注，不能让用户误以为是自己设的）。 */
+    const val DIRECTION_SOURCE_PEER = "peer"
 
     private fun sp(ctx: Context) = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
 
@@ -88,6 +101,16 @@ object Prefs {
     var Context.directionOverridden: Boolean
         get() = sp(this).getBoolean(K_OVERRIDDEN, false)
         set(v) = sp(this).edit().putBoolean(K_OVERRIDDEN, v).apply()
+
+    /**
+     * 通知镜像方向的来源（K-03）。
+     *
+     * 只记录「最近一次是谁写的方向」，供界面提示；不参与任何判据。
+     * 目的：对端同步下来的方向必须在界面上标出来，否则用户会以为自己设过。
+     */
+    var Context.directionSource: String
+        get() = sp(this).getString(K_DIRECTION_SOURCE, DIRECTION_SOURCE_LOCAL) ?: DIRECTION_SOURCE_LOCAL
+        set(v) = sp(this).edit().putString(K_DIRECTION_SOURCE, v).apply()
 
     /** 通知监听器授权状态（只能跳系统设置，申请不到）。 */
     fun isNotificationAccessGranted(ctx: Context): Boolean {
@@ -135,6 +158,12 @@ object Prefs {
     var Context.mediaDirectionOverridden: Boolean
         get() = sp(this).getBoolean(K_MEDIA_OVERRIDDEN, false)
         set(v) = sp(this).edit().putBoolean(K_MEDIA_OVERRIDDEN, v).apply()
+
+    /** 音乐控制方向的来源（K-04）：同 [directionSource]，只供界面提示。 */
+    var Context.mediaDirectionSource: String
+        get() = sp(this).getString(K_MEDIA_DIRECTION_SOURCE, DIRECTION_SOURCE_LOCAL)
+            ?: DIRECTION_SOURCE_LOCAL
+        set(v) = sp(this).edit().putString(K_MEDIA_DIRECTION_SOURCE, v).apply()
 
     // ---- 自动重连（开机自启 / 服务重启后自动恢复链路）----
 

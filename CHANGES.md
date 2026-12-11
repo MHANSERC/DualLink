@@ -415,3 +415,35 @@ APK：`app-debug.apk`，13,961,950 字节，SHA256 `10037564A68686F4D4915CEA9B95
 | 代码范围 | 仅 `app/src/main/java/com/duallink/app/MainActivity.kt`：新增 `TextAlign` import，2 处 Text 改动 |
 | 验证 | `assembleDebug` BUILD SUCCESSFUL；双机 2edfbb59 / 9e1d07a6 覆盖安装成功；force-stop 重启后截图确认底部两行文案居中显示 |
 | 硬规则 | 未改构建配置、版本号（仍 1.1-beta7）、Gradle wrapper / JDK |
+
+
+---
+
+## 追加改动：K-03 / K-04 语义级加固（方案 B，拆开「方向同步」与「本机授权」）
+
+| 改动项 | 内容 |
+|---|---|
+| 通知方向闸门（K-03） | `LinkHub.kt` NOTIF_DIR：本机 `mirrorEnabled == false` 时整帧不采纳，记「镜像已关闭，忽略对端方向同步（K-03）」后返回 |
+| 角色不再被翻转（K-03） | 对端 `role` 只写入 `peerRole` 供界面显示；若与本机角色相同，记「对端声称与本体同为主力机——本机角色保持主力机，不按对端帧改写（K-03）」，不改本机 `ctx.role` |
+| 音乐方向闸门（K-04） | `LinkHub.kt` MEDIA_DIR：本机 `mediaEnabled == false` 时不采纳方向（对端开关状态照记供提示），记「音乐控制已关闭，忽略对端方向同步（K-04）」 |
+| 来源标记 | `Prefs.kt` 新增 `direction_source` / `media_direction_source`，取值 `local` / `peer`；推送出口写 `local`，同步采纳分支写 `peer`。死字段 `directionOverridden` / `mediaDirectionOverridden`（全工程只写不读）不再写入 |
+| 界面标注 | `MainActivity.kt` 通知镜像与音乐控制方向选择器下方，来源为 `peer` 时显示「当前方向由对端设备同步而来；在本机改动会覆盖对端的设置」；1200ms 轮询刷新来源状态 |
+| 信任边界注释 | `model/Config.kt` `peerMayControlMe` KDoc 写明三个入参必须是本机意愿，角色不由 `/notif/dir` 静默翻转、enabled 不由对端代开 |
+| 代码范围 | 4 个 Kotlin 文件：`MainActivity.kt`、`link/LinkHub.kt`、`model/Config.kt`、`prefs/Prefs.kt`（133 insertions / 42 deletions），未改帧格式，与旧版本互通 |
+| 编译与测试 | `:app:compileDebugKotlin`、`:app:assembleDebug`、`:app:testDebugUnitTest` 均 BUILD SUCCESSFUL |
+
+双机复测（2026-12-11，`2edfbb59` ↔ `9e1d07a6`，APK 构建于 2026/12/11 18:55:55）：
+
+| 验收项 | 结果 |
+|---|---|
+| A 关镜像后 B 改方向，A 方向不变 | 通过：A `p2s/s2p` 未变，日志「镜像已关闭，忽略对端方向同步（K-03）」 |
+| A 开镜像后 B 改方向，A 跟随并标来源 | 通过：A 采纳、`direction_source=peer`，日志「已采纳对端同步方向（来源=对端）」，卡片出现「由对端同步而来」提示 |
+| A 关音乐控制后 B 发方向帧，A 方向不变 | 通过：A 保持原方向，日志「音乐控制已关闭，忽略对端方向同步（K-04）」；B 侧显示「对端音乐控制开关是「关」」警告 |
+| 对端帧声称同角色，本机角色不被改写 | 通过：双向验证，保持原角色并记「不按对端帧改写（K-03）」 |
+| 反向正向路径 | 通过：A 重开音乐控制后推方向，B 采纳并标 `peer`；B 反向改音乐方向，A 采纳并渲染来源提示 |
+
+复测后两端已复原基线（A=备用机 / B=主力机，通知方向备用→主力，镜像与音乐控制均开、音乐双向）。
+
+硬规则遵守：未改 `libs.versions.toml`、根 `build.gradle.kts`、Gradle wrapper / JDK 配置、版本号（仍 8 / `1.1-beta7`）、`android:exported` 既有值；未删除既有逻辑与 workaround；一次只动语义闸门这一件事。
+
+APK：`app-debug.apk`，13,961,950 字节，SHA256 `2655E2CB90B7B8F52D666985802DA01EEE60CB945D9CB380A93CB0C6E28405D8`。
