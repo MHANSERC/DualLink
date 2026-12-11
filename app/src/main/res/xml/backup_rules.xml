@@ -1,13 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?><!--
-   Sample backup rules file; uncomment and customize as necessary.
-   See https://developer.android.com/guide/topics/data/autobackup
-   for details.
-   Note: This file is ignored for devices older than API 31
-   See https://developer.android.com/about/versions/12/backup-restore
+  DualLink 备份规则（API 30 及以下走本文件）。
+  R3 / S-03：shared_prefs 中存放对端蓝牙 MAC、对端 deviceId 片段、通知同步白名单等设备标识，
+  不允许进入云备份。应用除 sharedprefs 外无其他持久化数据，故此处整体排除。
+  See https://developer.android.com/guide/topics/data/autobackup
 -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <exclude domain="sharedpref" path="."/>
 </full-backup-content>

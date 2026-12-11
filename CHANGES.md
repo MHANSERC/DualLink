@@ -323,3 +323,30 @@ install -r 覆盖安装至 `2edfbb59`、`9e1d07a6`，双端同 APK（`app-debug.
 
 - 本轮只做页面隔离，未做 deviceId 脱敏：日志页内的对端 ID 仍是明文，进入日志页后截屏仍会带出。
 - deviceId 脱敏（R5 原始建议）仍未实施，留待下一项。
+
+
+### 追加改动：R3 备份规则收紧（方案 B）
+
+`D:\安卓互联\网络安全风险与加固记录.md` R3 / 待办清单阶段二第 5 项，选型为方案 B：只排除 `sharedpref` 域，保留整体备份机制与 device-transfer 迁移能力。
+
+1. `app/src/main/res/xml/backup_rules.xml`：`<full-backup-content>` 内新增 `<exclude domain="sharedpref" path="."/>`（API 30 及以下生效）。原文件仅有模板注释，无任何生效规则。
+2. `app/src/main/res/xml/data_extraction_rules.xml`：`<cloud-backup>` 内新增 `<exclude domain="sharedpref" path="."/>`（API 31 及以上生效）；`<device-transfer>` 未写 exclude，换机迁移仍会带走配置。
+3. `AndroidManifest.xml` 未改：`allowBackup` 仍为 `true`，`fullBackupContent` / `dataExtractionRules` 引用不变。
+
+为何只排 `sharedpref` 即可覆盖：全工程持久化只有 `Prefs.kt` 的 `duallink_prefs`（`peer_mac`、`peer_device_id`、`role`、`p2s`/`s2p`、`mirror_preset`、`direction_overridden`、`auto_connect`、`notif_whitelist*`、`notif_haptic`、`media_*`、`start_permission_done`、`channel_rev`），未使用 `filesDir` / `openFileOutput` / SQLite / Room，排除该域后云端备份集不含任何敏感键。
+
+验证记录：
+
+| 观测项 | 结果 |
+|---|---|
+| `assembleDebug` | BUILD SUCCESSFUL |
+| APK 内 `res/xml/backup_rules.xml` | 含 `full-backup-content` + `sharedpref` + `exclude`，不含 `device-transfer` |
+| APK 内 `res/xml/data_extraction_rules.xml` | 含 `cloud-backup` + `sharedpref` + `exclude`，不含 `device-transfer` |
+| 双端 `install -r` | `2edfbb59`、`9e1d07a6` 均 Success，同一 APK |
+| 双端启动与前台 | 进程存活，`MainActivity` 均为当前焦点窗口 |
+| 升级后数据保留 | 双端 `shared_prefs/duallink_prefs.xml` 仍在，键集合完整（含 `peer_mac`、`peer_device_id`） |
+| 运行时备份验证 | 机型 `bmgr enabled` 返回 Backup Manager disabled，`bmgr backupnow` 报 `Backup is not allowed`，本机无法跑通云备份流程，规则按静态校验结论为准 |
+
+硬规则遵守：未改 `libs.versions.toml`、`build.gradle.kts`、Gradle wrapper / JDK 配置、版本号、`android:exported`、`BootReceiver`、RSSI 与既有业务逻辑；本轮仅两个 xml 资源文件。
+
+已知局限：排除粒度是整域（`path="."`），后续若新增需云备份的非敏感 prefs，需改为按文件名细化；`device-transfer` 仍会带走对端标识，属有意保留的迁移体验。
