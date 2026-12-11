@@ -1204,6 +1204,12 @@ private fun LogPane(
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        Text(
+            "截屏注意隐私：本页含对端设备标识，外发前请先遮挡",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
         Spacer(Modifier.height(8.dp))
         Box(
             Modifier

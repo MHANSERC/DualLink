@@ -298,6 +298,7 @@ AIGC:
 3. `LogPane` 的 `Column` 接收外部 `modifier` 并在调用处传 `Modifier.weight(1f)`：内层 `fillMaxSize()` 若无 weight 会吃掉整屏高度，把底部 `NavigationBar` 挤出屏幕，导致切到日志页后无法切回（本轮已实测复现并修复）。
 4. 「修复监听」仍为 `LinkHub.repairListener(ctx)`；「清空」仍为 `logs.clear()` + `LinkHub.clearLog()`；日志缓冲条数上限（300）与 `LinkHub.uiLog` 注册/注销逻辑未改。
 5. 新增 imports：`LazyListState`、`Icons.Filled.Home`、`NavigationBar`、`NavigationBarItem`。
+6. `LogPane` 顶部在条数提示下方新增一行常显提示「截屏注意隐私：本页含对端设备标识，外发前请先遮挡」（`labelSmall` + `FontWeight.Medium`，`onSurface` 色）。仅加提示文案，未对日志内容做任何脱敏或过滤。
 
 ### 验证记录
 
@@ -311,6 +312,7 @@ install -r 覆盖安装至 `2edfbb59`、`9e1d07a6`，双端同 APK（`app-debug.
 | 主页 → 日志 → 主页 往返 | 双端均成功，底栏始终可见 |
 | 日志实时性 | 日志页持续追加新条目（如「← 对端已划掉 Android 系统」） |
 | 链路状态 | 双端「已连接」，监听器在线，心跳 55ms / 59ms，对端 ID 互相匹配（PRIMARY / SECONDARY） |
+| 日志页隐私提示 | 双端日志页均显示「截屏注意隐私：本页含对端设备标识，外发前请先遮挡」，位于条数提示下方、日志框上方，底栏未被挤出 |
 | crash buffer | 无 `com.duallink.app` 记录（仅有第三方应用历史崩溃） |
 
 ### 硬规则遵守
