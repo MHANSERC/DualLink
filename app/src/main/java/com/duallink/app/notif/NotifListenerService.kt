@@ -8,6 +8,7 @@ import android.os.SystemClock
 import android.os.Looper
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.util.Log
 import com.duallink.app.link.LinkHub
 import com.duallink.app.media.MediaBridge
 import com.duallink.proto.NotifPayload
@@ -28,6 +29,8 @@ import com.duallink.proto.NotifPayload
 class NotifListenerService : NotificationListenerService() {
 
     companion object {
+        private const val TAG = "DL-NotifListener"
+
         @Volatile
         private var instance: NotifListenerService? = null
 
@@ -92,6 +95,31 @@ class NotifListenerService : NotificationListenerService() {
         }
 
         fun hasInstance(): Boolean = instance != null
+
+        /**
+         * 阶段三 #9：连接探针 —— 实例非空 ≠ 真在收通知。
+         *
+         * `getActiveNotifications()` 是 NotificationListenerService 的受保护接口，
+         * 系统只在本服务确实处于 connected 状态时放行；空壳实例（ServiceRecord 还挂着、
+         * 回调早已不派发，ColorOS 静默解绑后常见）调用会抛 SecurityException /
+         * IllegalStateException。所以它比 `instance != null` 更接近「真活」，
+         * 而且不依赖有没有外部通知流量 —— 这正是单看「最近收通知时间戳」的盲区。
+         */
+        fun probeConnected(): Boolean = instance != null && probeError() == null
+
+        /** 探针失败的异常摘要；连接正常时返回 null。 */
+        fun probeError(): String? {
+            val s = instance ?: return "无实例"
+            return try {
+                s.activeNotifications
+                null
+            } catch (t: Throwable) {
+                // SecurityException：系统认为本服务根本没连接（空壳的典型表现）
+                // IllegalStateException：连接尚未完成（进程刚起时的正常过渡态）
+                Log.d(TAG, "连接探针失败：${t.javaClass.simpleName}: ${t.message}")
+                "${t.javaClass.simpleName}: ${t.message}"
+            }
+        }
     }
 
     private val main = Handler(Looper.getMainLooper())

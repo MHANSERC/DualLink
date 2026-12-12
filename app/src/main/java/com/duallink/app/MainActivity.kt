@@ -285,11 +285,23 @@ fun MirrorScreen(
     // 「授权已给但没绑定」，除了干等没有别的判断依据。
     var guardAttempts by remember { mutableStateOf(NotifGuard.attempts) }
     var guardFailures by remember { mutableStateOf(NotifGuard.consecutiveFailures) }
+    // v1.1-beta8（阶段三 #9）：真活判据。授权位和实例都在也可能收不到通知，
+    // 这里展示「连接探针 + 最近一次通知回调时间」得到的结论。
+    var freshness by remember { mutableStateOf(NotifGuard.freshness(ctx)) }
+    var freshnessText by remember { mutableStateOf(NotifGuard.label(NotifGuard.freshness(ctx))) }
     LaunchedEffect(Unit) {
+        var round = 0
         while (true) {
             listenerAlive = NotifListenerService.hasInstance()
             guardAttempts = NotifGuard.attempts
             guardFailures = NotifGuard.consecutiveFailures
+            // 探针要跨进程读系统通知列表，1.2s 一次太密；每 4 轮（约 5s）刷新一回足够
+            if (round % 4 == 0) {
+                val f = NotifGuard.freshness(ctx)
+                freshness = f
+                freshnessText = NotifGuard.label(f)
+            }
+            round += 1
             delay(1200)
         }
     }
@@ -449,6 +461,22 @@ fun MirrorScreen(
             color = if (listenerOk) MaterialTheme.colorScheme.onSurfaceVariant
             else MaterialTheme.colorScheme.error
         )
+        // 阶段三 #9：真活判据独立成行。上面那行说的是「链路侧有没有收到监听器回调」，
+        // 这行说的是「监听器此刻到底有没有在收系统通知」——两回事，不能合成一句。
+        if (notifAccess) {
+            Text(
+                freshnessText,
+                style = MaterialTheme.typography.labelSmall,
+                color = when (freshness) {
+                    NotifGuard.Freshness.DEAD,
+                    NotifGuard.Freshness.NO_INSTANCE,
+                    NotifGuard.Freshness.NO_ACCESS ->
+                        MaterialTheme.colorScheme.error
+                    NotifGuard.Freshness.STALE -> MaterialTheme.colorScheme.tertiary
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
+            )
+        }
 
         // ---------------- 权限 ----------------
         // 三项权限都满足后整卡退场：条件已满足，提示就不该继续占位
@@ -804,7 +832,12 @@ fun MirrorScreen(
 
                 // v1.1-beta7：通知监听「假在线」状态行 —— 只在权限已授予、但监听器实例仍为 null 时出现。
                 // v1.1-beta8：并入 NotifGuard 的后台自愈计数，把「自动重试了几次、还在被拦」讲明白。
-                if (notifAccess && !listenerAlive) {
+                // 阶段三 #9：空壳实例（listenerConnected 仍为 true 但连接探针失败）也落进这条告警，
+                // 否则页面显示「在线」而实际一条通知都收不到。
+                if (notifAccess && (!listenerAlive ||
+                        freshness == NotifGuard.Freshness.DEAD ||
+                        freshness == NotifGuard.Freshness.NO_INSTANCE)
+                ) {
                     Text(
                         "通知监听未生效，消息无法镜像",
                         style = MaterialTheme.typography.labelSmall,

@@ -57,6 +57,18 @@ object NotifGuard {
     /** 亮屏/解锁触发的去抖（与解锁后紧跟的 onResume 撞车时只算一次）。 */
     private const val KICK_GAP_MS = 4_000L
 
+    /** #9 真活判据：最近一次通知回调在这么久以内，才算「此刻正在实时收通知」。 */
+    private const val LIVE_WINDOW_MS = 5 * 60_000L
+
+    /**
+     * #9：超过这个时长一条通知回调都没有。这不能证明监听器死了（可能真的没人发通知），
+     * 所以只作告警、不触发重绑；真正的死活由连接探针负责。
+     */
+    private const val STALE_WINDOW_MS = 6 * 3600_000L
+
+    /** 连接探针连续失败这么多次才判「空壳」，避免单次 binder 抖动误触重绑。 */
+    private const val PROBE_FAIL_LIMIT = 2
+
     private val handler = Handler(Looper.getMainLooper())
     private var appCtx: Context? = null
     private var receiver: BroadcastReceiver? = null
@@ -81,6 +93,75 @@ object NotifGuard {
         private set
 
     val isRunning: Boolean get() = appCtx != null
+
+    /** 连接探针连续失败次数（#9）。成功一次即清零。 */
+    private var probeFalseStreak = 0
+
+    /**
+     * #9 通知监听「真活」状态。
+     *
+     * 原来只有两条证据：授权位（用户给过权限）、instance != null（bind 曾经成功）。
+     * 两者都不足以说明「此刻真的在收通知」——ColorOS 上监听器被静默解绑后，
+     * instance 仍非空、权限仍显示已授予，但系统再也不派发回调。
+     * 现在补两条证据：连接探针（能读系统通知列表才算连上）+ 最近回调时间戳。
+     */
+    enum class Freshness {
+        /** 用户没给通知使用权，谈不上死活。 */
+        NO_ACCESS,
+
+        /** instance 为 null —— 系统从未完成 bind。 */
+        NO_INSTANCE,
+
+        /** 实例在但连接探针失败 —— 空壳，按掉线处理。 */
+        DEAD,
+
+        /** 连接活着，且 LIVE_WINDOW_MS 内真的收到了通知回调。 */
+        LIVE,
+
+        /** 连接活着，但最近没有通知回调（可能只是没人发通知，无法自证）。 */
+        IDLE,
+
+        /** 连接活着，却长时间一条回调都没有，疑似被系统静默拦截。 */
+        STALE,
+    }
+
+    /** 判据入口：授权位 + 连接探针 + 最近回调时间戳三合一。 */
+    fun freshness(ctx: Context): Freshness {
+        if (!Prefs.isNotificationAccessGranted(ctx)) return Freshness.NO_ACCESS
+        if (!NotifListenerService.hasInstance()) return Freshness.NO_INSTANCE
+        if (!NotifListenerService.probeConnected()) return Freshness.DEAD
+        val at = LinkHub.lastNotifAt
+        // 进程重启后时间戳归零：只能说明「本进程内还没收到过」，不能当成死
+        if (at <= 0L) return Freshness.IDLE
+        val gap = System.currentTimeMillis() - at
+        return when {
+            gap <= LIVE_WINDOW_MS -> Freshness.LIVE
+            gap <= STALE_WINDOW_MS -> Freshness.IDLE
+            else -> Freshness.STALE
+        }
+    }
+
+    /** 把判据翻成一句人话，日志和主页卡片共用，避免两处口径不一致。 */
+    fun label(f: Freshness, lastNotifAt: Long = LinkHub.lastNotifAt): String = when (f) {
+        Freshness.NO_ACCESS -> "真活判据：未授予通知使用权"
+        Freshness.NO_INSTANCE -> "真活判据：监听器实例不存在（系统未完成绑定）"
+        Freshness.DEAD -> "真活判据：实例在但连接探针失败（空壳，系统已不派发通知）"
+        Freshness.LIVE -> "真活：最近收通知 ${agoText(System.currentTimeMillis() - lastNotifAt)}"
+        Freshness.IDLE ->
+            if (lastNotifAt <= 0L) "在线，但本进程内还没收到过通知（无法自证）"
+            else "在线，最近收通知 ${agoText(System.currentTimeMillis() - lastNotifAt)}"
+        Freshness.STALE ->
+            "在线，但已 ${agoText(System.currentTimeMillis() - lastNotifAt)} 无任何通知回调（疑似被系统静默拦截）"
+    }
+
+    private fun agoText(gapMs: Long): String {
+        if (gapMs < 60_000L) return "${(gapMs / 1000).coerceAtLeast(0)} 秒前"
+        val min = gapMs / 60_000L
+        if (min < 60) return "$min 分钟前"
+        val h = min / 60
+        if (h < 24) return "$h 小时前"
+        return "${h / 24} 天前"
+    }
 
     /** 幂等启动。重复调用（服务重建、Activity 重建）不会叠加巡检。 */
     fun start(ctx: Context) {
@@ -125,9 +206,8 @@ object NotifGuard {
                 // 断了就说明要靠亮屏/链路事件补），二是补上 beta7 遗留的
                 // 「通知监听真活判据」——之前只有连上的那一刻打一条日志。
                 if (ticks == 1 || ticks % 5 == 0) {
-                    val alive = NotifListenerService.hasInstance()
                     val tail = if (consecutiveFailures > 0) "连续失败 $consecutiveFailures 次" else "无失败"
-                    LinkHub.log("🩺 后台巡检 #$ticks：监听器" + (if (alive) "在线" else "未就绪") + "，$tail")
+                    LinkHub.log("🩺 后台巡检 #$ticks：${label(freshness(ctx))}｜$tail")
                 }
             }
             handler.postDelayed(this, TICK_MS)
@@ -145,9 +225,27 @@ object NotifGuard {
             if (consecutiveFailures != 0) consecutiveFailures = 0
             return
         }
-        if (NotifListenerService.hasInstance()) {
+        // #9：实例非空只是必要条件，不是充分条件。先过连接探针确认它真能读到系统
+        // 通知列表；空壳实例（bind 挂了、回调不再派发）以前会被当成在线，
+        // 于是自愈永远不会触发，用户只看到「监听器在线但消息不同步」。
+        if (NotifListenerService.hasInstance() && NotifListenerService.probeConnected()) {
+            probeFalseStreak = 0
             markAlive()
             return
+        }
+        if (NotifListenerService.hasInstance()) {
+            // 单次失败不下结论：binder 抖动、系统刚回收连接都可能让探针失手一次
+            probeFalseStreak += 1
+            if (probeFalseStreak < PROBE_FAIL_LIMIT) {
+                LinkHub.log(
+                    "🩺 连接探针失败 $probeFalseStreak 次（${NotifListenerService.probeError()}），下一轮复核"
+                )
+                return
+            }
+            LinkHub.log(
+                "🩺 连接探针连续 $probeFalseStreak 次失败：监听器是空壳（实例在、读不到通知列表），按掉线重绑"
+            )
+            probeFalseStreak = 0
         }
         // requestRebind 返回 false 只意味着撞上 30s 节流，不算一次尝试
         if (!NotifListenerService.requestRebind(ctx, reason)) return
