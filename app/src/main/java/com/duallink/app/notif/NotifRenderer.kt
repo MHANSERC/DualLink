@@ -75,7 +75,7 @@ object NotifRenderer {
             .setAutoCancel(true)
             .build()
 
-        nm.notify(TAG_PREFIX + p.id, idFor(p), n)
+        nm.notify(TAG_PREFIX + p.id, idFor(p.id), n)
 
         // 渠道震动在部分 ROM 上会被系统策略拦掉（M0 #7 实测：ColorOS 移植包不震动），
         // 这里再主动震一次，保证「另一台手机来通知」一定有感。
@@ -86,13 +86,23 @@ object NotifRenderer {
     }
 
     fun cancel(ctx: Context, p: NotifPayload) {
+        cancelById(ctx, p.id)
+    }
+
+    /**
+     * 按对端通知 id 撤掉镜像。
+     *
+     * 对账时（阶段三 #8）手里只有 id，拼不出完整 [NotifPayload] ——
+     * tag 与通知 id 都只由 id 决定，这里单独开一个入口，避免再造一个假 payload。
+     */
+    fun cancelById(ctx: Context, notifId: String) {
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
-        nm.cancel(TAG_PREFIX + p.id, idFor(p))
+        nm.cancel(TAG_PREFIX + notifId, idFor(notifId))
     }
 
     /** 用 id 的稳定哈希做通知 id，保证同一条通知始终落到同一个槽位。 */
-    private fun idFor(p: NotifPayload): Int {
-        val h = p.id.hashCode() and 0x7FFFFFFF
+    private fun idFor(notifId: String): Int {
+        val h = notifId.hashCode() and 0x7FFFFFFF
         return 1000 + (h % 100000)
     }
 }

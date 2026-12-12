@@ -44,6 +44,7 @@ import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.zip.CRC32
 
 /**
  * 进程内的链路中枢。
@@ -59,6 +60,9 @@ object LinkHub {
 
     /** 白名单诊断日志里最多列出多少个包名，防止用户勾了几百个应用时把日志刷爆。 */
     private const val WL_LOG_MAX = 20
+
+    /** 对账表上限：只留最近这么多条，超出的丢最旧（对账是「尽力补齐」，不是账本）。 */
+    private const val SYNC_MAX = 200
 
     @Volatile
     private var appCtx: Context? = null
@@ -119,6 +123,21 @@ object LinkHub {
 
     private val ring = ArrayDeque<String>()
     private val dedup = LinkedHashSet<String>()
+
+    // ---- 对账补发状态（阶段三 #8 / L-02 / V-01）----
+    // 两张表刻意都是进程内内存态：断链窗口远短于「App 被杀」，进程被杀属于冷启动场景，
+    // 由开机自启 / 重连链路覆盖，不在这里兜（跨进程持久化改动更大，本项不做）。
+    //
+    // sentNotifs：本机「已经（或打算）让对端显示」的通知，id -> 载荷。
+    //   未连接时也照写，握手后拿它当补发数据源 —— 这是断连期通知不再丢的关键。
+    // mirrorShown：本机「当前正在显示」的对端镜像通知，id -> ts（ts 参与指纹，内容更新算新版本）。
+    //   只由接收侧维护，回应 /sync/req 时用它算差集。
+
+    /** 本机已发出 / 待发出的通知：id -> 载荷。 */
+    private val sentNotifs = LinkedHashMap<String, NotifPayload>()
+
+    /** 本机已显示的对端镜像通知：id -> ts。 */
+    private val mirrorShown = LinkedHashMap<String, Long>()
 
     fun init(ctx: Context) {
         appCtx = ctx.applicationContext
@@ -289,6 +308,11 @@ object LinkHub {
         // 否则对端要等到「换歌/暂停」才会收到第一帧。
         MediaBridge.invalidate()
         onLocalMediaChanged(MediaBridge.snapshot(ctx))
+
+        // 握手完成 = 链路刚从「断」变「通」，断连窗口里攒下的通知与消除要在这一刻对账补发。
+        // 放在媒体补推之后：媒体状态是「当前值」，早发晚发都能自愈；通知是「期间发生过的事件集」，
+        // 越早对账越好，但两者都不阻塞对方。
+        requestSync()
     }
 
     // ---------------------------------------------------------------- 收帧
@@ -313,6 +337,9 @@ object LinkHub {
                     // 消除是幂等操作，故意不进去重表：同一帧重传时 cancel 两次无害，
                     // 进了去重表反而会在「post 后紧跟 remove」的快节奏下误伤
                     NotifRenderer.cancel(ctx, payload)
+                    // 对账表同步记账：本机不再显示这条，下一次 /sync/req 才不会把它当成
+                    // 「已显示」而拒绝补发。
+                    synchronized(mirrorShown) { mirrorShown.remove(payload.id) }
                     log("← 对端已划掉 ${payload.app}：${payload.title}")
                 }
             }
@@ -427,6 +454,16 @@ object LinkHub {
                 refreshMediaState()
             }
 
+            // ---- 对账补发（阶段三 #8）----
+            // 两端结构对称：谁先连上谁发 req，收到 req 的一方回 data。
+            Paths.SYNC_REQ -> {
+                handleSyncReq(frame.bodyText())
+            }
+
+            Paths.SYNC_DATA -> {
+                handleSyncData(frame.bodyText())
+            }
+
             else -> log("未处理的路径：${frame.path}（${frame.body.size}B）")
         }
     }
@@ -448,6 +485,16 @@ object LinkHub {
         }
 
         NotifRenderer.post(ctx, p)
+        // 对账表：记住「本机现在正显示这条对端的通知」。
+        // id 当 key（同一通知被更新时 id 不变、ts 变），ts 参与指纹用于识别「内容更新」。
+        synchronized(mirrorShown) {
+            mirrorShown.remove(p.id)
+            mirrorShown[p.id] = p.ts
+            while (mirrorShown.size > SYNC_MAX) {
+                val oldest = mirrorShown.keys.first()
+                mirrorShown.remove(oldest)
+            }
+        }
         log("← 收到通知 ${p.app}：${p.title}｜${p.text.take(20)}")
     }
 
@@ -500,8 +547,13 @@ object LinkHub {
             }
         }
 
+        // #8：先记账、再判连接。断连期的通知发不出去，但「对端应当显示这条」这件事依然成立，
+        // 握手后由 /sync/req + /sync/data 补发。这里是「断连窗口期通知不再丢」的唯一收口。
+        rememberSent(p)
+
         if (state != LinkState.CONNECTED) {
             Log.d(TAG, "未连接，跳过：${p.app}")
+            log("未连接，已记入待补发：${p.app} / ${p.title}")
             return
         }
 
@@ -510,7 +562,7 @@ object LinkHub {
             // v1.1-beta6 修正：这里原本是 session?.sendText(...) 后无条件打「发出通知」，
             // 连接状态已 CONNECTED 但 session 还没挂上时会打出「发出去了」的假日志 ——
             // 排查时会被误导成「对端没渲染」。现在会话为空直接记录真实原因。
-            log("会话为空，通知未发出：${p.app} pkg=${p.pkg}")
+            log("会话为空，通知未发出（已记入待补发）：${p.app} pkg=${p.pkg}")
             return
         }
         s.sendText(Paths.NOTIF_POST, p.toJson())
@@ -522,11 +574,13 @@ object LinkHub {
      * 把消除同步给对端（方案 §5.2 的 /notif/remove）。
      *
      * 判据和 [onLocalNotification] 完全一致：同方向才发、未连接跳过。
-     * 已知限制：断连期间的消除会丢（对端镜像残留），等 /sync/req 补发一起解决 ——
-     * 补发要靠「对端还留着哪些通知」的状态对账，单独发历史 remove 帧解决不了。
+     * 断连期间的消除不必单独发历史 remove 帧：本机划掉即从 sentNotifs 里销账，
+     * 重连后对端的 /sync/req 会发现「它显示着、本机账本里没有」而自行清掉（见 [handleSyncReq]）。
      */
     fun onLocalNotificationRemoved(p: NotifPayload) {
         lastNotifAt = System.currentTimeMillis()
+        // 先销账：不管这条链路通不通，本机都不再需要它出现在对端了。
+        forgetSent(p.id)
         val ctx = appCtx ?: return
         if (!shouldSendNotification(ctx.role, ctx.mirrorEnabled, ctx.primaryToSecondary, ctx.secondaryToPrimary)) {
             Log.d(TAG, "方向不允许，跳过消除：${p.app}")
@@ -534,10 +588,149 @@ object LinkHub {
         }
         if (state != LinkState.CONNECTED) {
             Log.d(TAG, "未连接，跳过消除：${p.app}")
+            log("未连接，消除已销账（重连后对账清对端残留）：${p.app}")
             return
         }
         session?.sendText(Paths.NOTIF_REMOVE, p.toJson())
         log("→ 同步消除 ${p.app}：${p.title}")
+    }
+
+    // ---------------------------------------------------------------- 对账补发（阶段三 #8）
+
+    /**
+     * 通知指纹。
+     *
+     * 对账只需要「两端说的是不是同一条同一版本」，不需要传 id 本体：
+     * id 里可能带 `|`、`,`、空格（QQ / 微信的 notification key 就长这样），直接拼进 body 很难定界。
+     * ts 一起参与哈希，所以「同一通知被更新」（id 不变、ts 变）会算成不同指纹，
+     * 对端据此走一次正常的 post 覆盖，而不是被当成「已有」跳过。
+     *
+     * 用 CRC32 而非 hashCode：碰撞概率更低，8 位定长便于日志肉眼比对。
+     */
+    private fun fp(id: String, ts: Long): String {
+        val c = CRC32()
+        c.update("$id\u0001$ts".toByteArray())
+        return "%08x".format(c.value)
+    }
+
+    /** `fp,fp,fp` -> 集合；空串按空集算（两端都是空账本时不至于解析失败）。 */
+    private fun parseFpList(s: String): Set<String> =
+        if (s.isEmpty()) emptySet() else s.split(',').filter { it.isNotEmpty() }.toSet()
+
+    /** 记账：本机希望对端显示这条（连接与否都记，断连补发靠它）。 */
+    private fun rememberSent(p: NotifPayload) {
+        synchronized(sentNotifs) {
+            // 先删后插：同一 id 更新时挪到队尾，淘汰时优先丢的是最久没动过的那条
+            sentNotifs.remove(p.id)
+            sentNotifs[p.id] = p
+            while (sentNotifs.size > SYNC_MAX) sentNotifs.remove(sentNotifs.keys.first())
+        }
+    }
+
+    /** 销账：本机已划掉，对端不该再留着。 */
+    private fun forgetSent(id: String) {
+        synchronized(sentNotifs) { sentNotifs.remove(id) }
+    }
+
+    /** 握手完成后发起对账：把「本机认为对端应显示什么」的摘要发过去。 */
+    private fun requestSync() {
+        if (state != LinkState.CONNECTED) return
+        val s = session ?: return
+        val snapshot = synchronized(sentNotifs) { sentNotifs.map { fp(it.key, it.value.ts) } }
+        val body = JsonFlat.encode(
+            linkedMapOf(
+                "v" to 1,
+                "n" to snapshot.size,
+                "d" to snapshot.joinToString(","),
+            )
+        )
+        s.sendText(Paths.SYNC_REQ, body)
+        log("发起通知对账：本端记录 ${snapshot.size} 条")
+    }
+
+    /**
+     * 收到对端的对账请求：本端是「接收侧」，手里有 mirrorShown（真的显示着什么）。
+     *
+     * 两个方向的差都要处理：
+     * 1. 本机显示着、对端账本里没有 → 对端早就划掉了（消除帧在断连期丢了），本地撤掉；
+     * 2. 对端账本里有、本机没显示 → 回 /sync/data 的 need 让对端补发。
+     *
+     * 只做差集、不重放历史帧：重放会让「期间又被划掉的通知」复活，状态对账不会。
+     */
+    private fun handleSyncReq(body: String) {
+        val m = runCatching { JsonFlat.decode(body) }.getOrNull()
+        if (m == null) {
+            log("对账请求解析失败：$body")
+            return
+        }
+        val remote = parseFpList((m["d"] as? String).orEmpty())
+        val ctx = appCtx ?: return
+
+        // 本机镜像总开关关着时不参与对账：本机本来就不显示对端通知，
+        // 这里的「没有」不代表对端该补，照常回 need 会把整批通知重新灌进来。
+        if (!ctx.mirrorEnabled) {
+            log("镜像已关闭，跳过对账（本机不显示对端通知）")
+            session?.sendText(Paths.SYNC_DATA, JsonFlat.encode(linkedMapOf("v" to 1, "need" to "")))
+            return
+        }
+
+        val mineBefore = synchronized(mirrorShown) { mirrorShown.map { fp(it.key, it.value) }.toSet() }
+
+        // 方向 1：本地窗口里有、对端账本里没有的，撤掉。
+        // 例外：本端账本为空时不做这次清理 —— 进程被杀后账本从零开始，这与「本来就没发过」
+        // 无法区分，照常差集会把对端已经显示的通知整批撤掉（实测复现过）。宁可暂时留着。
+        val stale = if (mineBefore.isEmpty()) {
+            emptyList()
+        } else {
+            synchronized(mirrorShown) {
+                mirrorShown.filter { (id, ts) -> fp(id, ts) !in remote }.keys.toList()
+            }
+        }
+        stale.forEach { id ->
+            NotifRenderer.cancelById(ctx, id)
+            synchronized(mirrorShown) { mirrorShown.remove(id) }
+        }
+
+        // 方向 2：对端有、本机没有的，请求补发
+        val need = remote - mineBefore
+        session?.sendText(
+            Paths.SYNC_DATA,
+            JsonFlat.encode(linkedMapOf("v" to 1, "need" to need.joinToString(",")))
+        )
+        log(
+            "对端发起对账：对端记录 ${remote.size} 条，本机显示 ${mineBefore.size} 条｜" +
+                "清理残留 ${stale.size} 条${if (mineBefore.isEmpty()) "（本端账本为空，跳过清理）" else ""}，" +
+                "请求补发 ${need.size} 条"
+        )
+    }
+
+    /** 收到对端的对账回应：按 need 从账本里取载荷补发（找不到说明已被上限挤掉）。 */
+    private fun handleSyncData(body: String) {
+        val m = runCatching { JsonFlat.decode(body) }.getOrNull()
+        if (m == null) {
+            log("对账回应解析失败：$body")
+            return
+        }
+        val need = parseFpList((m["need"] as? String).orEmpty())
+        if (need.isEmpty()) {
+            log("对账完成：对端无缺失")
+            return
+        }
+        if (state != LinkState.CONNECTED) return
+        val s = session ?: return
+
+        // 先在锁内挑出要补发的载荷，出锁再发帧：sendText 会进写队列，
+        // 不该在持锁期间做（对账是低优先级的收尾动作，别拖慢收帧线程）。
+        val toResend = synchronized(sentNotifs) {
+            // 按账本顺序补发，保证对端上的先后与发生顺序一致
+            sentNotifs.values.filter { fp(it.id, it.ts) in need }
+        }
+        toResend.forEach { p -> s.sendText(Paths.NOTIF_POST, p.toJson()) }
+        val miss = need.size - toResend.size
+        log(
+            "对账补发：请求 ${need.size} 条，已补发 ${toResend.size} 条" +
+                if (miss > 0) "，$miss 条超出本端记录范围（已放弃）" else ""
+        )
     }
 
     /** 把本端方向配置推给对端（方案 §5.6.4 的 /notif/dir）。 */
