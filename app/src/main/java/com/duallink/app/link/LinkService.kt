@@ -9,6 +9,7 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.Handler
@@ -43,6 +44,13 @@ class LinkService : Service() {
         const val ACTION_CONNECT = "connect"
         const val ACTION_DISCONNECT = "disconnect"
         const val EXTRA_MAC = "mac"
+
+        /**
+         * 【仅调试】#36 攻击帧注入入口，release 构建不响应（见 onStartCommand 里的 debuggable 判定）。
+         * 用法：adb shell am startservice -a debug_inject --es kind replay -n com.duallink.app/.link.LinkService
+         */
+        const val ACTION_DEBUG_INJECT = "debug_inject"
+        const val EXTRA_KIND = "kind"
 
         /** 确保服务在跑（拉起前台服务，链路随后由 onCreate 建立）。 */
         fun ensureRunning(ctx: Context) {
@@ -186,10 +194,24 @@ class LinkService : Service() {
                 else LinkHub.log("连接失败：找不到已配对设备 $mac")
             }
             ACTION_DISCONNECT -> LinkHub.session?.close()
+            ACTION_DEBUG_INJECT -> {
+                // 只给 #36 真机验收用：release 构建忽略，避免线上留下攻击入口。
+                if (isDebuggable()) {
+                    val kind = intent.getStringExtra(EXTRA_KIND).orEmpty()
+                    val desc = LinkHub.session?.injectAttack(kind) ?: "跳过：会话未建立"
+                    LinkHub.log("调试注入[$kind]：$desc")
+                } else {
+                    LinkHub.log("调试注入已被忽略：release 构建不开放注入入口")
+                }
+            }
             else -> Unit
         }
         return START_STICKY
     }
+
+    /** 注入入口的开关：只有 debuggable 包才响应 debug_inject。 */
+    private fun isDebuggable(): Boolean =
+        (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
 
     @Suppress("MissingPermission")
     private fun findBonded(mac: String): BluetoothDevice? = try {

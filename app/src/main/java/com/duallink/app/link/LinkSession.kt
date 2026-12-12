@@ -25,6 +25,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.IOException
 import java.io.OutputStream
 import java.util.UUID
 import java.util.concurrent.locks.ReentrantLock
@@ -239,6 +240,120 @@ class LinkSession(
     /** K-05（§K-12）：日志只露前 6 位，不写完整 deviceId。 */
     private fun maskId(id: String): String =
         if (id.isEmpty()) "(空)" else if (id.length <= 6) "$id…" else "${id.take(6)}…"
+
+    // ---------------------------------------------------------------- 调试注入（#36）
+
+    /** #36 用：上一次注入的原始字节，供「重放」用例原样重发。 */
+    private var lastInjected: ByteArray? = null
+
+    /**
+     * 【仅调试】攻击帧注入：在存活链路上直写构造好的帧，验证对端帧级防护（#36）。
+     *
+     * 入口在 [LinkService] 侧用 debuggable 判定拦住，release 构建拿不到调用路径；
+     * 本方法不参与业务逻辑，也不改变 [send] 的序号分配规则 —— 只有「合法帧」用例会
+     * 消耗一个真实序号，其余用例故意用重号 / 旧号 / 坏 HMAC。
+     *
+     * @param kind valid / replay / stale / noauth / badhmac
+     */
+    fun injectAttack(kind: String): String {
+        val key = hmacKey
+        if (state != LinkState.CONNECTED || key == null) {
+            Log.w(TAG, "注入跳过：链路未就绪（state=$state，密钥=${key != null}）")
+            return "跳过：链路未就绪"
+        }
+        // 探针体给真实 T1，对端才会走 replyPong 分支，日志可观测
+        val probeBody = "$PROBE_MAGIC|${SystemClock.elapsedRealtimeNanos()}|0|0"
+        val result = when (kind) {
+            "valid" -> {
+                val bytes = FrameCodec.encode(
+                    path = Paths.PING,
+                    body = probeBody.toByteArray(),
+                    seq = sequence.nextSeq(),
+                    nonce = sequence.nextNonce(),
+                    hmacKey = key,
+                )
+                lastInjected = bytes
+                if (rawWrite(bytes)) "已注入合法帧（${bytes.size}B）" else "写失败"
+            }
+
+            "replay" -> {
+                val base = lastInjected
+                if (base == null) "跳过：没有可重放的帧（先执行 valid）"
+                else if (rawWrite(base)) "已原样重放上一帧（${base.size}B）" else "写失败"
+            }
+
+            "stale" -> {
+                // seq 固定为 1，且不推进 sequence —— 对端 lastSeq 早已大于 1，必被拒
+                val bytes = FrameCodec.encode(
+                    path = Paths.PING,
+                    body = probeBody.toByteArray(),
+                    seq = 1,
+                    nonce = sequence.nextNonce(),
+                    hmacKey = key,
+                )
+                if (rawWrite(bytes)) "已注入 seq 回退帧（seq=1）" else "写失败"
+            }
+
+            "noauth" -> {
+                // 不带 HMAC 的明文帧：模拟链路上的第三方注入
+                val bytes = FrameCodec.encode(
+                    path = Paths.PING,
+                    body = probeBody.toByteArray(),
+                    seq = sequence.nextSeq(),
+                    nonce = sequence.nextNonce(),
+                    hmacKey = null,
+                )
+                if (rawWrite(bytes)) "已注入明文未认证帧" else "写失败"
+            }
+
+            "badhmac" -> {
+                // 帧结构完整、HMAC 尾部翻转一个字节：模拟篡改
+                val bytes = FrameCodec.encode(
+                    path = Paths.PING,
+                    body = probeBody.toByteArray(),
+                    seq = sequence.nextSeq(),
+                    nonce = sequence.nextNonce(),
+                    hmacKey = key,
+                )
+                bytes[bytes.size - 1] = (bytes[bytes.size - 1].toInt() xor 0xFF).toByte()
+                if (rawWrite(bytes)) "已注入 HMAC 篡改帧" else "写失败"
+            }
+
+            "tamperbody" -> {
+                // 只翻 body 首字节、HMAC 保持原值：用来区分「HMAC 覆盖 body」与「只覆盖头部」
+                val bytes = FrameCodec.encode(
+                    path = Paths.PING,
+                    body = probeBody.toByteArray(),
+                    seq = sequence.nextSeq(),
+                    nonce = sequence.nextNonce(),
+                    hmacKey = key,
+                )
+                val bodyOffset = FrameCodec.HEADER_SIZE + Paths.PING.length
+                bytes[bodyOffset] = (bytes[bodyOffset].toInt() xor 0xFF).toByte()
+                if (rawWrite(bytes)) "已注入 body 篡改帧（body@$bodyOffset，HMAC 未同步）" else "写失败"
+            }
+
+            else -> "未知类型：$kind"
+        }
+        Log.i(TAG, "调试注入[$kind]：$result")
+        return result
+    }
+
+    /** 绕过写队列直写 socket，与 writerLoop 共用 pipeLock，保证不产生帧交错。 */
+    private fun rawWrite(bytes: ByteArray): Boolean {
+        pipeLock.withLock {
+            val out = output ?: return false
+            try {
+                out.write(bytes)
+                out.flush()
+                lastTxAt = now()
+            } catch (e: IOException) {
+                Log.w(TAG, "注入写失败：${e.message}")
+                return false
+            }
+        }
+        return true
+    }
 
     /** 用户主动断开：关掉自动重连。 */
     fun close() {
