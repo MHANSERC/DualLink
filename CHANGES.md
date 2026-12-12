@@ -513,6 +513,7 @@ K-05（`D:\安卓互联\网络安全风险与加固记录.md`）指出：RFCOMM 
 | 帧体 | ping `D1|T1|0|0`；pong `D1|T1|T2|T3`（`elapsedRealtimeNanos`，单调时钟，不受墙钟跳变影响） |
 | 解算 | `RTT = T4-T1`；`delay = (T4-T1)-(T3-T2)`；`offset = ((T2-T1)+(T3-T4))/2`；上行 `= (T2-T1)-offset`、下行 `= (T4-T3)+offset` |
 | 兼容 | 对端未升级时 ping 体解析失败（`parseProbeT1` 返回 -1）→ pong 回空 body，探针自动退化为普通心跳；不参与任何业务判定 |
+| 口径更新 | **本段「解算」行的 `offset` / 上行 / 下行公式已作废**（阶段三 #37，2026-12-12 收敛）：两端取的都是各自开机后的 `elapsedRealtimeNanos`，基准差整体冲进 `offset`，解出的上行与下行恒等退化，单向延迟不携带信息。现行实现只算并打印 `RTT = T4 - T1`。此处原文仅作历史记录保留，现行口径见文末「追加改动：阶段三 #37 NTP 探针口径收敛（只保留 RTT）」 |
 
 **6. 单元测试**
 
@@ -560,3 +561,31 @@ K-05（`D:\安卓互联\网络安全风险与加固记录.md`）指出：RFCOMM 
 - 探针只有日志输出，未做界面化 RTT 展示；单向延迟结论需人工读 logcat `DualLink-Session`。
 
 APK：`app-debug.apk`，13,424,577 字节，SHA256 `4A5F2C1E9715DB5FC5722C63DC81D54A06591A84A876D76083293B241A679441`。
+
+---
+
+## 追加改动：阶段三 #37 NTP 探针口径收敛（只保留 RTT）
+
+### 背景
+
+K-05 V2 的 NTP 四时间戳探针按 `offset = ((T2-T1)+(T3-T4))/2` 拆上行/下行，前提是两端共享同一时钟或存在可对齐的墙钟。实际两端取的都是各自开机后的 `elapsedRealtimeNanos`，基准差不是「被 offset 吸收」，而是整体冲进 `offset`，日志因此出现 `偏移 ≈ ±5.88×10^8ms`、上行恒等于下行，单向延迟结论无效（安全文档 §7.7.5）。
+
+### 改动
+
+- `LinkSession.logProbe()`：只解算并打印 `RTT = T4 - T1`（同端同钟，差值可靠），删掉 `offset` / 上行 / 下行 三个失效指标；不再解析 pong 体的 T2/T3。
+- `LinkSession` 探针注释：把「基准差被 offset 吸收」的错误说明改为「无共享时钟源时单向延迟不可拆」，并注明 pong 体仍按 4 段回填 T2/T3 仅为兼容升级期旧版本对端自解算。
+- `replyPong` 注释里引用旧单向指标的那句改为不依赖单向数字的表述。
+- 帧格式、魔数、pong 回填、心跳周期、直写路径均未改动；探针仍只写日志，不参与任何业务判定。
+
+### 验证记录
+
+| 观测项 | 结果 |
+|---|---|
+| `:app:assembleDebug` | BUILD SUCCESSFUL（2026-12-12 19:13，38 tasks：4 executed / 34 up-to-date，无 error） |
+| 双端覆盖安装后建链 | `2edfbb59` 与 `9e1d07a6` 均 CONNECTED、握手完成、对账无缺失 |
+| 探针日志 | 两端均为单行 `探针 RTT xxms`，不再出现上行/下行/偏移；实测样本 62 / 95 / 58 / 414ms |
+| 心跳逻辑 | `心跳正常，RTT xxms` 与探针同轮输出，链路未受影响 |
+
+### 硬规则遵守
+
+未改 `gradle/libs.versions.toml`、根 `build.gradle.kts`、`settings.gradle.kts`、Gradle wrapper / JDK 配置、`AndroidManifest.xml`；未删除任何既有逻辑、workaround 或本文件历史记录；本轮相对工作区仅 `LinkSession.kt` 与本文件追加。按要求未执行 `git commit`。

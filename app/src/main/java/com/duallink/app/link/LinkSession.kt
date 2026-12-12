@@ -590,14 +590,13 @@ class LinkSession(
     /**
      * 心跳探针：PING 体带本端 T1（elapsedRealtimeNanos），占位字段留给对端填 T2/T3。
      *
-     * 用 NTP 四时间戳法拆单向延迟：
-     *   T1 本端发 ping / T2 对端收 ping / T3 对端发 pong / T4 本端收 pong
-     *   RTT    = T4 - T1
-     *   delay  = (T4 - T1) - (T3 - T2)
-     *   offset = ((T2 - T1) + (T3 - T4)) / 2
-     *   上行   = (T2 - T1) - offset
-     *   下行   = (T4 - T3) + offset
-     * 两端 elapsedRealtimeNanos 基准不同不影响结果 —— 基准差被 offset 吸收。
+     * 只解算 RTT（T4 - T1）：两个时间戳都在本端同一时钟上取，差值可靠。
+     *
+     * 阶段三 #37 收敛：原先按 NTP 四时间戳法再拆 offset / 上行 / 下行，结论不成立 ——
+     * 两端 elapsedRealtimeNanos 是各自开机后的单调时钟，基准差不是「被 offset 吸收」，
+     * 而是整体冲进 offset（实测日志出现 偏移 ≈ ±5.88×10⁸ms，上行恒等于下行）。
+     * 没有共享时钟源时单向延迟不可拆，故探针只保留 RTT。
+     * PONG 体仍按 4 段回填 T2/T3，仅为兼容升级期旧版本对端自解算，本端不再解读。
      */
     private fun probePingBody(): String = "$PROBE_MAGIC|${SystemClock.elapsedRealtimeNanos()}|0|0"
 
@@ -608,31 +607,24 @@ class LinkSession(
         return parts[1].toLongOrNull() ?: -1L
     }
 
-    /** 收到 PONG 时按四时间戳解算并打印单向延迟；格式不符直接跳过（兼容旧 body）。 */
+    /**
+     * 收到 PONG 时只解算 RTT 并打印（阶段三 #37：单向延迟不可拆，不再输出上行/下行/偏移）；
+     * 体格式不符直接跳过（兼容旧 body）。
+     */
     private fun logProbe(body: String, t4: Long) {
         val parts = body.split('|')
         if (parts.size != 4 || parts[0] != PROBE_MAGIC) return
         val t1 = parts[1].toLongOrNull() ?: return
-        val t2 = parts[2].toLongOrNull() ?: return
-        val t3 = parts[3].toLongOrNull() ?: return
         if (t1 <= 0L) return
         val rtt = (t4 - t1).toDouble()
-        val offset = ((t2 - t1).toDouble() + (t3 - t4).toDouble()) / 2.0
-        val up = (t2 - t1).toDouble() - offset
-        val down = (t4 - t3).toDouble() + offset
-        Log.i(
-            TAG,
-            "探针 RTT %.0fms｜上行 %.0fms｜下行 %.0fms｜偏移 %.0fms".format(
-                rtt / 1e6, up / 1e6, down / 1e6, offset / 1e6
-            )
-        )
+        Log.i(TAG, "探针 RTT %.0fms".format(rtt / 1e6))
     }
 
     /**
      * 心跳回包直写（性能优化 A）。
      *
      * 原路径是 PING → sendText → writeQueue → writer 协程调度 → socket，
-     * 实测上行 53ms、下行 383ms 严重不对称，多出来的就是「投递 + 唤醒协程」这一段。
+     * 回包耗时里多出来的就是「投递 + 唤醒协程」这一段（阶段三 #37 后不再用单向延迟下结论）。
      * 这里在 reader 线程上直接写进 socket，省掉队列与调度。
      *
      * 两个前提缺一不可，否则退回写队列：
