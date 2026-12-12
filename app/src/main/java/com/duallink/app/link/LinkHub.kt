@@ -677,9 +677,16 @@ object LinkHub {
         val mineBefore = synchronized(mirrorShown) { mirrorShown.map { fp(it.key, it.value) }.toSet() }
 
         // 方向 1：本地窗口里有、对端账本里没有的，撤掉。
-        // 例外：本端账本为空时不做这次清理 —— 进程被杀后账本从零开始，这与「本来就没发过」
+        // 例外一：本端账本为空时不做这次清理 —— 进程被杀后账本从零开始，这与「本来就没发过」
         // 无法区分，照常差集会把对端已经显示的通知整批撤掉（实测复现过）。宁可暂时留着。
-        val stale = if (mineBefore.isEmpty()) {
+        //
+        // 例外二（阶段三 #16 / R7 / M4 验收④）：对端账本为空时同样不做这次清理。
+        // R7 场景（通知访问权被系统回收、用户误关、ROM 重启进程）会让对端的 sentNotifs 归零，
+        // 而本端 mirrorShown 还在——照常差集就会把本端正在显示的全部镜像判成「残留」撤掉，
+        // 用户看到的是「另一台手机的通知突然被整批清空」。两端账本都保留时对账才有意义，
+        // 任一端为空都意味着那一端无法自证，此时一律保留已显示的镜像。
+        val remoteBlind = remote.isEmpty()
+        val stale = if (mineBefore.isEmpty() || remoteBlind) {
             emptyList()
         } else {
             synchronized(mirrorShown) {
@@ -699,8 +706,12 @@ object LinkHub {
         )
         log(
             "对端发起对账：对端记录 ${remote.size} 条，本机显示 ${mineBefore.size} 条｜" +
-                "清理残留 ${stale.size} 条${if (mineBefore.isEmpty()) "（本端账本为空，跳过清理）" else ""}，" +
-                "请求补发 ${need.size} 条"
+                when {
+                    mineBefore.isEmpty() -> "清理残留 0 条（本端账本为空，跳过清理）"
+                    remoteBlind -> "清理残留 0 条（对端账本为空，按 R7 保留已显示镜像）"
+                    else -> "清理残留 ${stale.size} 条"
+                } +
+                "，请求补发 ${need.size} 条"
         )
     }
 
