@@ -1,6 +1,7 @@
 package com.duallink.app.module
 
 import android.content.Context
+import com.duallink.app.module.builtin.BatteryModule
 import com.duallink.app.module.builtin.EmptyBuiltinModule
 import com.duallink.app.prefs.Prefs.isModuleEnabled
 import com.duallink.app.prefs.Prefs.setModuleEnabled
@@ -35,9 +36,13 @@ object ModuleRegistry {
      * P-1 起非空：先只放内置空模块 [EmptyBuiltinModule]。它不带任何真实功能，
      * 作用是让「列表可见、详情可进、设置可存、帧可分发」这条链路有东西可跑，
      * 真实模块从 P-3 开始按「一次一个」往这里追加。
+     *
+     * #17：第一个真实内置模块 [BatteryModule]（电量看板）已追加，
+     * 它同时验证了「真实业务帧走 /m/」与「历史内置路径由模块接管」两条路。
      */
     private val BUILTIN_FACTORIES: List<() -> DualLinkModule> = listOf(
         { EmptyBuiltinModule },
+        { BatteryModule },
     )
 
     /** 挂宿主视图。由 LinkHub 初始化时调用一次，用于发帧、打日志、查能力。 */
@@ -130,5 +135,50 @@ object ModuleRegistry {
         }
         handler.onFrame(h, frame)
         return true
+    }
+
+    /**
+     * 分发一条「历史内置路径」帧（没有 `/m/` 前缀，例如 #17 的 `/battery`）。
+     *
+     * 归属由模块自己的 `legacyPaths` 声明，注册表只做查表和转交，
+     * 因此宿主既不用为每个老路径改静态路由表，也不用认识任何具体模块。
+     *
+     * 返回 true 表示这条路径已被某个模块认领（无论该模块当前是否停用），
+     * 调用方不必再打「未处理的路径」；返回 false 才由调用方按原逻辑兜底。
+     */
+    fun dispatchLegacy(frame: Frame): Boolean {
+        val h = host ?: return false
+        val owner = modules.values.firstOrNull { frame.path in it.legacyPaths.keys } ?: return false
+        val subPath = owner.legacyPaths[frame.path] ?: return false
+        if (!isEnabled(h.context, owner.id)) {
+            h.log("模块已停用，已丢弃：${owner.id}（${frame.path}）")
+            return true
+        }
+        val handler = owner.frames()[subPath]
+        if (handler == null) {
+            h.log("模块 ${owner.id} 认领了 ${frame.path} 但未声明路径 /$subPath，已丢弃")
+            return true
+        }
+        handler.onFrame(h, frame)
+        return true
+    }
+
+    /**
+     * 链路上下线广播。宿主不认识任何模块，只按接口转发。
+     *
+     * 单个模块抛异常不影响其它模块，也不影响链路本身——这条广播只做锦上添花，
+     * 不能让某个模块的 bug 把连接流程带崩。
+     */
+    fun broadcastLinkState(connected: Boolean) {
+        val h = host ?: return
+        modules.values.forEach { module ->
+            if (module !is LinkEventAwareModule) return@forEach
+            if (!isEnabled(h.context, module.id)) return@forEach
+            runCatching {
+                if (connected) module.onLinkConnected(h) else module.onLinkDisconnected(h)
+            }.onFailure {
+                h.log("模块 ${module.id} 处理链路事件失败：${it.message}")
+            }
+        }
     }
 }

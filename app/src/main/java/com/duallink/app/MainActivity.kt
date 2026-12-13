@@ -127,6 +127,10 @@ import com.duallink.app.prefs.Prefs.secondaryToPrimary
 import com.duallink.app.notif.NotifGuard
 import com.duallink.app.notif.NotifListenerService
 import com.duallink.app.prefs.Prefs.startPermissionDone
+import com.duallink.app.module.ModuleRegistry
+import com.duallink.app.module.ModuleSettings
+import com.duallink.app.module.builtin.BatteryModule
+import com.duallink.app.ui.BatteryBoardCard
 import com.duallink.app.ui.ModuleDetailScreen
 import com.duallink.app.ui.ModuleListScreen
 import com.duallink.app.ui.NotifWhitelistScreen
@@ -332,6 +336,8 @@ fun MirrorScreen(
     var peerLine by remember { mutableStateOf("") }
     var rtt by remember { mutableStateOf(-1L) }
     var batteryOk by remember { mutableStateOf(RomGuide.isBatteryOptimizationIgnored(ctx)) }
+    // #17 电量看板卡片的显隐：跟模块设置走，用户在「模块」→「电量看板」里关掉后主页同步退场
+    var batteryCardOn by remember { mutableStateOf(batteryCardEnabled(ctx)) }
 
     // 音乐控制（§5.8）
     var mediaOn by remember { mutableStateOf(ctx.mediaEnabled) }
@@ -375,6 +381,8 @@ fun MirrorScreen(
             rtt = LinkHub.lastRttMs
             peerLine = peerLineOf()
             batteryOk = RomGuide.isBatteryOptimizationIgnored(ctx)
+            // 卡片开关可能刚在模块详情页被改过，每轮跟着设置同步一次（读的是 Prefs 门面，开销可忽略）
+            batteryCardOn = batteryCardEnabled(ctx)
             peerMediaState = LinkHub.peerMedia
             localMediaState = LinkHub.localMedia
             // 音乐控制的方向是两端共享的（对端改了会通过 /media/dir 同步过来），
@@ -503,6 +511,13 @@ fun MirrorScreen(
                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                 }
             )
+        }
+
+        // ---------------- 电量看板（#17） ----------------
+        // 模块被停用、或卡片开关关掉时整块退场：不在主页留一张空壳卡片
+        if (batteryCardOn && ModuleRegistry.isEnabled(ctx, BatteryModule.id)) {
+            Spacer(Modifier.height(8.dp))
+            BatteryBoardCard()
         }
 
         // ---------------- 权限 ----------------
@@ -1457,6 +1472,18 @@ private fun btName(a: android.bluetooth.BluetoothAdapter?): String = try {
     a?.name ?: "无蓝牙"
 } catch (e: SecurityException) {
     "蓝牙（未授权）"
+}
+
+/**
+ * 电量看板卡片开关（#17）。
+ *
+ * 用模块声明的设置项读，而不是自己写一个 Preference 键：模块被卸载/重装时
+ * 默认值只在一处维护，主页与模块详情页永远同一个口径。
+ */
+private fun batteryCardEnabled(ctx: android.content.Context): Boolean {
+    val setting = BatteryModule.settings.firstOrNull { it.key == BatteryModule.SETTING_HOME_CARD }
+        ?: return true
+    return ModuleSettings.readBool(ctx, BatteryModule.id, setting)
 }
 
 @Preview(name = "开关行 · 浅色", showBackground = true)

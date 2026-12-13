@@ -167,6 +167,12 @@ object LinkHub {
         if (s == LinkState.CONNECTED && prev != LinkState.CONNECTED) {
             com.duallink.app.notif.NotifGuard.kick("link_connected")
         }
+        // 模块化 P-0/#17：链路状态变化要能被模块感知（例如电量看板连上后主动上报一次），
+        // 但宿主不认识任何具体模块，只按 LinkEventAwareModule 接口广播。
+        // 放在 state 已落定之后广播：模块回调里发帧才不会被 send() 的「未连接丢弃」挡掉。
+        if ((s == LinkState.CONNECTED) != (prev == LinkState.CONNECTED)) {
+            ModuleRegistry.broadcastLinkState(s == LinkState.CONNECTED)
+        }
     }
 
     /**
@@ -402,6 +408,9 @@ object LinkHub {
         }
         // 模块帧：/m/<moduleId>/<path>，/m/ 前缀由宿主保留，内置路径不会落到这里
         if (ModuleRegistry.dispatch(frame)) return
+        // 历史内置路径（#17 /battery 这类「常量已定义、此前无人接」的隐形状）
+        // 由声明了 legacyPaths 的模块接管，权限/防重放已在这一帧进 dispatch 前过完
+        if (ModuleRegistry.dispatchLegacy(frame)) return
         log("未处理的路径：${frame.path}（${frame.body.size}B）")
     }
 

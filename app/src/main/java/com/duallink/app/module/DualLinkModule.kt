@@ -93,4 +93,26 @@ interface DualLinkModule {
 
     /** 模块内相对路径 -> 处理函数，例如 "post" 对应 `/m/<moduleId>/post`。 */
     fun frames(): Map<String, ModuleFrameHandler> = emptyMap()
+
+    /**
+     * 模块接管的历史内置路径 -> 模块内相对路径。
+     *
+     * 阶段四的 #17–#19 在 [com.duallink.proto.Paths] 里先有常量、没有收发分支，
+     * 这些路径既不能凭空消失（旧对端仍可能发），也不该让宿主静态路由表继续为它加分支。
+     * 于是由模块在这里声明「`/battery` 归我，落到我的 state 处理」，
+     * 注册表据此把无 `/m/` 前缀的旧帧转进模块命名空间；宿主不写死任何模块名。
+     */
+    val legacyPaths: Map<String, String> get() = emptyMap()
+}
+
+/**
+ * 链路事件回调（可选实现）。
+ *
+ * 宿主只往注册表广播「连上了 / 断了」，不认识任何具体模块；
+ * 想在上线瞬间主动推一次状态的模块（例如 #17 电量看板）实现它即可，没人实现时广播是空转。
+ */
+interface LinkEventAwareModule {
+    fun onLinkConnected(host: ModuleHost) = Unit
+
+    fun onLinkDisconnected(host: ModuleHost) = Unit
 }

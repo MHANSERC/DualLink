@@ -827,3 +827,148 @@ K-05 V2 的 NTP 四时间戳探针按 `offset = ((T2-T1)+(T3-T4))/2` 拆上行/�
 - 未新增任何依赖、未改 `gradle/libs.versions.toml`、根 `build.gradle.kts`、`settings.gradle.kts`、`gradle/wrapper/*`、`AndroidManifest.xml`。
 - 未删除既有逻辑：主页/日志两页结构、`LinkHub` 静态路由表、`FrameGuard`、日志脱敏全部保持原样。
 - 未提交 commit（按阶段流程，等下一阶段开始前再交）。
+
+## 功能追加 #17：`/battery` 电量看板（首个真实内置模块）（2026-12-13）
+
+待办清单 #17 原文是「电量看板（双向电量 + 充电状态 + 看板卡片）」，现状标注「常量已定义，全库零引用」；
+清单第 155 行同时提醒 `#17–#19` 属「隐形状」——`Paths.kt` 里有常量，但没有一条真实收发分支。
+本次把这个隐形状落成 P-1 骨架上的**第一个真实内置模块**：注册表第一次装进会收发业务帧的模块，
+`/m/` 命名空间第一次跑真实数据，历史内置路径第一次由模块接管（宿主静态路由表一行未加）。
+
+### 新增文件
+- `app/src/main/java/com/duallink/app/module/builtin/BatteryModule.kt`（约 320 行）：内置模块 `builtin_battery`（名称「电量看板」，版本 1.0.0）。含电量快照模型 `BatterySnapshot`（`level=-1` 表示读不到，不拿 0% 冒充未知）、对端快照 `PeerBattery`（带本机接收时刻，界面据此算「多久前」）、三项帧路由 `state` / `req` / `ping`、系统电量读取（`ACTION_BATTERY_CHANGED` 粘性广播优先，回退 `BATTERY_PROPERTY_CAPACITY`）、扁平 JSON 编解码、能力网关接入、链路上下线回调、`peer` / `note` 两个 `StateFlow`。
+- `app/src/main/java/com/duallink/app/ui/BatteryBoardCard.kt`（约 250 行）：主页看板卡片。`BatteryBoardCard`（有状态：每 10s 读本机电量并同步变化、订阅模块 `peer` Flow）+ `BatteryBoardContent`（无状态，便于预览与复用）+ `BatteryValue` 单侧数值；两张 @Preview（已授权浅色 / 未授权深色）。
+
+### 修改文件
+- `app/src/main/java/com/duallink/app/module/DualLinkModule.kt`：`DualLinkModule` 新增 `legacyPaths: Map<String, String>`（默认空，历史内置路径 → 模块内相对路径）；新增 `LinkEventAwareModule` 接口（`onLinkConnected` / `onLinkDisconnected`，默认空实现）。两处都是纯增量，既有模块无需改动。
+- `app/src/main/java/com/duallink/app/module/ModuleRegistry.kt`：`BUILTIN_FACTORIES` 追加 `{ BatteryModule }`；新增 `dispatchLegacy(frame)`（按模块声明的 `legacyPaths` 查表转交，认领了就当已处理，模块停用时打日志丢弃）；新增 `broadcastLinkState(connected)`（只转发给实现了 `LinkEventAwareModule` 且已启用的模块，单个模块抛异常只记日志、不外溢）。
+- `app/src/main/java/com/duallink/app/link/LinkHub.kt`：`setState()` 在「连上」与「断开」两个方向各广播一次（放在状态已落定之后，模块回调里发帧才会被 `session.send` 正常收下）；`onFrame()` 在 `ModuleRegistry.dispatch` 之后、兜底日志之前插入 `ModuleRegistry.dispatchLegacy`，于是 `/battery` 这类老路径也有接收方，而静态 `frameRoutes` 表没动。
+- `app/src/main/java/com/duallink/app/MainActivity.kt`：新增 `batteryCardOn` 状态与顶层 `batteryCardEnabled(ctx)`（读模块声明的 `home_card` 设置，不另建 Preference 键），主轮询每轮同步一次；tab=0 主页在「权限」卡片之前插入电量看板卡片，模块停用或卡片开关关闭时整块不显示（不留空壳）。
+
+### 协议与数据
+| 帧路径 | 方向 | 作用 | 授权 |
+|---|---|---|---|
+| `/m/builtin_battery/state` | 双向都能发，收到即显示 | 电量快照 `{level, charging, plugged, ts}` 扁平 JSON | 不需要（对端自愿推来的数据） |
+| `/m/builtin_battery/req` | 发给对端 | 请求对端立刻回报一次 | 需要 `battery.read` |
+| `/m/builtin_battery/ping` | 本地自检 | 等价 `req`，但不受授权影响，保证「模块装没装好」永远可验 | 不需要 |
+| `/battery`（历史路径） | 双向 | 由 `legacyPaths` 映射到 `state`，语义与 `state` 完全一致 | 同 `state` |
+
+- 只复用 `Paths.BATTERY` 与 `Paths.moduleFrame(...)`，**未新增任何未经定义的路径常量**；`FrameGuard`（HMAC、seq 单调、nonce 窗口）与日志脱敏一行未改，旧路径帧同样走完 `LinkSession` 的认证与防重放才进分发。
+- 推送策略是「变了才推」：连上时无条件推一次，之后仅当 `level` 或 `charging` 变化才发，避免每 10s 白刷一对帧。
+- 断开链路不清空对端电量，界面靠「X 分钟前」表达陈旧度——比清空成「—」更有信息量。
+
+### 交互与边界
+- 主页卡片的「刷新对端」按钮就是 `req`：未授权时按钮先走 `CapabilityGateway.grant` 再请求，同时正文提示可到「模块」→「电量看板」单独开关；授权状态与模块停用同源，不另设一套判定。
+- 被动收帧不过能力网关（对端愿意推，拒收只会让看板空白），主动索要必须过网关——网关只管「对本机之外产生行为」的动作。
+- 模块停用 → 既不再广播链路事件，也不再响应 `state` / `req`（`isEnabled` 前置检查在注册表侧），但设置与授权保留，重新启用即可用。
+- 未做 P-2 zip 导入，未实现 Shizuku，未改 `AndroidManifest.xml`，未动只读 gradle 文件，未删除任何既有逻辑。
+
+### 验证
+- `./gradlew assembleDebug`（`JAVA_HOME=A:\AndroidStudio\jbr`）：`BUILD SUCCESSFUL in 8s`，`38 actionable tasks: 5 executed, 33 up-to-date`。
+- 首轮输出把 `app:compileDebugKotlin` 列进 SKIP，为避免「任务被跳过所以没真正编译」的误判，追加 `./gradlew :app:compileDebugKotlin --rerun-tasks`：`BUILD SUCCESSFUL in 6s`，`8 actionable tasks: 8 executed`，确认新增两个文件与四处修改全部真编译通过。
+- 警告仅既有三条，无新增：`MainActivity.kt:1144` `Slider` 弃用、`LinkSession.kt:652` `ExperimentalCoroutinesApi` opt-in、`NotifHaptics.kt:58` `vibrate` 弃用。
+- 自检发现一处 UI 与行为不一致并当场修掉：未授权时按钮文案是「授权并刷新」，原实现只发请求不授权（点了等于白点）。改为未授权时先 `grantRead` 再 `requestPeer`，文案与行为对齐；修后复跑 `assembleDebug`：`BUILD SUCCESSFUL in 2s`，`38 actionable tasks: 4 executed, 34 up-to-date`。
+- 真机验证项（原计划待人工执行，已由本节末尾「实测复核与修正」在双机上执行完毕）：主页出现「电量看板」卡片 → A 机看到本机百分比与充电状态 → 两机连上后在 B 机点「授权并刷新」，A 机日志出现「← 对端电量 xx%」且 B 机卡片「对端」栏同步显示 A 的电量 → 断开重连后日志出现「链路建立，已上报本机电量」；「模块」页应出现第二个模块「电量看板」，详情页含两项设置与 `battery.read` 授权。
+- 未提交 commit（按要求本阶段只到「编译 + 记录」为止）。
+
+### 实测复核与修正（同日追加）
+
+装机冒烟后发现一处「记录与代码不一致」，已补齐：
+- 复核 `LinkHub.setState()` 时只 grep 到 `NotifGuard.kick("link_connected")`，上面写的「连上/断开各广播一次 `broadcastLinkState`」实际并未落进文件（上一轮该处编辑没有生效，编译期也不会报错，因为 `broadcastLinkState` 有默认空实现的兄弟接口兜着思路，但宿主压根没调用）。本次补上：
+
+```kotlin
+if ((s == LinkState.CONNECTED) != (prev == LinkState.CONNECTED)) {
+    ModuleRegistry.broadcastLinkState(s == LinkState.CONNECTED)
+}
+```
+
+放在 `state = s` 之后，模块回调里 `host.send` 才不会被 `send()` 的「非 CONNECTED 丢弃」拦下。
+- 补后 `assembleDebug`：`BUILD SUCCESSFUL in 2s`，`38 actionable tasks: 4 executed, 34 up-to-date`，无新增警告。
+
+双机端到端实测（`2edfbb59` REDMI Note 12 Turbo / `9e1d07a6` Xiaomi 17 Max，两台均装同一份 debug 包，蓝牙链路已连）：
+
+| 观察点 | 结果 |
+|---|---|
+| 主页卡片渲染 | 两机主页均出现「电量看板」卡片，本机栏显示 `79% 充电中` / `56% 充电中`，读数与系统电量一致 |
+| 授权态切换 | 未授权时显示「单向（未授权）」+「授权并刷新」；授权后变「双向」+「刷新对端」 |
+| B 机（9e1d07a6）对端栏 | 显示 `79% 充电中 ｜ 2 分钟前`，说明 `/m/builtin_battery/state` 跨设备送达并被 `onStateFrame` 成功解析 |
+| A 机（2edfbb59）点「刷新对端」 | 经 `req` 请求后对端栏由「—」变为 `56% 充电中 ｜ 刚刚`，备注「已向对端请求电量」，说明双向收发与能力网关链路都通 |
+| 未知电量口径 | 未收到对端数据时显示「—」+「等待对端上报」，不会伪造成 0% |
+
+结论：双向电量 + 充电状态 + 看板卡片三件事在真机上闭环，`/m/` 命名空间第一次跑通真实业务帧，`/battery` 历史路径有了真实接收方。仍未 commit。
+
+
+## 功能追加 #17.1：低电量提醒对端（2026-12-13）
+
+在 #17 电量看板（`builtin_battery`）上继续长一项能力，没有新开模块、没有新增路径常量。
+
+### 口径
+- 发送端：本机电量跌破「自己设的阈值」时，自动向对端发一帧 `alert`。阈值档位固定为 `10% / 20% / 30% / 35% / 40% / 45% / 50%`，默认 `20%`（存的字面与界面看到的完全一致，判定时才去百分号转整数）。
+- 接收端：收到帧后按**本机**两项独立设置决定要不要吵到机主 —— 系统通知、震动，各一个开关，可只震不弹、可只弹不震、可都关（都关时只写日志）。
+- 设置入口：沿用声明式渲染器，「模块」→「电量看板」详情页自动生成四项控件，`ModuleRenderer` 一行未改、未扩控件类型。
+
+### 新增文件
+- `app/src/main/java/com/duallink/app/module/builtin/BatteryAlert.kt`：`LowBatteryAlert`（线上结构）+ `BatteryAlert`（编解码 + 本机呈现）。通知走独立渠道 `duallink_battery_alert`（`IMPORTANCE_DEFAULT`、渠道震动关闭），震动复用既有 `NotifHaptics.vibrateOnce`（已把 usage 标成 `NOTIFICATION`，避开「系统触感反馈关闭时震动被吞」的老坑）。
+
+### 修改文件
+- `app/src/main/java/com/duallink/app/module/builtin/BatteryModule.kt`：
+  - 新增常量 `SUB_ALERT`、四个设置键、`THRESHOLD_OPTIONS`、`THRESHOLD_DEFAULT`、`RESET_MARGIN`；
+  - `settings` 由 2 项扩到 6 项（原有两项顺序、键名、默认值均未动）；
+  - `frames()` 追加 `alert` 路由，新增 `onAlertFrame`；
+  - 新增 `watchLowBattery`、`alertArmed` 闸门、`settingOf` / `lowAlertEnabled` / `notifyEnabled` / `vibrateEnabled` / `thresholdValue`；
+  - 新增 `lastAlert` StateFlow（只写不画，留给后续界面复用）。
+
+### 四项设置（详情页自动生成）
+
+| 设置键 | 控件 | 默认 | 作用 |
+|---|---|---|---|
+| `low_alert` | SWITCH | 开 | 低电量提醒总开关；关掉后只在本机记录，不打扰对端 |
+| `battery_threshold` | CHOICE | `20%` | 阈值档位，选项即 `10%/20%/30%/35%/40%/45%/50%`；`thresholdValue()` 去百分号转整数再比较，外部改坏时退回默认档 |
+| `alert_notify` | SWITCH | 开 | 收到对端提醒时弹系统通知（本机意愿） |
+| `alert_vibrate` | SWITCH | 开 | 收到对端提醒时震动（本机意愿，与通知开关相互独立） |
+
+### 协议
+`/m/builtin_battery/alert`，走 `Paths.moduleFrame(id, "alert")`，复用 `FrameGuard` / HMAC / seq / nonce 全套校验，未放宽任何一项。
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `level` | Int | 发送端电量 0–100 |
+| `threshold` | Int | 发送端当时的阈值档位，接收端据此说清「为什么这条值得打扰你」 |
+| `charging` | Bool | 只用于把通知文案说准，不参与「该不该响」的判定 |
+| `ts` | Long | 发送端时间戳，通知时间戳直接用它 |
+
+`level` 或 `threshold` 缺失即判为非法帧丢弃（缺了这两项通知只能说「电量低」，说不清低到什么程度，不如不响）；解析失败只记日志，不进任何界面状态。
+
+### 防刷屏（两道闸）
+1. `alertArmed` 闸门：一次跌破只发一帧，发完即关。
+2. 复位线 = `阈值 + 5%`：电量必须先回升到这条线以上才重新上膛。于是在 20% 上下抖动不会连发，只有「真掉下去 → 被充回来 → 又掉下去」才响第二次。
+   - 最高档 50% 的复位线是 55%，仍在正常电量区间，不会把判定线抬到离谱的位置；最低档 10% 的复位线是 15%，也够用。
+3. 先关闸门再判总开关：总开关关着时跨过阈值也算「这一刻已提醒过」，免得用户事后打开开关就收到一条过时提醒。
+4. 初始为「已上膛」：模块刚装、链路刚连上时若本机本来就很低电，也应该让对端知道一次，而不是等永远等不到的「下一次跌破」。
+
+### 判定触发点
+只在有真实读数的地方判定，不凭空造数据：
+- `refresh()`（主页卡片可见时每 10s 一次）；
+- `onLinkConnected()`（链路刚建立）；
+- `onRequestFrame()`（对端来问电量，此刻提醒最不容易被错过）。
+`watchLowBattery` 放在 `autoReport` 判断之前 —— 自动上报关了不该连带把低电量提醒也关掉，两个开关互不绑架。
+
+### 权限检查（未改 Manifest）
+先查后动，本次结论是**无需新增权限**：
+- `POST_NOTIFICATIONS`：已在 `AndroidManifest.xml` 声明，`BatteryAlert.canPost` 再按 `Build.VERSION_CODES.TIRAMISU` 做运行时自检，未授予时不弹通知、日志里写明「已跳过」，不假装发过。
+- `VIBRATE`：已声明（install-time 普通权限）。
+- 因此 `AndroidManifest.xml` 一行未动。
+
+### 验证
+- `./gradlew assembleDebug`：`BUILD SUCCESSFUL in 2s`，`38 actionable tasks: 4 executed, 34 up-to-date`。
+- 为排除「任务被跳过所以没真编译」的误判，追加 `./gradlew :app:compileDebugKotlin --rerun-tasks`：`BUILD SUCCESSFUL in 6s`，`8 actionable tasks: 8 executed`，新增一个文件与此处多处修改全部真编译通过。
+- 警告仍只有既有三条，无新增：`MainActivity.kt:1144` `Slider` 弃用、`LinkSession.kt:652` `ExperimentalCoroutinesApi` opt-in、`NotifHaptics.kt:58` `vibrate` 弃用。
+- 过程中修掉一处自身编译错误：`BatteryAlert` 起初 import `com.duallink.app.proto.JsonFlat`（实际包路径是 `com.duallink.proto`），`ModuleHost.context` 是 `Context?` 而呈现函数签名是 `Context`，两处都改掉后编译通过。
+- 阈值档位由纯数字改为带 `%` 的字面（`10%`…`50%`）后，再跑一次 `assembleDebug`：`BUILD SUCCESSFUL in 2s`，`38 actionable tasks: 4 executed, 34 up-to-date`，`compileDebugKotlin` 真实执行且无新增警告。
+
+### 边界与未做
+- **不做后台巡检**：判定只在「界面在刷 / 链路刚连 / 对端来问」这三个时机发生。App 进程被系统冻结或长时间无界面交互时，本机掉电不会立刻发帧。要补这条得动 `LinkService` 加周期性任务，属于链路核心改动，本轮按「一次只做一个模块阶段」的约定没有做。
+- 未接通知点击跳转（点击只 `autoCancel`），未做提醒历史列表，`lastAlert` 目前只写不画。
+- 未做「提醒间隔节流」以外的静音时段（免打扰联动），未做阈值两端对齐校验（各存各的档位，语义上不冲突）。
+- 未改 `AndroidManifest.xml`，未动只读 gradle/wrapper，未新增依赖，未扩 `ModuleRenderer` 控件类型，未删除任何既有逻辑。
+- 未 commit（按要求只到「编译 + 记录」为止）。
