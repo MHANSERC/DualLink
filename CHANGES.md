@@ -719,3 +719,75 @@ K-05 V2 的 NTP 四时间戳探针按 `offset = ((T2-T1)+(T3-T4))/2` 拆上行/�
 ### 硬规则遵守
 
 本轮为实机验证，未修改任何源码、构建脚本、依赖或 `AndroidManifest.xml`；未删除既有逻辑或本文件历史记录；本轮相对工作区仅本文件追加。按要求未执行 `git commit`。
+
+---
+
+## 模块化 P-0：框架基座（2026-12-13）
+
+方案依据：`模块化-AB混合瘦身实施方案-2026-12-13.md` 第三章「宿主侧基础设施」、第四章 P-0、第十章 10.4。
+本期只搭骨架，**行为与改造前完全一致**：没有任何 UI 变化，内置功能仍走原来的整条链路。
+
+### 一、帧路由表改为 Map 登记（重构，逐分支迁移）
+
+`app/src/main/java/com/duallink/app/link/LinkHub.kt`
+
+`onFrame` 原来是 `when (frame.path)` 硬分支，每加功能都要回来改 switch。现改为可登记的
+`frameRoutes: Map<String, (Frame) -> Unit>`（`linkedMapOf`，声明顺序与原分支一致），
+`onFrame` 只做三件事：查表命中即执行；未命中交给 `ModuleRegistry.dispatch`；仍未命中打原 `else` 日志。
+
+逐分支迁移对照（判定条件、日志文案、执行体逐条保留，原分支内的 `return` 只结束本帧处理）：
+
+| 原 `when` 分支 | 新登记项 |
+|---|---|
+| `Paths.NOTIF_POST ->` | `Paths.NOTIF_POST to ::routeNotifPost` |
+| `Paths.NOTIF_REMOVE ->` | `Paths.NOTIF_REMOVE to ::routeNotifRemove` |
+| `Paths.NOTIF_DIR ->` | `Paths.NOTIF_DIR to ::routeNotifDir` |
+| `Paths.MEDIA_CMD ->` | `Paths.MEDIA_CMD to ::routeMediaCmd` |
+| `Paths.MEDIA_STATE ->` | `Paths.MEDIA_STATE to ::routeMediaState` |
+| `Paths.MEDIA_DIR ->` | `Paths.MEDIA_DIR to ::routeMediaDir` |
+| `Paths.SYNC_REQ ->` | `Paths.SYNC_REQ to ::routeSyncReq` |
+| `Paths.SYNC_DATA ->` | `Paths.SYNC_DATA to ::routeSyncData` |
+| `else -> log("未处理的路径：...")` | 保留在 `onFrame` 末尾 |
+
+覆盖前跑过脚本逐分支比对（`strip` 后行序列完全一致，含原分支上方注释），结论 `ALL BRANCHES PRESERVED: True` 才落盘。
+
+### 二、模块帧命名空间
+
+`core-proto/src/main/java/com/duallink/proto/Paths.kt`（只追加，既有常量一行未动）
+
+- `MODULE_PREFIX = "/m/"`：宿主保留前缀，模块帧统一 `/m/<moduleId>/<path>`；
+- `moduleFrame(moduleId, path)` 拼全路径；`isModulePath` / `moduleIdOf` / `moduleSubPath` 三段解析。
+- 帧头与编解码零改动：路径本来就是字符串。
+
+### 三、新增模块层
+
+新增包 `app/src/main/java/com/duallink/app/module/`：
+
+- `DualLinkModule.kt`：`ModuleApi.VERSION=1`、`ModuleSource`、`ModuleFrameHandler`、`ModuleSetting`、
+  `ModuleRenderSpec`（渲染声明占位）、`ModuleHost`（模块唯一可用的宿主视图：context / capabilities / log / send）、
+  `DualLinkModule`（id / name / version / source / hostApi / settings / render / frames）。
+- `ModuleRegistry.kt`：内置模块登记（当前工厂表为空）、查询、启用状态（落 Prefs）、`dispatch(frame)` 分发模块帧。
+  拒收条件：id 不合 `^[A-Za-z0-9_-]{1,32}$`、`hostApi` 高于本机、id 重复。
+- `CapabilityGateway.kt`：能力白名单（6 项枚举，`shizuku.shell` 刻意不在宿主白名单内）、
+  `check()` 按「白名单 → 上下文 → 模块启用 → 单项授权」四步判定、`grant()`、`redact()` 统一脱敏出口；
+  `ShizukuBridge.available()` 恒 `false`、`exec(cmd)` 恒返回「不支持」，即方案 §10.4 的「只留口不实现」。
+
+### 四、Prefs 新增
+
+`app/src/main/java/com/duallink/app/prefs/Prefs.kt`（只追加）
+
+- 停用集合 `K_MODULE_DISABLED`（存停用而非启用：新模块默认开，用户不动就不写盘）+ `isModuleEnabled` / `setModuleEnabled`；
+- 授权集合 `K_MODULE_GRANTS`（键 `moduleId\u0001capability`，按「模块 + 能力」一对一记）+ `moduleCapabilities` / `grantModuleCapability`。
+
+### 五、验证
+
+`./gradlew assembleDebug`（`JAVA_HOME=A:\AndroidStudio\jbr`）：`BUILD SUCCESSFUL in 6s`，
+`38 actionable tasks: 8 executed, 30 up-to-date`，其中 `:core-proto:compileKotlin`、`:app:compileDebugKotlin` 均为实际执行，
+无 Kotlin 警告输出。
+
+### 六、边界
+
+- 未新增任何依赖，未改 `libs.versions.toml`、根 `build.gradle.kts`、`settings.gradle.kts`、`gradle/wrapper`、`AndroidManifest.xml`；
+- 未做任何 UI 变化（模块页 / 模块设置页 / 渲染器属 P-1）；
+- 未删除既有逻辑，本文件历史记录未改动；按要求未执行 `git commit`；
+- 模块相关入口当前无调用方，属预留窗口，故运行行为与改造前一致。

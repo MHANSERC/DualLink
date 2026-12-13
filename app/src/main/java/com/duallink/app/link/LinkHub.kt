@@ -12,6 +12,9 @@ import com.duallink.app.model.mediaSwitchesToPreset
 import com.duallink.app.model.peerMayControlMe
 import com.duallink.app.model.shouldSendNotification
 import com.duallink.app.model.switchesToPreset
+import com.duallink.app.module.CapabilityGateway
+import com.duallink.app.module.ModuleHost
+import com.duallink.app.module.ModuleRegistry
 import com.duallink.app.notif.NotifListenerService
 import com.duallink.app.notif.NotifRenderer
 import com.duallink.app.prefs.Prefs
@@ -181,6 +184,14 @@ object LinkHub {
         if (peer.length > ID_MASK_KEEP) out = out.replace(peer, maskedId(peer))
         return out
     }
+
+    /**
+     * 对外统一的脱敏出口（模块化方案 §3 能力网关）。
+     *
+     * 模块侧不允许自己拼脱敏规则，一律把要留痕的文本交给这里，
+     * 保证 logcat / 环形缓冲 / UI 面板看到的是同一套掩码口径。
+     */
+    fun redactForLog(text: String): String = redact(text)
 
     fun log(msg: String) {
         val safe = redact(msg)
@@ -362,155 +373,213 @@ object LinkHub {
 
     // ---------------------------------------------------------------- 收帧
 
+    /**
+     * 帧路由表（模块化方案 §3「帧路由表」/ §4 P-0）。
+     *
+     * 改造前是 `when (frame.path)` 硬分支：每加一个功能都得回来改这个 switch，内置功能与将来
+     * 的模块挤在同一处代码里。改成 path → 处理函数 的表以后：
+     * - 内置帧在本表静态登记，判定条件、日志文案、执行体与原分支逐条一致；
+     * - 模块帧统一走 `/m/<moduleId>/<path>` 命名空间（见 [com.duallink.proto.Paths]），
+     *   由 [ModuleRegistry] 分发，宿主不再为新增模块改这张表。
+     * 未命中任何一处的路径仍打改造前那句「未处理的路径」日志。
+     */
+    private val frameRoutes: Map<String, (Frame) -> Unit> = linkedMapOf(
+        Paths.NOTIF_POST to ::routeNotifPost,
+        Paths.NOTIF_REMOVE to ::routeNotifRemove,
+        Paths.NOTIF_DIR to ::routeNotifDir,
+        Paths.MEDIA_CMD to ::routeMediaCmd,
+        Paths.MEDIA_STATE to ::routeMediaState,
+        Paths.MEDIA_DIR to ::routeMediaDir,
+        Paths.SYNC_REQ to ::routeSyncReq,
+        Paths.SYNC_DATA to ::routeSyncData,
+    )
+
     fun onFrame(frame: Frame) {
-        when (frame.path) {
-            Paths.NOTIF_POST -> {
-                val payload = runCatching { NotifPayload.fromJson(frame.bodyText()) }.getOrElse {
-                    log("通知帧解析失败：${it.message}")
-                    return
-                }
-                handleIncomingNotification(payload)
-            }
+        val handler = frameRoutes[frame.path]
+        if (handler != null) {
+            handler(frame)
+            return
+        }
+        // 模块帧：/m/<moduleId>/<path>，/m/ 前缀由宿主保留，内置路径不会落到这里
+        if (ModuleRegistry.dispatch(frame)) return
+        log("未处理的路径：${frame.path}（${frame.body.size}B）")
+    }
 
-            Paths.NOTIF_REMOVE -> {
-                val payload = runCatching { NotifPayload.fromJson(frame.bodyText()) }.getOrElse {
-                    log("消除帧解析失败：${it.message}")
-                    return
-                }
-                val ctx = appCtx
-                if (ctx != null) {
-                    // 消除是幂等操作，故意不进去重表：同一帧重传时 cancel 两次无害，
-                    // 进了去重表反而会在「post 后紧跟 remove」的快节奏下误伤
-                    NotifRenderer.cancel(ctx, payload)
-                    // 对账表同步记账：本机不再显示这条，下一次 /sync/req 才不会把它当成
-                    // 「已显示」而拒绝补发。
-                    synchronized(mirrorShown) { mirrorShown.remove(payload.id) }
-                    log("← 对端已划掉 ${payload.app}：${payload.title}")
-                }
-            }
+    /** 原 when 分支 [Paths.NOTIF_POST]；提前 return 只结束本帧处理，语义与原分支一致。 */
+    private fun routeNotifPost(frame: Frame) {
+        val payload = runCatching { NotifPayload.fromJson(frame.bodyText()) }.getOrElse {
+            log("通知帧解析失败：${it.message}")
+            return
+        }
+        handleIncomingNotification(payload)
+    }
 
-            Paths.NOTIF_DIR -> {
-                // 主副角色 + 同步方向是**一对关系**（同一时刻只能一端当主力），所以和音乐控制
-                // 方向一样直接采纳对端的配置，而不是两端各存一份、各按自己那份判断——否则会
-                // 出现「A 以为在镜像、B 静默丢弃」，用户在界面上还完全看不出原因。
-                //
-                // 注意：**只同步角色和方向，不同步总开关**。总开关是「这台机要不要参与镜像」，
-                // 属于本机意愿，被对端强行打开会很唐突（和 /media/dir 的处理保持一致）。
-                //
-                // K-03（v1.1-beta8）两道收口：
-                // 1. 本机镜像总开关关闭时整帧不采纳。否则对端可以先把方向拨到「双向」，
-                //    再靠 /notif/post 把本机通知拉走——总开关本该是这一层的闸门。
-                // 2. 角色不再由对端静默翻转。角色既是本机意愿，又是 /media/cmd 授权判据
-                //    （[peerMayControlMe]）的输入，被对端改写等于让它自己把权限门打开。
-                //    撞车让位只在握手阶段按 deviceId 字典序做一次（见 onPeerHello）。
-                val m = runCatching { JsonFlat.decode(frame.bodyText()) }.getOrNull()
-                if (m == null) {
-                    log("同步方向配置解析失败：${frame.bodyText()}")
-                    return
-                }
-                val ctx = appCtx ?: return
-                if (!ctx.mirrorEnabled) {
-                    log("镜像已关闭，忽略对端方向同步（K-03）")
-                    return
-                }
-                val p = m["p2s"] as? Boolean ?: ctx.primaryToSecondary
-                val s = m["s2p"] as? Boolean ?: ctx.secondaryToPrimary
-                // 对端角色只做记录和冲突提示，不改本机角色。
-                val remoteRole = (m["role"] as? String)?.let { r ->
-                    runCatching { Role.valueOf(r) }.getOrNull()
-                }
-                if (remoteRole != null) {
-                    peerRole = remoteRole.name
-                    if (ctx.role == remoteRole) {
-                        log(
-                            "⚠️ 对端声称与本体同为${remoteRole.label}——本机角色保持${ctx.role.label}，" +
-                                "不按对端帧改写（K-03）"
-                        )
-                    }
-                }
-                // 先写预设再写两个开关：mirrorPreset 的 setter 会顺带写 p2s/s2p，
-                // 反过来的顺序会把对端传过来的自定义方向覆盖掉
-                ctx.mirrorPreset = switchesToPreset(p, s)
-                ctx.primaryToSecondary = p
-                ctx.secondaryToPrimary = s
-                // 来源标记：界面上要标「由对端同步」，不能伪装成本机手动设置。
-                ctx.directionSource = DIRECTION_SOURCE_PEER
-                log("已采纳对端同步方向（来源=对端）：主力→备用=$p 备用→主力=$s")
-            }
+    /** 原 when 分支 [Paths.NOTIF_REMOVE]；提前 return 只结束本帧处理，语义与原分支一致。 */
+    private fun routeNotifRemove(frame: Frame) {
+        val payload = runCatching { NotifPayload.fromJson(frame.bodyText()) }.getOrElse {
+            log("消除帧解析失败：${it.message}")
+            return
+        }
+        val ctx = appCtx
+        if (ctx != null) {
+            // 消除是幂等操作，故意不进去重表：同一帧重传时 cancel 两次无害，
+            // 进了去重表反而会在「post 后紧跟 remove」的快节奏下误伤
+            NotifRenderer.cancel(ctx, payload)
+            // 对账表同步记账：本机不再显示这条，下一次 /sync/req 才不会把它当成
+            // 「已显示」而拒绝补发。
+            synchronized(mirrorShown) { mirrorShown.remove(payload.id) }
+            log("← 对端已划掉 ${payload.app}：${payload.title}")
+        }
+    }
 
-            Paths.MEDIA_CMD -> {
-                val cmd = runCatching { MediaCmd.fromJson(frame.bodyText()) }.getOrElse {
-                    log("媒体指令解析失败：${it.message}")
-                    return
-                }
-                handleIncomingMediaCmd(cmd)
-            }
-
-            Paths.MEDIA_STATE -> {
-                val s = runCatching { MediaState.fromJson(frame.bodyText()) }.getOrElse {
-                    log("媒体状态解析失败：${it.message}")
-                    return
-                }
-                peerMedia = s
+    /** 原 when 分支 [Paths.NOTIF_DIR]；提前 return 只结束本帧处理，语义与原分支一致。 */
+    private fun routeNotifDir(frame: Frame) {
+        // 主副角色 + 同步方向是**一对关系**（同一时刻只能一端当主力），所以和音乐控制
+        // 方向一样直接采纳对端的配置，而不是两端各存一份、各按自己那份判断——否则会
+        // 出现「A 以为在镜像、B 静默丢弃」，用户在界面上还完全看不出原因。
+        //
+        // 注意：**只同步角色和方向，不同步总开关**。总开关是「这台机要不要参与镜像」，
+        // 属于本机意愿，被对端强行打开会很唐突（和 /media/dir 的处理保持一致）。
+        //
+        // K-03（v1.1-beta8）两道收口：
+        // 1. 本机镜像总开关关闭时整帧不采纳。否则对端可以先把方向拨到「双向」，
+        //    再靠 /notif/post 把本机通知拉走——总开关本该是这一层的闸门。
+        // 2. 角色不再由对端静默翻转。角色既是本机意愿，又是 /media/cmd 授权判据
+        //    （[peerMayControlMe]）的输入，被对端改写等于让它自己把权限门打开。
+        //    撞车让位只在握手阶段按 deviceId 字典序做一次（见 onPeerHello）。
+        val m = runCatching { JsonFlat.decode(frame.bodyText()) }.getOrNull()
+        if (m == null) {
+            log("同步方向配置解析失败：${frame.bodyText()}")
+            return
+        }
+        val ctx = appCtx ?: return
+        if (!ctx.mirrorEnabled) {
+            log("镜像已关闭，忽略对端方向同步（K-03）")
+            return
+        }
+        val p = m["p2s"] as? Boolean ?: ctx.primaryToSecondary
+        val s = m["s2p"] as? Boolean ?: ctx.secondaryToPrimary
+        // 对端角色只做记录和冲突提示，不改本机角色。
+        val remoteRole = (m["role"] as? String)?.let { r ->
+            runCatching { Role.valueOf(r) }.getOrNull()
+        }
+        if (remoteRole != null) {
+            peerRole = remoteRole.name
+            if (ctx.role == remoteRole) {
                 log(
-                    "← 对端播放：${if (s.playing) "▶" else "⏸"} " +
-                        if (s.hasSession) "${s.title.ifEmpty { s.app }} — ${s.artist}" else "（无播放会话）"
+                    "⚠️ 对端声称与本体同为${remoteRole.label}——本机角色保持${ctx.role.label}，" +
+                        "不按对端帧改写（K-03）"
                 )
             }
-
-            Paths.MEDIA_DIR -> {
-                // 音乐控制的方向是**一对关系**（「主力能控备用」），不是各管各的。
-                // 如果两端各存一份、又都按自己那份判断，就会出现「A 以为能控、B 拒收」
-                // 且用户完全看不出原因。所以这里直接采纳对端的配置。
-                //
-                // 注意：**只同步方向，不同步总开关**。总开关表达的是「这台机要不要参与音乐控制」，
-                // 属于本机意愿，被对端强行打开会很唐突。
-                //
-                // K-04（v1.1-beta8）：本机音乐控制总开关关闭时整帧不采纳方向。
-                // 这是 /media/cmd 授权链的第一道闸——[peerMayControlMe] 的第一个入参就是
-                // mediaEnabled，若允许对端在本机关闭时把方向拨开，第二道闸就形同虚设。
-                val m = runCatching { JsonFlat.decode(frame.bodyText()) }.getOrNull()
-                if (m == null) {
-                    log("音乐控制配置解析失败：${frame.bodyText()}")
-                    return
-                }
-                val ctx = appCtx ?: return
-                val e = m["enabled"] as? Boolean ?: ctx.mediaEnabled
-                val p = m["p2s"] as? Boolean ?: ctx.primaryControlsSecondary
-                val s = m["s2p"] as? Boolean ?: ctx.secondaryControlsPrimary
-                if (!ctx.mediaEnabled) {
-                    // 对端状态照记（界面要显示对端开没开），但本机方向一律不动。
-                    peerMediaEnabled = e
-                    peerMediaP2s = p
-                    peerMediaS2p = s
-                    log("音乐控制已关闭，忽略对端方向同步（K-04）")
-                    return
-                }
-                peerMediaEnabled = e
-                peerMediaP2s = p
-                peerMediaS2p = s
-                ctx.primaryControlsSecondary = p
-                ctx.secondaryControlsPrimary = s
-                ctx.mediaPreset = mediaSwitchesToPreset(p, s)
-                // 来源标记：界面要标「由对端同步」。
-                ctx.mediaDirectionSource = DIRECTION_SOURCE_PEER
-                log("已采纳对端的音乐控制方向（来源=对端）：主力控备用=$p 备用控主力=$s")
-                // 方向可能刚变，立刻补推一次本机状态
-                refreshMediaState()
-            }
-
-            // ---- 对账补发（阶段三 #8）----
-            // 两端结构对称：谁先连上谁发 req，收到 req 的一方回 data。
-            Paths.SYNC_REQ -> {
-                handleSyncReq(frame.bodyText())
-            }
-
-            Paths.SYNC_DATA -> {
-                handleSyncData(frame.bodyText())
-            }
-
-            else -> log("未处理的路径：${frame.path}（${frame.body.size}B）")
         }
+        // 先写预设再写两个开关：mirrorPreset 的 setter 会顺带写 p2s/s2p，
+        // 反过来的顺序会把对端传过来的自定义方向覆盖掉
+        ctx.mirrorPreset = switchesToPreset(p, s)
+        ctx.primaryToSecondary = p
+        ctx.secondaryToPrimary = s
+        // 来源标记：界面上要标「由对端同步」，不能伪装成本机手动设置。
+        ctx.directionSource = DIRECTION_SOURCE_PEER
+        log("已采纳对端同步方向（来源=对端）：主力→备用=$p 备用→主力=$s")
+    }
+
+    /** 原 when 分支 [Paths.MEDIA_CMD]；提前 return 只结束本帧处理，语义与原分支一致。 */
+    private fun routeMediaCmd(frame: Frame) {
+        val cmd = runCatching { MediaCmd.fromJson(frame.bodyText()) }.getOrElse {
+            log("媒体指令解析失败：${it.message}")
+            return
+        }
+        handleIncomingMediaCmd(cmd)
+    }
+
+    /** 原 when 分支 [Paths.MEDIA_STATE]；提前 return 只结束本帧处理，语义与原分支一致。 */
+    private fun routeMediaState(frame: Frame) {
+        val s = runCatching { MediaState.fromJson(frame.bodyText()) }.getOrElse {
+            log("媒体状态解析失败：${it.message}")
+            return
+        }
+        peerMedia = s
+        log(
+            "← 对端播放：${if (s.playing) "▶" else "⏸"} " +
+                if (s.hasSession) "${s.title.ifEmpty { s.app }} — ${s.artist}" else "（无播放会话）"
+        )
+    }
+
+    /** 原 when 分支 [Paths.MEDIA_DIR]；提前 return 只结束本帧处理，语义与原分支一致。 */
+    private fun routeMediaDir(frame: Frame) {
+        // 音乐控制的方向是**一对关系**（「主力能控备用」），不是各管各的。
+        // 如果两端各存一份、又都按自己那份判断，就会出现「A 以为能控、B 拒收」
+        // 且用户完全看不出原因。所以这里直接采纳对端的配置。
+        //
+        // 注意：**只同步方向，不同步总开关**。总开关表达的是「这台机要不要参与音乐控制」，
+        // 属于本机意愿，被对端强行打开会很唐突。
+        //
+        // K-04（v1.1-beta8）：本机音乐控制总开关关闭时整帧不采纳方向。
+        // 这是 /media/cmd 授权链的第一道闸——[peerMayControlMe] 的第一个入参就是
+        // mediaEnabled，若允许对端在本机关闭时把方向拨开，第二道闸就形同虚设。
+        val m = runCatching { JsonFlat.decode(frame.bodyText()) }.getOrNull()
+        if (m == null) {
+            log("音乐控制配置解析失败：${frame.bodyText()}")
+            return
+        }
+        val ctx = appCtx ?: return
+        val e = m["enabled"] as? Boolean ?: ctx.mediaEnabled
+        val p = m["p2s"] as? Boolean ?: ctx.primaryControlsSecondary
+        val s = m["s2p"] as? Boolean ?: ctx.secondaryControlsPrimary
+        if (!ctx.mediaEnabled) {
+            // 对端状态照记（界面要显示对端开没开），但本机方向一律不动。
+            peerMediaEnabled = e
+            peerMediaP2s = p
+            peerMediaS2p = s
+            log("音乐控制已关闭，忽略对端方向同步（K-04）")
+            return
+        }
+        peerMediaEnabled = e
+        peerMediaP2s = p
+        peerMediaS2p = s
+        ctx.primaryControlsSecondary = p
+        ctx.secondaryControlsPrimary = s
+        ctx.mediaPreset = mediaSwitchesToPreset(p, s)
+        // 来源标记：界面要标「由对端同步」。
+        ctx.mediaDirectionSource = DIRECTION_SOURCE_PEER
+        log("已采纳对端的音乐控制方向（来源=对端）：主力控备用=$p 备用控主力=$s")
+        // 方向可能刚变，立刻补推一次本机状态
+        refreshMediaState()
+    }
+
+    /** 原 when 分支 [Paths.SYNC_REQ]；提前 return 只结束本帧处理，语义与原分支一致。 */
+    private fun routeSyncReq(frame: Frame) {
+        // ---- 对账补发（阶段三 #8）----
+        // 两端结构对称：谁先连上谁发 req，收到 req 的一方回 data。
+        handleSyncReq(frame.bodyText())
+    }
+
+    /** 原 when 分支 [Paths.SYNC_DATA]；提前 return 只结束本帧处理，语义与原分支一致。 */
+    private fun routeSyncData(frame: Frame) {
+        handleSyncData(frame.bodyText())
+    }
+
+    // ---------------------------------------------------------------- 模块宿主视图
+
+    /**
+     * 模块宿主视图（模块化方案 §3）。
+     *
+     * 模块只允许通过它发帧、打日志、查能力，不直接摸 LinkHub 的内部状态——
+     * 否则「模块可整体摘除」这个前提就不成立。
+     */
+    private val moduleHost: ModuleHost = object : ModuleHost {
+        override val context: Context? get() = appCtx
+        override val capabilities: CapabilityGateway get() = CapabilityGateway
+        override fun log(msg: String) = this@LinkHub.log(msg)
+        override fun send(path: String, body: ByteArray) {
+            session?.send(path, body)
+        }
+    }
+
+    init {
+        // P-0：先把宿主视图挂上、内置模块登记进注册表。模块帧路由当前为空（P-1 起逐个迁入），
+        // 因此路由行为与改造前完全一致。
+        ModuleRegistry.bindHost(moduleHost)
+        ModuleRegistry.installBuiltins()
     }
 
     private fun handleIncomingNotification(p: NotifPayload) {

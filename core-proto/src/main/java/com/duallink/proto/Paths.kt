@@ -31,4 +31,39 @@ object Paths {
     const val FIND_STOP = "/find/stop"
     const val POKE = "/poke"
     const val BATTERY = "/battery"
+
+    // ---------------------------------------------------------------- 模块帧命名空间
+    //
+    // 模块化方案 §3「帧命名空间」/ §4 P-0：模块帧统一长成 `/m/<moduleId>/<path>`。
+    // 前缀 `/m/` 由宿主保留——任何以它开头的帧只走模块路由，永远不会落回上面那批内置常量，
+    // 所以内置功能和 P-1 起迁入的模块不会抢路径；反过来模块也不许用上面的内置路径。
+    // 帧头与编解码不动：路径只是一个字符串，长度上限 MAX_PATH 足够。
+    const val MODULE_PREFIX = "/m/"
+
+    /** 拼一个模块帧全路径，例如 moduleFrame("notif", "post") -> "/m/notif/post"。 */
+    fun moduleFrame(moduleId: String, path: String): String {
+        val id = moduleId.trim().trim('/')
+        val sub = path.trim().trim('/')
+        require(id.isNotEmpty()) { "moduleId 不能为空" }
+        return if (sub.isEmpty()) MODULE_PREFIX + id else "$MODULE_PREFIX$id/$sub"
+    }
+
+    /** 是否属于宿主保留的模块命名空间。 */
+    fun isModulePath(path: String): Boolean = path.startsWith(MODULE_PREFIX)
+
+    /** 取模块 id；不是模块路径（或只有 `/m/` 前缀、没写 id）时返回 null。 */
+    fun moduleIdOf(path: String): String? {
+        if (!isModulePath(path)) return null
+        val rest = path.substring(MODULE_PREFIX.length)
+        return rest.substringBefore('/').ifEmpty { null }
+    }
+
+    /** 取模块内相对路径；不是模块路径、或只有模块 id 没有子路径时返回 null。 */
+    fun moduleSubPath(path: String): String? {
+        if (!isModulePath(path)) return null
+        val rest = path.substring(MODULE_PREFIX.length)
+        val idx = rest.indexOf('/')
+        if (idx < 0 || idx == rest.length - 1) return null
+        return rest.substring(idx + 1)
+    }
 }

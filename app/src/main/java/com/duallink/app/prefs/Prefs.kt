@@ -268,4 +268,61 @@ object Prefs {
     var Context.notifWhitelist: Set<String>
         get() = (sp(this).getStringSet(K_NOTIF_WHITELIST, null) ?: emptySet()).toSet()
         set(v) = sp(this).edit().putStringSet(K_NOTIF_WHITELIST, v.toSet()).apply()
+
+    // ---------------------------------------------------------------- 模块注册表
+    //
+    // 模块化方案 §3「模块注册表」/ §4 P-0：注册表只把「用户侧状态」落盘，模块清单本身
+    // （id / 版本 / 来源 / 声明）每次启动从 ModuleRegistry 现场重建——盘上不存清单，
+    // 就不会出现「模块已删、Prefs 里还留着一条脏记录」把启动带偏的情况。
+    // 启用状态存「停用集合」而不是「启用集合」：新模块默认就是开的，用户不动就无需写盘。
+    private const val K_MODULE_DISABLED = "module_disabled"
+    private const val K_MODULE_GRANTS = "module_grants"
+
+    /** 授权键内部用的分隔符（模块 id 分隔能力名），用不可见控制字符避免和 id 撞。 */
+    private const val MODULE_GRANT_SEP = "\u0001"
+
+    var Context.disabledModuleIds: Set<String>
+        get() = (sp(this).getStringSet(K_MODULE_DISABLED, null) ?: emptySet()).toSet()
+        set(v) = sp(this).edit().putStringSet(K_MODULE_DISABLED, v.toSet()).apply()
+
+    /** 模块是否启用。空 id 一律当作停用，避免脏帧绕过注册表。 */
+    fun Context.isModuleEnabled(moduleId: String): Boolean {
+        val id = moduleId.trim()
+        return id.isNotEmpty() && id !in disabledModuleIds
+    }
+
+    fun Context.setModuleEnabled(moduleId: String, enabled: Boolean) {
+        val id = moduleId.trim()
+        if (id.isEmpty()) return
+        val cur = disabledModuleIds
+        val next = if (enabled) cur - id else cur + id
+        if (next != cur) disabledModuleIds = next
+    }
+
+    /**
+     * 模块已获授权的能力集合，键形如 `moduleId\u0001capability`。
+     *
+     * 能力授权是按「模块 + 能力」一对一记的，不按模块整体记——
+     * 否则某个模块一旦被放行通知镜像，顺手把音乐控制也拿到了。
+     */
+    var Context.moduleGrants: Set<String>
+        get() = (sp(this).getStringSet(K_MODULE_GRANTS, null) ?: emptySet()).toSet()
+        set(v) = sp(this).edit().putStringSet(K_MODULE_GRANTS, v.toSet()).apply()
+
+    fun Context.moduleCapabilities(moduleId: String): Set<String> {
+        val id = moduleId.trim()
+        if (id.isEmpty()) return emptySet()
+        val prefix = id + MODULE_GRANT_SEP
+        return moduleGrants.filter { it.startsWith(prefix) }.map { it.substring(prefix.length) }.toSet()
+    }
+
+    fun Context.grantModuleCapability(moduleId: String, capability: String, granted: Boolean) {
+        val id = moduleId.trim()
+        val cap = capability.trim()
+        if (id.isEmpty() || cap.isEmpty()) return
+        val key = id + MODULE_GRANT_SEP + cap
+        val cur = moduleGrants
+        val next = if (granted) cur + key else cur - key
+        if (next != cur) moduleGrants = next
+    }
 }
