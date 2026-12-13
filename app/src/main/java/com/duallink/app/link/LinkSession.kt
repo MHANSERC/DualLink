@@ -101,6 +101,15 @@ class LinkSession(
     var onPeerDevice: ((BluetoothDevice) -> Unit)? = null
 
     /**
+     * 本次链路对端的设备名（蓝牙名），连接建立时写入，断链后保留。
+     *
+     * 蓝牙名只在连接期拿得到：断链后本机不一定还持有这台设备的 BluetoothDevice 对象，
+     * 首页「对端绑定」卡片想显示「绑的是哪台」就只能靠这个值（由应用层转存）。
+     */
+    var peerDeviceName: String = ""
+        private set
+
+    /**
      * K-05：本机 deviceId 注入点。
      *
      * 不放进构造参数是为了保持最小侵入 —— 传输层原本不认识应用层身份，
@@ -475,7 +484,10 @@ class LinkSession(
         sequence.reset()
         replayGuard.reset()
 
-        setState(LinkState.CONNECTED, "已连接：${safeName(s.remoteDevice)}")
+        // 对端设备名留一份给应用层：首页「对端绑定」卡片显示「绑的是哪台」靠它
+        // （safeName 已兜住没授权时的 SecurityException，不会为空）
+        peerDeviceName = safeName(s.remoteDevice)
+        setState(LinkState.CONNECTED, "已连接：$peerDeviceName")
         onPeerDevice?.invoke(s.remoteDevice)
 
         writerJob = scope.launch { writerLoop() }

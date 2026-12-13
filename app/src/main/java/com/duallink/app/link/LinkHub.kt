@@ -27,6 +27,7 @@ import com.duallink.app.prefs.Prefs.mirrorPreset
 import com.duallink.app.prefs.Prefs.directionSource
 import com.duallink.app.prefs.Prefs.lastPeerId
 import com.duallink.app.prefs.Prefs.trustedPeerIds
+import com.duallink.app.prefs.Prefs.rememberPeerName
 import com.duallink.app.prefs.Prefs.resetPeerBinding
 import com.duallink.app.prefs.Prefs.primaryControlsSecondary
 import com.duallink.app.prefs.Prefs.primaryToSecondary
@@ -165,9 +166,26 @@ object LinkHub {
         }
     }
 
+    /**
+     * R5 日志隐私：出口统一脱敏。
+     *
+     * 放在 log() 出口而不是各个调用点，一是能兜住漏网的调用点（哪天忘包 shortId 也还有这一层），
+     * 二是 logcat、环形缓冲、UI 面板用的是同一个字符串，改一处三处同时生效。
+     * 只替换 deviceId 本体，不整行改写——排查时仍要能看出是「本机」还是「对端」。
+     */
+    private fun redact(msg: String): String {
+        var out = msg
+        val mine = deviceId
+        if (mine.length > ID_MASK_KEEP) out = out.replace(mine, maskedId(mine))
+        val peer = peerDeviceId
+        if (peer.length > ID_MASK_KEEP) out = out.replace(peer, maskedId(peer))
+        return out
+    }
+
     fun log(msg: String) {
-        val line = "[${SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())}] $msg"
-        Log.i(TAG, msg)
+        val safe = redact(msg)
+        val line = "[${SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())}] $safe"
+        Log.i(TAG, safe)
         synchronized(ring) {
             ring.addLast(line)
             while (ring.size > LOG_MAX) ring.removeFirst()
@@ -184,8 +202,29 @@ object LinkHub {
     /** 对端 deviceId 长度上限（K-02）。正常是本机哈希出的短串，这里留足余量。 */
     private const val MAX_DEVICE_ID_LEN = 128
 
+    /** 短标识保留的字符数：6 位足够在日志里区分两台机器，又不足以还原出具体设备。 */
+    private const val ID_MASK_KEEP = 6
+
+    /**
+     * R5：deviceId 只露前 6 位。
+     *
+     * 原来露 8 位。截图、商店图、README 配图都会把它带出去，落进图片就等于把对端身份永久留档，
+     * 所以统一收到 6 位 + 省略号，主页「对端」行与日志共用这一个口径。
+     */
+    fun maskedId(id: String): String =
+        if (id.length <= ID_MASK_KEEP) id else id.take(ID_MASK_KEEP) + "…"
+
     /** 日志 / 状态栏只露短标识，不写完整 deviceId（K-12）。 */
-    private fun shortId(id: String): String = if (id.length <= 8) id else id.take(8)
+    private fun shortId(id: String): String = maskedId(id)
+
+    /**
+     * R5：蓝牙 MAC 同理，只留前三段（OUI 段，能看出厂商），设备序号段打点。
+     * MAC 是硬件身份，截图外发等于把「这台机器」直接指出来。
+     */
+    fun maskedMac(mac: String): String {
+        val parts = mac.split(":")
+        return if (parts.size == 6) parts.take(3).joinToString(":") + ":••:••:••" else mac
+    }
 
     /**
      * 解除对端绑定（换对端手机 / 对端恢复出厂时用）。
@@ -277,6 +316,12 @@ object LinkHub {
         val ctx0 = appCtx
         if (ctx0 != null && peerDeviceId.isNotEmpty()) {
             ctx0.lastPeerId = peerDeviceId
+            // 对端设备名只在连接期取得到，握手完成时抄一份存下来：首页「对端绑定」卡片
+            // 要显示「绑的是哪台」，否则只剩一串 deviceId，换过机的用户根本认不出。
+            // 名字取不到时 safeName 会退回 MAC（含 5 个冒号），那种不算名字，不记。
+            session?.peerDeviceName
+                ?.takeIf { it.isNotEmpty() && it.count { c -> c == ':' } != 5 }
+                ?.let { ctx0.rememberPeerName(peerDeviceId, it) }
         }
 
         log("🤝 握手完成｜对端 ${peerDeviceId.ifEmpty { "?" }}｜角色 $peerRole｜方向 p2s=$peerP2s s2p=$peerS2p")

@@ -589,3 +589,65 @@ K-05 V2 的 NTP 四时间戳探针按 `offset = ((T2-T1)+(T3-T4))/2` 拆上行/�
 ### 硬规则遵守
 
 未改 `gradle/libs.versions.toml`、根 `build.gradle.kts`、`settings.gradle.kts`、Gradle wrapper / JDK 配置、`AndroidManifest.xml`；未删除任何既有逻辑、workaround 或本文件历史记录；本轮相对工作区仅 `LinkSession.kt` 与本文件追加。按要求未执行 `git commit`。
+
+## 追加改动：阶段三 #4 R5 日志隐私脱敏（deviceId 短标识 + 蓝牙 MAC 打点）
+
+### 背景
+
+日志面板、logcat 与主页状态行原本会带出完整对端 `deviceId`，保活卡片还会显示完整蓝牙 MAC。这两样都是设备身份：一旦随截图（商店图、README 配图、报障截图）外发，等于把「这台机器 / 这台对端」永久留档，且无法撤回。2026-12-12 曾实现过一版并在真机验证，随后回撤未入库，本轮按同一方案重做，并补上当时漏掉的 MAC 一处。
+
+### 改动
+
+- `link/LinkHub.kt`
+  - 新增 `redact(msg)`：`log()` 出口统一把本机 `deviceId` 与 `peerDeviceId` 本体替换成短标识。放在出口而不是各调用点，一是能兜住漏网的调用点，二是 logcat、环形缓冲、UI 面板共用同一字符串，一处覆盖三个出口。
+  - `log()` 改为先 `redact()` 再落盘 / 打 logcat / 回调 UI。
+  - 新增 `maskedId(id)`：前 6 位 + `…`（原短标识露 8 位）；`shortId()` 改为委托它，保留原调用点不改。
+  - 新增 `maskedMac(mac)`：只留 OUI 前三段，后三段 `••:••:••`（非标准 MAC 原样返回）。
+- `link/LinkService.kt`：自动重连的两行日志（「作为服务端监听」/「作为客户端连接」）显式 `maskedId`，不依赖出口兜底——这两行最常被截图。
+- `MainActivity.kt`：主页 `peerLineOf()` 的「对端」行改 `maskedId`；保活卡片「上次对端」改 `maskedMac`（原先整段 MAC 直出）。
+- 未改动：前端服务状态栏文案本就不含设备标识；`Prefs.lastPeerMac` / `lastPeerId` 的持久化格式未变（只是展示侧脱敏），已配对设备的自动重连仍按完整 MAC 找设备。
+
+### 验证记录
+
+| 观测项 | 结果 |
+|---|---|
+| `:app:assembleDebug` | BUILD SUCCESSFUL（2026-12-13 11:04，APK 13,542,347 字节，无 error） |
+| 双端覆盖安装 | `2edfbb59` / `9e1d07a6` 均 `Success`，重启后链路重建 |
+| 自动重连日志 | `本机 ID(2d9729…) < 对端(5a2794…) → 作为服务端监听`；`本机 ID(5a2794…) > 对端(2d9729…) → 作为客户端连接` |
+| 握手日志 | `🤝 握手完成｜对端 2d9729…｜角色 SECONDARY`（A 侧 `对端 5a2794…｜PRIMARY`） |
+| 主页显示 | 「对端 5a2794…（PRIMARY）」/「对端 2d9729…（SECONDARY）」；保活卡片「上次对端 A4:E2:87:••:••:••」 |
+| logcat 残留扫描 | 两端全量日志按完整 MAC 正则与 ≥16 位 hex 串正则扫描，命中 **0** |
+| 链路可用性 | 脱敏后连接、握手、心跳均正常（A PRIMARY / B SECONDARY，s2p 方向） |
+
+### 硬规则遵守
+
+未改 `gradle/libs.versions.toml`、根 `build.gradle.kts`、`settings.gradle.kts`、Gradle wrapper / JDK 配置、`AndroidManifest.xml`；未删除任何既有逻辑、workaround 或本文件历史记录；本轮相对工作区为 `LinkHub.kt`、`LinkService.kt`、`MainActivity.kt` 与本文件追加。按要求未执行 `git commit`。
+
+
+## 追加改动：对端绑定卡片显示对端设备名
+
+### 背景
+
+「对端绑定」卡片原来只写「已绑定 N 台设备」，不说是哪台。换过备用机或对端恢复出厂的人，看不出绑定里躺的是新机还是旧记录——而旧记录正是一握手就被拒的原因（必须手点「解除绑定」）。蓝牙名（如「泠的Xiaomi 17 Max」）只在连接期拿得到，不转存的话断链后就只剩 deviceId 可看。
+
+### 改动
+
+- `prefs/Prefs.kt`：新增 `K_PEER_NAMES` / `peerNames`（deviceId → 设备名，用 StringSet 存 `deviceId\u0001name`；设备名可能带 `|`、`,` 等符号，分隔符只能用控制符）与 `rememberPeerName()`；`resetPeerBinding()` 一并清该集合，避免解绑后旧名字残留。
+- `link/LinkSession.kt`：新增只读属性 `peerDeviceName`，连接建立时用 `safeName()` 写入（已兜住无权限时的 SecurityException），断链后保留。
+- `link/LinkHub.kt`：握手通过后把 `session.peerDeviceName` 转存进 `peerNames`；退回 MAC 的（含 5 个冒号）不算名字，不记。
+- `MainActivity.kt`：卡片状态行改由新增的 `bindingSummary()` 生成——有名字显示名字，没有（升级前就绑好的）退回 `maskedId` 短标识，不留空行；状态由 `trustedCount` 换成 `trustedIds` + `trustedNames`；轮询每 4 轮（约 5s）刷新一次，刚握手完不用重进页面；「解除绑定」同时清本地展示态。
+
+### 验证记录
+
+| 观测项 | 结果 |
+|---|---|
+| `:app:assembleDebug` | BUILD SUCCESSFUL（2026-12-13 11:33），APK 时间戳晚于全部源文件改动，无 error；仅两条既有 warning（Slider 弃用 / coroutines opt-in） |
+| 双端覆盖安装 | `2edfbb59`（本机 REDMI Note 12 Turbo）/ `9e1d07a6`（本机 泠的Xiaomi 17 Max）均 `Success`，同一 APK（13,543,541 字节，11:33）；force-stop 后重启 |
+| 重连与握手 | 两端 logcat 均见 `自动重连：本机 ID(…) … 对端(…)` → `[CONNECTED] 已连接：<对端蓝牙名>` → `🤝 握手完成｜角色 PRIMARY / SECONDARY｜方向 p2s=false s2p=true`；心跳 265ms / 416ms |
+| `peer_names` 落库 | `2edfbb59`：`5a2794…→泠的Xiaomi 17 Max`；`9e1d07a6`：`2d9729…→REDMI Note 12 Turbo`。均为对端蓝牙名，无 MAC 形态（5 冒号）条目混入 |
+| 卡片文案（真机取 UI 文本） | `2edfbb59`：`已绑定 1 台：泠的Xiaomi 17 Max，其他设备握手时会被拒绝`；`9e1d07a6`：`已绑定 1 台：REDMI Note 12 Turbo，其他设备握手时会被拒绝` |
+| 解绑清空 | 未执行——解绑会中断绑定、需手动重新配对；`resetPeerBinding()` 已 `remove(K_PEER_NAMES)`，待用户在真机点「解除绑定」后复核 |
+
+### 硬规则遵守
+
+未改 `gradle/libs.versions.toml`、根 `build.gradle.kts`、`settings.gradle.kts`、Gradle wrapper / JDK 配置、`AndroidManifest.xml`；未删除既有逻辑或本文件历史记录；本轮相对工作区改动 `Prefs.kt`、`LinkSession.kt`、`LinkHub.kt`、`MainActivity.kt` 与本文件追加。按要求未执行 `git commit`。

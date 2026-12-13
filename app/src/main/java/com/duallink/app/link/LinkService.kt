@@ -168,11 +168,12 @@ class LinkService : Service() {
                 LinkHub.session?.connect(dev)
             }
             myId < peerId -> {
-                LinkHub.log("自动重连：本机 ID($myId) < 对端($peerId) → 作为服务端监听")
+                // R5：日志显式走 maskedId，不指望 log() 出口兜底 —— 这两行最常被截图发出来
+                LinkHub.log("自动重连：本机 ID(${LinkHub.maskedId(myId)}) < 对端(${LinkHub.maskedId(peerId)}) → 作为服务端监听")
                 LinkHub.session?.listen()
             }
             else -> {
-                LinkHub.log("自动重连：本机 ID($myId) > 对端($peerId) → 作为客户端连接")
+                LinkHub.log("自动重连：本机 ID(${LinkHub.maskedId(myId)}) > 对端(${LinkHub.maskedId(peerId)}) → 作为客户端连接")
                 LinkHub.session?.connect(dev)
             }
         }

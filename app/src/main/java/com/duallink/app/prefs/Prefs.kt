@@ -31,6 +31,7 @@ object Prefs {
     // 已信任对端 deviceId 集合（K-01 应用层准入，§8 第7项）。
     // 首次握手按 TOFU 写入；之后只有集合内的 deviceId 才允许完成握手。
     private const val K_TRUSTED_PEERS = "trusted_peer_ids"
+    private const val K_PEER_NAMES = "peer_names"
 
     // 通知震动开关（M0 #7 之后新增）：本机收到镜像通知时要不要震动。
     // 单端意愿，不同步对端；默认开，保持和原来行为一致。
@@ -183,6 +184,35 @@ object Prefs {
         set(v) = sp(this).edit().putStringSet(K_TRUSTED_PEERS, v).apply()
 
     /**
+     * 对端 deviceId → 对端设备名（蓝牙名，如「泠的Xiaomi 17 Max」）。
+     *
+     * 蓝牙名只在连接期拿得到（BluetoothDevice.name），断链后本机不一定还持有这台设备的
+     * 对象，所以握手时抄一份存下来，「对端绑定」卡片才能回答「绑的是哪台手机」。
+     * 用 StringSet 存 "deviceId\u0001name"：设备名可能带 `|`、`,` 等符号，分隔符只能用
+     * 用户输入里不会出现的控制符。
+     */
+    var Context.peerNames: Map<String, String>
+        get() = sp(this).getStringSet(K_PEER_NAMES, emptySet())
+            ?.mapNotNull { e ->
+                val i = e.indexOf('\u0001')
+                if (i <= 0) null else e.substring(0, i) to e.substring(i + 1)
+            }
+            ?.toMap() ?: emptyMap()
+        set(v) = sp(this).edit()
+            .putStringSet(K_PEER_NAMES, v.map { "${it.key}\u0001${it.value}" }.toSet())
+            .apply()
+
+    /** 记下对端设备名。空 id / 空名字一律不落库，避免把「未知」写成一堆空条目。 */
+    fun Context.rememberPeerName(id: String, name: String) {
+        val pid = id.trim()
+        val nm = name.trim()
+        if (pid.isEmpty() || nm.isEmpty()) return
+        val cur = peerNames
+        if (cur[pid] == nm) return
+        peerNames = cur + (pid to nm)
+    }
+
+    /**
      * 重置对端绑定（换对端设备、对端恢复出厂 / 换机后用）。
      *
      * 必须连 `peer_device_id` 与 `peer_mac` 一起清：只清信任列表的话，
@@ -192,6 +222,7 @@ object Prefs {
     fun Context.resetPeerBinding() {
         sp(this).edit()
             .remove(K_TRUSTED_PEERS)
+            .remove(K_PEER_NAMES)
             .remove(K_PEER_ID)
             .remove(K_PEER_MAC)
             .apply()

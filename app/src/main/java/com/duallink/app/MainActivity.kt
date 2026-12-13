@@ -113,6 +113,7 @@ import com.duallink.app.prefs.Prefs.mirrorEnabled
 import com.duallink.app.prefs.Prefs.mirrorPreset
 import com.duallink.app.prefs.Prefs.notifHaptic
 import com.duallink.app.prefs.Prefs.trustedPeerIds
+import com.duallink.app.prefs.Prefs.peerNames
 import com.duallink.app.prefs.Prefs.notifWhitelist
 import com.duallink.app.prefs.Prefs.notifWhitelistEnabled
 import com.duallink.app.prefs.Prefs.primaryControlsSecondary
@@ -271,8 +272,9 @@ fun MirrorScreen(
     // 消息同步白名单状态（v1.1-beta5）：只用于主页卡片显示，由下面的轮询刷新
     var wlEnabled by remember { mutableStateOf(ctx.notifWhitelistEnabled) }
     var wlCount by remember { mutableStateOf(ctx.notifWhitelist.size) }
-    // 已信任对端数量（K-01 应用层准入）：换备用机时用卡片里的「清除」重新配对
-    var trustedCount by remember { mutableStateOf(ctx.trustedPeerIds.size) }
+    // 已信任对端（K-01 应用层准入）：只报数量用户认不出绑的是哪台，连设备名一起拿
+    var trustedIds by remember { mutableStateOf(ctx.trustedPeerIds) }
+    var trustedNames by remember { mutableStateOf(ctx.peerNames) }
     var postNotifOk by remember { mutableStateOf(postNotificationsGranted(ctx)) }
     var listenerOk by remember { mutableStateOf(LinkHub.listenerConnected) }
     // v1.1-beta7：监听器「授权在、实例为 null」= 假在线。状态判定只看实例是否为空，
@@ -300,6 +302,10 @@ fun MirrorScreen(
                 val f = NotifGuard.freshness(ctx)
                 freshness = f
                 freshnessText = NotifGuard.label(f)
+                // 信任列表与对端设备名是握手时在链路线程里写的，这里跟上，
+                // 否则刚绑完还显示「尚未绑定」、名字也要等重进页面才出现
+                trustedIds = ctx.trustedPeerIds
+                trustedNames = ctx.peerNames
             }
             round += 1
             delay(1200)
@@ -641,8 +647,11 @@ fun MirrorScreen(
                 Spacer(Modifier.height(2.dp))
                 Text(
                     // 注意括号：`"a" + if (c) "x" else "y" + "z"` 会把 "z" 只接到 else 分支上
+                    // R5：上次对端是完整蓝牙 MAC，属硬件身份，这里只留 OUI 段
                     "自动重连：" + (if (ctx.autoConnect) "开" else "关") +
-                        "｜上次对端 " + ctx.lastPeerMac.ifEmpty { "—" },
+                        "｜上次对端 " + ctx.lastPeerMac.let {
+                            if (it.isEmpty()) "—" else LinkHub.maskedMac(it)
+                        },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -975,15 +984,15 @@ fun MirrorScreen(
                     Column(Modifier.weight(1f)) {
                         Text("对端绑定", style = MaterialTheme.typography.labelLarge)
                         Text(
-                            if (trustedCount == 0) "尚未绑定，下一台连接的设备会被自动信任"
-                            else "已绑定 $trustedCount 台设备，其他设备握手时会被拒绝",
+                            bindingSummary(trustedIds, trustedNames),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     OutlinedButton(onClick = {
                         LinkHub.resetPeerBinding(ctx)
-                        trustedCount = 0
+                        trustedIds = emptySet()
+                        trustedNames = emptyMap()
                     }) { Text("解除绑定") }
                 }
                 Text(
@@ -1338,9 +1347,25 @@ private fun stateText(s: LinkState): String = when (s) {
     LinkState.ERROR -> "出错"
 }
 
+/**
+ * 「对端绑定」卡片的状态行。
+ *
+ * 只写「已绑定 N 台」时，换过备用机的人分不清绑的是新机还是旧记录——而旧记录正是
+ * 握手被拒的原因（要手点「解除绑定」）。所以优先写设备名；名字没记下来
+ * （升级前就绑好的、旧版本没有该字段）退回短 deviceId，不能让这行空着。
+ */
+private fun bindingSummary(ids: Set<String>, names: Map<String, String>): String {
+    if (ids.isEmpty()) return "尚未绑定，下一台连接的设备会被自动信任"
+    val label = ids.sorted().joinToString("、") { id ->
+        names[id]?.takeIf { it.isNotEmpty() } ?: LinkHub.maskedId(id)
+    }
+    return "已绑定 ${ids.size} 台：$label，其他设备握手时会被拒绝"
+}
+
 private fun peerLineOf(): String {
     if (LinkHub.peerRole.isEmpty()) return "未握手"
-    return "对端 ${LinkHub.peerDeviceId}（${LinkHub.peerRole}）" +
+    // R5：主页是商店图与随手截图的取景地，对端标识只露前 6 位
+    return "对端 ${LinkHub.maskedId(LinkHub.peerDeviceId)}（${LinkHub.peerRole}）" +
         " p2s=${LinkHub.peerP2s} s2p=${LinkHub.peerS2p}"
 }
 
