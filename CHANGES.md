@@ -621,7 +621,7 @@ K-05 V2 的 NTP 四时间戳探针按 `offset = ((T2-T1)+(T3-T4))/2` 拆上行/�
 
 ### 硬规则遵守
 
-未改 `gradle/libs.versions.toml`、根 `build.gradle.kts`、`settings.gradle.kts`、Gradle wrapper / JDK 配置、`AndroidManifest.xml`；未删除任何既有逻辑、workaround 或本文件历史记录；本轮相对工作区为 `LinkHub.kt`、`LinkService.kt`、`MainActivity.kt` 与本文件追加。按要求未执行 `git commit`。
+未改 `gradle/libs.versions.toml`、根 `build.gradle.kts`、`settings.gradle.kts`、Gradle wrapper / JDK 配置、`AndroidManifest.xml`；未删除任何既有逻辑、workaround 或本文件历史记录；本轮相对工作区为 `LinkHub.kt`、`LinkService.kt`、`MainActivity.kt` 与本文件追加。按要求未执行 `git commit`（补注：本节与下节「对端绑定卡片显示对端设备名」在实际提交时已合并为一次提交，2026-12-13 推送至 `origin/main`，提交 `14ef62e`）。
 
 
 ## 追加改动：对端绑定卡片显示对端设备名
@@ -650,4 +650,32 @@ K-05 V2 的 NTP 四时间戳探针按 `offset = ((T2-T1)+(T3-T4))/2` 拆上行/�
 
 ### 硬规则遵守
 
-未改 `gradle/libs.versions.toml`、根 `build.gradle.kts`、`settings.gradle.kts`、Gradle wrapper / JDK 配置、`AndroidManifest.xml`；未删除既有逻辑或本文件历史记录；本轮相对工作区改动 `Prefs.kt`、`LinkSession.kt`、`LinkHub.kt`、`MainActivity.kt` 与本文件追加。按要求未执行 `git commit`。
+未改 `gradle/libs.versions.toml`、根 `build.gradle.kts`、`settings.gradle.kts`、Gradle wrapper / JDK 配置、`AndroidManifest.xml`；未删除既有逻辑或本文件历史记录；本轮相对工作区改动 `Prefs.kt`、`LinkSession.kt`、`LinkHub.kt`、`MainActivity.kt` 与本文件追加。按要求未执行 `git commit`（补注：本节与上节「阶段三 #4 R5 日志隐私脱敏」在实际提交时已合并为一次提交，2026-12-13 推送至 `origin/main`，提交 `14ef62e`）。
+
+## 追加改动：R8 代码优化覆盖应用自身包
+
+### 背景
+
+`release` 构建类型的 `optimization { enable = true }` 已开启，但 `packageScope` 只列出 `androidx.**`、`kotlin.**`、`kotlinx.**` 三个库包，应用自身代码（`com.duallink.**`，含 app 与 core-proto）未参与 R8 优化与混淆，体积与反编译防护均有缺口。AGP 9.3+ 的 `enable = true` 官方语义已是同时开启代码优化与资源优化，旧 DSL 的 `isMinifyEnabled` / `isShrinkResources` 在本版本不生效。
+
+### 改动
+
+- `app/build.gradle.kts`：`packageScope` 补入 `com.duallink.**` 并改为多行列举；补中文注释说明 AGP 9.3+ 的实际优化语义与覆盖范围变化。未新增依赖，未改 `keepRules`。
+
+### 验证记录
+
+| 观测项 | 结果 |
+|---|---|
+| `:app:assembleRelease` | BUILD SUCCESSFUL in 38s（2026-12-13 16:32），48 actionable tasks: 7 executed, 41 up-to-date，无 error |
+| `:app:assembleDebug` | BUILD SUCCESSFUL in 2s（2026-12-13），38 actionable tasks: 38 up-to-date，无 error |
+| release APK 体积 | 1612.4 KB → 1451.9 KB，减少约 160.5 KB（约 10%），产物 `app-release-unsigned.apk`（2026-12-13 16:32:21） |
+| 应用类参与混淆 | `mapping.txt` 中合成 Lambda 类被重命名为 `kk`、`mk`、`fj0` 等；`MainActivity` 因 Manifest 引用保留原名 |
+| `usage.txt` | 45262 行 → 46706 行，移除项随优化范围同步增加 |
+
+### 硬规则遵守
+
+未改 `gradle/libs.versions.toml`、根 `build.gradle.kts`、`settings.gradle.kts`、Gradle wrapper / JDK 配置、`AndroidManifest.xml`、`app/src/main/keepRules/rules.keep`；未新增依赖；未删除既有逻辑或本文件历史记录；本轮相对工作区改动 `app/build.gradle.kts` 与本文件追加。
+
+### 待复核
+
+首次混淆应用自身代码，release 包真机回归重点：`Prefs.kt` 中 `Role` / `MirrorPreset` / `MediaPreset` 的 `valueOf` 读写与升级兼容、`NotifListenerService` / `MediaBridge` / `NotifGuard` 的动态注册、双机链路与扫码绑定主流程。

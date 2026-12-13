@@ -24,9 +24,19 @@ android {
 
     buildTypes {
         release {
+            // R8 代码压缩与资源压缩（AGP 9.3+ 统一由 optimization.enable 控制，
+            // enable = true 同时开启代码优化与资源优化，旧 DSL 的 isMinifyEnabled /
+            // isShrinkResources 在该版本不生效）。packageScope 默认 "**" 即全量；
+            // 此前仅覆盖 androidx/kotlin/kotlinx 三个库包，应用自身代码未参与优化，
+            // 现补入 com.duallink.**，使 app 与 core-proto 一并被 R8 优化与混淆。
             optimization {
                 enable = true
-                packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
+                packageScope = setOf(
+                    "androidx.**",
+                    "kotlin.**",
+                    "kotlinx.**",
+                    "com.duallink.**",
+                )
             }
         }
     }
