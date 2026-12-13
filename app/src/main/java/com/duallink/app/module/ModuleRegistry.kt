@@ -1,6 +1,7 @@
 package com.duallink.app.module
 
 import android.content.Context
+import com.duallink.app.module.builtin.EmptyBuiltinModule
 import com.duallink.app.prefs.Prefs.isModuleEnabled
 import com.duallink.app.prefs.Prefs.setModuleEnabled
 import com.duallink.proto.Frame
@@ -30,8 +31,14 @@ object ModuleRegistry {
      *
      * P-0 为空：内置功能仍在 LinkHub 的静态路由表里，一个都还没迁过来（P-1 起逐个迁入，
      * 一次一个模块、各自单独构建验证）。这张表就是「留窗口」的那个窗口。
+     *
+     * P-1 起非空：先只放内置空模块 [EmptyBuiltinModule]。它不带任何真实功能，
+     * 作用是让「列表可见、详情可进、设置可存、帧可分发」这条链路有东西可跑，
+     * 真实模块从 P-3 开始按「一次一个」往这里追加。
      */
-    private val BUILTIN_FACTORIES: List<() -> DualLinkModule> = emptyList()
+    private val BUILTIN_FACTORIES: List<() -> DualLinkModule> = listOf(
+        { EmptyBuiltinModule },
+    )
 
     /** 挂宿主视图。由 LinkHub 初始化时调用一次，用于发帧、打日志、查能力。 */
     fun bindHost(host: ModuleHost) {

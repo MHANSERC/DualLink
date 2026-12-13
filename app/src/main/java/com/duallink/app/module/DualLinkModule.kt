@@ -29,13 +29,19 @@ fun interface ModuleFrameHandler {
 /** 设置项类型（P-0 只做声明，P-1 的模块设置页才按它渲染控件）。 */
 enum class ModuleSettingType { SWITCH, TEXT, CHOICE }
 
-/** 声明式设置项：模块自己说清有哪些开关，宿主负责渲染与落盘。 */
+/**
+ * 声明式设置项：模块自己说清有哪些开关，宿主负责渲染与落盘。
+ *
+ * [options] 只在 [ModuleSettingType.CHOICE] 下有意义；P-1 的声明式渲染器按它渲染单选项，
+ * 为空时退回「只有默认值一项」，避免界面上出现一个点不动的空格子。
+ */
 data class ModuleSetting(
     val key: String,
     val title: String,
     val type: ModuleSettingType = ModuleSettingType.SWITCH,
     val defaultValue: String = "",
     val summary: String = "",
+    val options: List<String> = emptyList(),
 )
 
 /** 渲染声明占位（模块化方案 §3「声明式渲染器」，P-1 才消费，P-0 不读不渲染）。 */

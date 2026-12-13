@@ -325,4 +325,59 @@ object Prefs {
         val next = if (granted) cur + key else cur - key
         if (next != cur) moduleGrants = next
     }
+    // ------------------------------------------------------------ 模块设置 KV（P-1）
+    //
+    // 模块设置按「模块 + 键」一对一落盘，键名形如 `module_setting/<模块 id>/<设置键>`。
+    // 没有把整份设置塞成一个 JSON 字符串：模块卸载时要能按前缀一次清干净，
+    // 而单个键写坏也不会连带把同模块其它设置一起带走。
+    private const val K_MODULE_SETTING_PREFIX = "module_setting/"
+
+    /** 拼接完整键并做合法性检查：id / 键里都不许出现分隔符，否则前缀清理会跨模块误删。 */
+    private fun Context.moduleSettingKey(moduleId: String, key: String): String? {
+        val id = moduleId.trim()
+        val k = key.trim()
+        if (id.isEmpty() || k.isEmpty()) return null
+        if (id.contains('/') || k.contains('/')) return null
+        return K_MODULE_SETTING_PREFIX + id + "/" + k
+    }
+
+    /** 读一个模块设置值；没写过返回 null，由调用方按模块声明的默认值兜底。 */
+    fun Context.moduleSettingValue(moduleId: String, key: String): String? {
+        val full = moduleSettingKey(moduleId, key) ?: return null
+        return sp(this).getString(full, null)
+    }
+
+    /** 写一个模块设置值；value 传 null 表示删掉该项，让它回到声明里的默认值。 */
+    fun Context.setModuleSettingValue(moduleId: String, key: String, value: String?) {
+        val full = moduleSettingKey(moduleId, key) ?: return
+        val editor = sp(this).edit()
+        if (value == null) editor.remove(full) else editor.putString(full, value)
+        editor.apply()
+    }
+
+    /** 某模块当前写过的全部设置（返回的键已去掉前缀）。 */
+    fun Context.moduleSettingValues(moduleId: String): Map<String, String> {
+        val id = moduleId.trim()
+        if (id.isEmpty()) return emptyMap()
+        val prefix = K_MODULE_SETTING_PREFIX + id + "/"
+        return sp(this).all.entries
+            .mapNotNull { (fullKey, value) ->
+                if (value is String && fullKey.startsWith(prefix)) {
+                    fullKey.substring(prefix.length) to value
+                } else {
+                    null
+                }
+            }
+            .toMap()
+    }
+
+    /** 清空某模块的全部设置（模块卸载时用；P-1 界面不调用）。 */
+    fun Context.clearModuleSettings(moduleId: String) {
+        val id = moduleId.trim()
+        if (id.isEmpty()) return
+        val prefix = K_MODULE_SETTING_PREFIX + id + "/"
+        val editor = sp(this).edit()
+        sp(this).all.keys.filter { it.startsWith(prefix) }.forEach { editor.remove(it) }
+        editor.apply()
+    }
 }

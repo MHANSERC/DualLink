@@ -127,6 +127,8 @@ import com.duallink.app.prefs.Prefs.secondaryToPrimary
 import com.duallink.app.notif.NotifGuard
 import com.duallink.app.notif.NotifListenerService
 import com.duallink.app.prefs.Prefs.startPermissionDone
+import com.duallink.app.ui.ModuleDetailScreen
+import com.duallink.app.ui.ModuleListScreen
 import com.duallink.app.ui.NotifWhitelistScreen
 import com.duallink.app.ui.components.ConnectionActionRow
 import com.duallink.app.ui.components.LinkStatusPill
@@ -422,9 +424,28 @@ fun MirrorScreen(
     // 任意界面截图（含日后商店图/README 配图）都会把对端 deviceId 带出去；
     // 独立成页后，主页回归纯状态展示，日志页只在主动查看时出现。
     var tab by remember { mutableStateOf(0) }
+    // P-1：模块页内部的二级导航。null 表示停在列表页，非空表示进了某模块详情。
+    // 放在 tab 旁边而不是模块页内部：详情页切到别的 tab 再切回来，应当还停在原来那一步，
+    // 免得用户以为是「返回」了却要重新点一遍。
+    var openedModuleId by remember { mutableStateOf<String?>(null) }
 
     Column(Modifier.fillMaxSize()) {
-        if (tab == 1) {
+        if (tab == 2) {
+            val openId = openedModuleId
+            if (openId != null) {
+                ModuleDetailScreen(
+                    moduleId = openId,
+                    onBack = { openedModuleId = null },
+                    // 与日志页同理：不带走 weight，内层 fillMaxSize 会把底栏挤出屏幕
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                ModuleListScreen(
+                    onOpenModule = { openedModuleId = it },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        } else if (tab == 1) {
             LogPane(
                 logs = logs,
                 listState = listState,
@@ -1231,7 +1252,7 @@ fun MirrorScreen(
             }   // 主页滚动内容结束
         }
 
-        // 底部菜单栏：主页 / 日志（v1.1-beta8 阶段二第 4 项）
+        // 底部菜单栏：主页 / 日志（v1.1-beta8 阶段二第 4 项）/ 模块（P-1）
         NavigationBar {
             NavigationBarItem(
                 selected = tab == 0,
@@ -1244,6 +1265,14 @@ fun MirrorScreen(
                 onClick = { tab = 1 },
                 icon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) },
                 label = { Text("日志") }
+            )
+            // P-1：模块页。放在「日志」右侧而不是插在主页与日志之间，
+            // 是为了不让「主页 / 日志」这两个高频入口的位置发生位移。
+            NavigationBarItem(
+                selected = tab == 2,
+                onClick = { tab = 2 },
+                icon = { Icon(Icons.Filled.Build, contentDescription = null) },
+                label = { Text("模块") }
             )
         }
     }

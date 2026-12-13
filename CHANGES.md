@@ -791,3 +791,39 @@ K-05 V2 的 NTP 四时间戳探针按 `offset = ((T2-T1)+(T3-T4))/2` 拆上行/�
 - 未做任何 UI 变化（模块页 / 模块设置页 / 渲染器属 P-1）；
 - 未删除既有逻辑，本文件历史记录未改动；按要求未执行 `git commit`；
 - 模块相关入口当前无调用方，属预留窗口，故运行行为与改造前一致。
+
+## 模块化 P-1：模块页 + 设置 KV + 声明式渲染器（2026-12-13）
+
+阶段目标（方案 v2 §4 P-1）：`「模块」tab + 模块列表页 + 模块详情页 + 设置 KV + 声明式渲染器`，
+验收标准「内置空模块可见可用」。
+
+### 新增文件
+- `app/src/main/java/com/duallink/app/module/ModuleSettings.kt`：模块设置门面。按声明取默认值、按类型归一化、只接受模块**声明过**的键；非法/过期值一律回默认值而不是喂给模块。
+- `app/src/main/java/com/duallink/app/module/builtin/EmptyBuiltinModule.kt`：内置空模块（id `builtin_empty`）。三项设置分别覆盖 SWITCH / TEXT / CHOICE，声明 `render.supported=false` 走声明式渲染，只声明一个自检路由 `/m/builtin_empty/ping`；处理里读一次自身设置再打日志，用来证明 KV 真的被模块消费。
+- `app/src/main/java/com/duallink/app/module/render/ModuleRenderer.kt`：声明式渲染器 `ModuleDeclarativeRenderer`，按 `ModuleSetting.type` 渲染开关 / 文本框 / 单选项；模块停用时控件置灰但不隐藏；无设置项时显式说明；带浅色/深色 @Preview。
+- `app/src/main/java/com/duallink/app/ui/ModuleListScreen.kt`：模块列表页。数据源 `ModuleRegistry.all()`，每行显示名称/版本/来源/id + 启用开关，点卡片进详情；空态写明「后续版本陆续加入、P-2 导入尚未开放」；带 @Preview。
+- `app/src/main/java/com/duallink/app/ui/ModuleDetailScreen.kt`：模块详情页。基本信息（宿主 API、声明帧路由、已改设置数）、启用开关、声明式设置区、能力授权区、自检区；模块被注销时有兜底页；带 @Preview。
+
+### 修改文件
+- `app/src/main/java/com/duallink/app/prefs/Prefs.kt`：新增模块设置 KV，键形如 `module_setting/<模块 id>/<设置键>`，含 `moduleSettingValue` / `setModuleSettingValue` / `moduleSettingValues` / `clearModuleSettings`；id 或键含 `/` 时直接拒绝，避免前缀清理跨模块误删。
+- `app/src/main/java/com/duallink/app/module/DualLinkModule.kt`：`ModuleSetting` 追加 `options: List<String> = emptyList()`，供 CHOICE 渲染；纯增量，其它字段与顺序未动。
+- `app/src/main/java/com/duallink/app/module/ModuleRegistry.kt`：`BUILTIN_FACTORIES` 由空表改为 `listOf({ EmptyBuiltinModule })`；登记/查询/分发逻辑未改。
+- `app/src/main/java/com/duallink/app/MainActivity.kt`：底部栏新增「模块」tab（`Icons.Filled.Build`，位于「日志」右侧，避免主页/日志位移）；内容分支新增 `tab == 2`；新增二级导航状态 `openedModuleId`（null=列表页），使详情页切换 tab 后返回仍停在原处。
+
+### 交互与边界
+- 停用模块只让它不再收帧，**不删设置、不删授权**，重新启用后原样可用。
+- 能力授权按「模块 + 能力」逐项记录；`Capability.SHIZUKU_SHELL` 不在宿主白名单，界面上置灰并标注「后续版本预留，当前版本不可用」，不写盘、不允许打开（未实现 Shizuku）。
+- 自检按钮把 `Frame(Paths.moduleFrame(id, "ping"))` 交给 `ModuleRegistry.dispatch` 走一遍完整链路，结果指引用户去看「日志」页；这是 P-1 里唯一证明「模块可见且可用」的闭环动作，不发真实业务帧、不走网络。
+- 未做 P-2 zip 导入（`ModuleSource.IMPORTED` 仍只有枚举位）；未削弱 `FrameGuard` / `redact` / 日志脱敏 / 路径白名单——模块日志一律走 `ModuleHost.log`，脱敏口径仍只有 `CapabilityGateway.redact` 一处。
+
+### 验证
+- `./gradlew assembleDebug`（JAVA_HOME=A:\AndroidStudio\jbr）：
+  - 首轮 `BUILD SUCCESSFUL in 7s`，`38 actionable tasks: 5 executed, 33 up-to-date`；唯一警告是 `MainActivity.kt:1129` 的 `Slider` 弃用提示，属既有代码，非本阶段引入。
+  - 发现并修正一处运行期问题：内置空模块初版 id 写成 `builtin.empty`，带点号会被注册表 `^[A-Za-z0-9_-]{1,32}$` 拒绝登记（编译期不报错），已改为 `builtin_empty` 并同步预览与文案。
+  - 修正后复跑：`BUILD SUCCESSFUL in 3s`，`38 actionable tasks: 4 executed, 34 up-to-date`，无新增警告。
+- 真机验证项（待人工执行）：模块 tab 可见 → 列表出现「内置空模块」→ 进详情改三项设置 → 切到日志页点自检，日志出现「内置空模块收到自检帧」，且「自检强度」显示为所选值。
+
+### 边界与未做
+- 未新增任何依赖、未改 `gradle/libs.versions.toml`、根 `build.gradle.kts`、`settings.gradle.kts`、`gradle/wrapper/*`、`AndroidManifest.xml`。
+- 未删除既有逻辑：主页/日志两页结构、`LinkHub` 静态路由表、`FrameGuard`、日志脱敏全部保持原样。
+- 未提交 commit（按阶段流程，等下一阶段开始前再交）。
