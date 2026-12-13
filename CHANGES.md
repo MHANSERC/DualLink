@@ -679,3 +679,43 @@ K-05 V2 的 NTP 四时间戳探针按 `offset = ((T2-T1)+(T3-T4))/2` 拆上行/�
 ### 待复核
 
 首次混淆应用自身代码，release 包真机回归重点：`Prefs.kt` 中 `Role` / `MirrorPreset` / `MediaPreset` 的 `valueOf` 读写与升级兼容、`NotifListenerService` / `MediaBridge` / `NotifGuard` 的动态注册、双机链路与扫码绑定主流程。
+
+## 追加验证：R8 release 包双机实机回归
+
+### 测试包与设备
+
+| 项 | A 机 | B 机 |
+|---|---|---|
+| 序列号 | 2edfbb59 | 9e1d07a6 |
+| 机型 / 系统 | REDMI Note 12 Turbo（PJZ110 / ColorOS） | 泠的Xiaomi 17 Max（2605EPN8EC / HyperOS） |
+| prefs 角色 | SECONDARY（备用机） | PRIMARY（主力机） |
+
+- 测试包：`app-release-unsigned.apk`（R8 优化，1451.9 KB）经 `zipalign` + debug keystore 签名生成 `app-release-r8.apk`（约 1.50 MB），`adb install -r` 覆盖安装，两端数据保留。
+- 版本：`1.1-beta8`（versionCode 9）；主页兼容性自检卡片显示 `App 1.1-beta8（code 9，release）`，确认运行的为 release 构建而非 debug。
+- 安装前后 `duallink_prefs.xml` 已导出备份比对：角色、镜像方向、白名单、`trusted_peer_ids`、`peer_names` 均未变化。
+
+### 回归结论
+
+| 检查项 | 结果 | 证据 |
+|---|---|---|
+| `Prefs` 枚举 `valueOf`（`Role` / `MirrorPreset` / `MediaPreset`） | 通过 | A 显示「当前：本机(备用) → 主力机」，B 显示「当前：备用机 → 本机(主力)」，与 prefs `mirror_preset=SECONDARY_TO_PRIMARY` 一致；`media_preset=BOTH` 生效 |
+| 对端绑定卡片（K-01 准入） | 通过 | A「已绑定 1 台：泠的Xiaomi 17 Max，其他设备握手时会被拒绝」；B「已绑定 1 台：REDMI Note 12 Turbo」。`trusted_peer_ids` 与 `peer_names` 读取正常 |
+| `NotifListenerService` 动态注册 | 通过 | logcat `DualLink-Hub: 收到本机通知 pkg=com.android.shell app=Shell`，回调链完整，未因混淆失效 |
+| 白名单 / 方向判定 | 通过 | A：`白名单检查 pkg=com.android.shell 命中=false 集合=com.android.mms,com.tencent.mobileqq` → 跳过；B：`方向不允许，跳过：… role=PRIMARY mirror=true p2s=false s2p=true` |
+| 双机链路握手与心跳 | 通过 | 两端均「已连接」，心跳 92–347 ms，对端标识 `5a2794…` / `2d9729…` 与 `PRIMARY` / `SECONDARY` 对应正确 |
+| 断链 → 自动重连 | 通过 | 手动断开后 A 点「监听」进入「等待连接」，B 显示「重连中」，26 秒内两端恢复「已连接」 |
+| 跨机指令通道 | 通过 | A 端执行「→ 同步消除 Android 系统：'GKD'正在其他应用的上层显示内容」，对端下发消除正常落地 |
+| `MediaBridge` 媒体控制 | 通过 | A 显示对端播放曲目与「对端音量 42%」并可控制；B 显示「对端已暂停 / 对端音量 65%」 |
+| 崩溃与进程存活 | 通过 | 两端 crash buffer 对 `com.duallink` 计数 0，无 `FATAL EXCEPTION` / ANR，观察约 20 分钟进程持续存活 |
+| 前台服务与保活状态 | 通过 | 两端「前台服务运行中」「电池优化已豁免」显示正常 |
+| 白名单编辑写回 | 通过 | 选择页勾选 / 取消后计数实时更新，写回 prefs 生效；临时勾选项已恢复为原有 QQ + 信息两项 |
+
+### 未覆盖项
+
+- **真实消息端到端镜像**：`cmd notification post` 只能以 `com.android.shell` 身份投递，无法伪造白名单包的通知，故只验证到「监听 → 白名单判定 → 方向判定」三段；跨机弹通知需一条真实 QQ / 短信闭环（当前配置 A 备用 → B 主力、白名单 QQ + 信息，已就绪）。
+- **扫码重新配对**：需相机扫码，未执行。
+- **全新首装（无历史数据）场景**：本轮为覆盖升级，未验证首装路径。
+
+### 硬规则遵守
+
+本轮为实机验证，未修改任何源码、构建脚本、依赖或 `AndroidManifest.xml`；未删除既有逻辑或本文件历史记录；本轮相对工作区仅本文件追加。按要求未执行 `git commit`。
