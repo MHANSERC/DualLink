@@ -14,6 +14,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,15 +44,25 @@ import kotlinx.coroutines.delay
  * 这样授权、停用、日志脱敏都只有一处口径。
  */
 @Composable
-fun BatteryBoardCard(modifier: Modifier = Modifier) {
+fun BatteryBoardCard(
+    visibleState: State<Boolean> = mutableStateOf(true),
+    modifier: Modifier = Modifier,
+) {
     val ctx = LocalContext.current
-    val peer by BatteryModule.peer.collectAsState()
-    val note by BatteryModule.note.collectAsState()
+    val visible = visibleState.value
+    val peerRaw by BatteryModule.peer.collectAsState()
+    val noteRaw by BatteryModule.note.collectAsState()
+    // 主页隐藏时这些值冻结：预渲染后卡片一直留在组合里，
+    // 不冻结的话每 10s 的本机读数和对端推帧都会在隐藏页上重组
+    val peer by remember { derivedStateOf { if (visible) peerRaw else null } }
+    val note by remember { derivedStateOf { if (visible) noteRaw else "" } }
     var local by remember { mutableStateOf(BatteryModule.readLocal(ctx)) }
     var granted by remember { mutableStateOf(BatteryModule.hasReadGrant(ctx)) }
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
 
-    LaunchedEffect(Unit) {
+    // 只在可见时轮询；切回主页立刻读一次
+    LaunchedEffect(visible) {
+        if (!visible) return@LaunchedEffect
         while (true) {
             local = BatteryModule.refresh(ctx)
             now = System.currentTimeMillis()

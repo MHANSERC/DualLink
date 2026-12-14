@@ -15,20 +15,22 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
@@ -41,6 +43,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -50,7 +53,11 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import com.duallink.app.m0.requiredBtPermissions
 import com.duallink.app.rom.NearbyPermGuide
+import com.duallink.app.ui.components.SectionCard
+import com.duallink.app.ui.components.StatusTag
+import com.duallink.app.ui.components.TagTone
 import com.duallink.app.ui.theme.DualLinkTheme
+import com.duallink.app.ui.theme.Spacing
 import com.duallink.app.rom.RomGuide
 
 /**
@@ -115,10 +122,13 @@ fun StartPermissionScreen(onDone: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
+            // 与主页一致：插入边距固定在滚动区之外，不再写死 38dp 当状态栏高度
+            .statusBarsPadding()
+            .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp)
-            .padding(top = 38.dp, bottom = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(horizontal = Spacing.page)
+            .padding(top = Spacing.pageTop, bottom = Spacing.pageBottom),
+        verticalArrangement = Arrangement.spacedBy(Spacing.gap)
     ) {
         Text("开始使用 DualLink", style = MaterialTheme.typography.titleLarge)
         Text(
@@ -128,24 +138,24 @@ fun StartPermissionScreen(onDone: () -> Unit) {
         )
 
         // ---------------- 本机识别 + 该 ROM 的权限位置 ----------------
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("本机系统：${rom.label}", style = MaterialTheme.typography.labelLarge)
-                Text(
-                    "权限位置：${NearbyPermGuide.path(rom)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+        SectionCard(
+            title = "本机系统：${rom.label}",
+            icon = rememberVectorPainter(Icons.Filled.Info),
+        ) {
+            Text(
+                "权限位置：${NearbyPermGuide.path(rom)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
 
         // ---------------- 权限状态 ----------------
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("权限状态", style = MaterialTheme.typography.labelLarge)
-                PermissionStateRow("附近设备（蓝牙扫描）", scanOk)
-                PermissionStateRow("蓝牙连接", connectOk)
-            }
+        SectionCard(
+            title = "权限状态",
+            icon = rememberVectorPainter(Icons.Filled.Lock),
+        ) {
+            PermissionStateRow("附近设备（蓝牙扫描）", scanOk)
+            PermissionStateRow("蓝牙连接", connectOk)
         }
 
         // ---------------- 操作区 ----------------
@@ -161,7 +171,7 @@ fun StartPermissionScreen(onDone: () -> Unit) {
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(Spacing.iconText))
                 Text("允许查找附近的设备")
             }
         } else if (!allOk && permanentlyDenied) {
@@ -175,14 +185,14 @@ fun StartPermissionScreen(onDone: () -> Unit) {
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(Spacing.iconText))
                 Text("去系统设置开启")
             }
         } else {
             // 已经全给了，别让用户再点一次弹窗，直接放行
             Button(onClick = onDone, modifier = Modifier.fillMaxWidth()) {
                 Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(Spacing.iconText))
                 Text("进入 DualLink")
             }
         }
@@ -203,7 +213,7 @@ fun StartPermissionScreen(onDone: () -> Unit) {
         if (!supportsNearbyPerm) {
             Text(
                 "Android 12 以下没有这项权限，直接用已配对的设备即可。",
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
@@ -213,28 +223,16 @@ fun StartPermissionScreen(onDone: () -> Unit) {
 @Composable
 private fun PermissionStateRow(name: String, granted: Boolean) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(name, style = MaterialTheme.typography.bodyMedium)
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Icon(
-                imageVector = if (granted) Icons.Filled.CheckCircle else Icons.Filled.Warning,
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
-                tint = if (granted) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.error
-            )
-            Text(
-                if (granted) "已授权" else "未授权",
-                style = MaterialTheme.typography.labelMedium,
-                color = if (granted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-            )
-        }
+        // 状态统一走 StatusTag，不再是「彩色图标 + 彩色小字」两处颜色各写一遍
+        StatusTag(
+            text = if (granted) "已授权" else "未授权",
+            tone = if (granted) TagTone.POSITIVE else TagTone.ERROR,
+        )
     }
 }
 

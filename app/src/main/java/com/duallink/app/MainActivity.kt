@@ -15,18 +15,29 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -34,12 +45,16 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -48,22 +63,21 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
@@ -73,21 +87,47 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 import com.duallink.app.diag.CompatReport
 import com.duallink.app.link.LinkHub
 import com.duallink.app.link.LinkService
@@ -137,9 +177,13 @@ import com.duallink.app.ui.NotifWhitelistScreen
 import com.duallink.app.ui.components.ConnectionActionRow
 import com.duallink.app.ui.components.LinkStatusPill
 import com.duallink.app.ui.components.MediaTransportRow
+import com.duallink.app.ui.components.SectionCard
 import com.duallink.app.ui.components.SegmentedChoiceRow
+import com.duallink.app.ui.components.StatusTag
+import com.duallink.app.ui.components.TagTone
 import com.duallink.app.ui.StartPermissionScreen
 import com.duallink.app.ui.theme.DualLinkTheme
+import com.duallink.app.ui.theme.Spacing
 import com.duallink.proto.MediaAction
 import com.duallink.proto.MediaState
 import kotlinx.coroutines.delay
@@ -200,44 +244,88 @@ class MainActivity : ComponentActivity() {
                     // 才发现扫描不到对端。注意 MirrorScreen 内部行为（含 LinkService.ensureRunning）
                     // 一点没动，这里只做入口切换。
                     var startDone by remember { mutableStateOf(appCtx.startPermissionDone) }
-                    // 消息同步白名单页（v1.1-beta5）：整机只有「开始界面 / 主页 / 白名单」三页，
-                    // 用 Compose 状态切换就够了，不为了这点导航引入 Navigation 库。
+                    // 二级页（消息同步应用 / 权限引导）不再换掉主页：主页留在下面，二级页盖在上面，
+                    // 做「容器变换」——从被点的那张卡片带圆角长到整屏，退回时原路缩回那张卡片。
+                    // closing 表示正在往回缩：缩完才把 open 置 false，页面这时才从组合里摘掉，
+                    // 摘早了就成了硬切，容器没有地方缩回去。
                     var whitelistOpen by remember { mutableStateOf(false) }
-                    // 屏幕切换只做淡入淡出（方案 §6.5：工具型 App 不给方向暗示）
-                    val screen = when {
-                        !startDone -> 0
-                        whitelistOpen -> 1
-                        else -> 2
-                    }
+                    var whitelistClosing by remember { mutableStateOf(false) }
+                    var whitelistOrigin by remember { mutableStateOf<Rect?>(null) }
+                    var guideOpen by remember { mutableStateOf(false) }
+                    var guideClosing by remember { mutableStateOf(false) }
+                    var guideOrigin by remember { mutableStateOf<Rect?>(null) }
+                    // 系统返回手势：二级页里先把二级页收起来，而不是直接退出应用
+                    BackHandler(enabled = whitelistOpen && !whitelistClosing) { whitelistClosing = true }
+                    BackHandler(enabled = guideOpen && !guideClosing) { guideClosing = true }
                     // transitionSpec 不是 @Composable 作用域，spec 先在组合里取出来
                     val screenEffects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
                     AnimatedContent(
-                        targetState = screen,
+                        targetState = startDone,
+                        // 首启开始界面 → 主页：仍只做淡入淡出（方案 §6.5）
                         transitionSpec = {
                             fadeIn(animationSpec = screenEffects) togetherWith
                                 fadeOut(animationSpec = screenEffects)
                         },
-                        label = "screen-switch",
-                    ) { target ->
-                        when (target) {
-                            0 -> StartPermissionScreen(
-                                onDone = {
-                                    appCtx.startPermissionDone = true
-                                    startDone = true
+                        label = "first-launch",
+                    ) { started ->
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .background(MaterialTheme.colorScheme.background)
+                        ) {
+                            if (!started) {
+                                StartPermissionScreen(
+                                    onDone = {
+                                        appCtx.startPermissionDone = true
+                                        startDone = true
+                                    }
+                                )
+                            } else {
+                                val whitelistProgress = rememberExpandProgress(
+                                    target = if (whitelistOpen && !whitelistClosing) 1f else 0f,
+                                    onSettled = {
+                                        whitelistOpen = false
+                                        whitelistClosing = false
+                                    }
+                                )
+                                val guideProgress = rememberExpandProgress(
+                                    target = if (guideOpen && !guideClosing) 1f else 0f,
+                                    onSettled = {
+                                        appCtx.startPermissionDone = true
+                                        startDone = true
+                                        guideOpen = false
+                                        guideClosing = false
+                                    }
+                                )
+                                // 两个二级页不会同时开着，取进度大的那个给下层页做模糊压暗
+                                val backdropProgress = remember {
+                                    derivedStateOf { maxOf(whitelistProgress.value, guideProgress.value) }
                                 }
-                            )
-
-                            1 -> NotifWhitelistScreen(onBack = { whitelistOpen = false })
-
-                            else -> MirrorScreen(
-                                // 主页「打开权限引导」：把首启标记复位再切回开始界面，
-                                // 保证「稍后设置」之后随时能重新进引导
-                                onOpenPermissionGuide = {
-                                    appCtx.startPermissionDone = false
-                                    startDone = false
-                                },
-                                onOpenWhitelist = { whitelistOpen = true }
-                            )
+                                ExpandBackdrop(progress = backdropProgress) {
+                                    MirrorScreen(
+                                        onOpenPermissionGuide = { origin ->
+                                            guideOrigin = origin
+                                            guideClosing = false
+                                            guideOpen = true
+                                        },
+                                        onOpenWhitelist = { origin ->
+                                            whitelistOrigin = origin
+                                            whitelistClosing = false
+                                            whitelistOpen = true
+                                        }
+                                    )
+                                }
+                                if (whitelistOpen) {
+                                    ExpandablePage(origin = whitelistOrigin, progress = whitelistProgress) {
+                                        NotifWhitelistScreen(onBack = { whitelistClosing = true })
+                                    }
+                                }
+                                if (guideOpen) {
+                                    ExpandablePage(origin = guideOrigin, progress = guideProgress) {
+                                        StartPermissionScreen(onDone = { guideClosing = true })
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -246,10 +334,16 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/**
+ * 主页。四个页签（主页 / 日志 / 模块 / 设置）预渲染在同一层里。
+ *
+ * 两个二级页入口都带回参：被点的那张卡片在窗口里的位置（[Rect]），
+ * 二级页就以它为起点「长」到整屏，退回时原路缩回这张卡片。
+ */
 @Composable
 fun MirrorScreen(
-    onOpenPermissionGuide: () -> Unit = {},
-    onOpenWhitelist: () -> Unit = {}
+    onOpenPermissionGuide: (Rect) -> Unit = {},
+    onOpenWhitelist: (Rect) -> Unit = {}
 ) {
     val ctx = LocalContext.current
     val main = remember { Handler(Looper.getMainLooper()) }
@@ -423,38 +517,82 @@ fun MirrorScreen(
     ) { }
 
     val listState = rememberLazyListState()
-    // 日志独立成页后，切回「日志」页也要能自动落到底部
-    LaunchedEffect(logs.size) {
-        if (logs.isNotEmpty()) listState.animateScrollToItem(logs.size - 1)
-    }
 
     // v1.1-beta8（阶段二第 4 项）：底部菜单栏分页。日志面板原本常驻主页底部，
     // 任意界面截图（含日后商店图/README 配图）都会把对端 deviceId 带出去；
     // 独立成页后，主页回归纯状态展示，日志页只在主动查看时出现。
-    var tab by remember { mutableStateOf(0) }
+    val tabState = remember { mutableStateOf(0) }
+    // 主页是否可见：只给自带轮询的组件（电量看板）用，页面本身不读它
+    val homeVisible = remember { derivedStateOf { tabState.value == 0 } }
+
+    // 日志独立成页后，切回「日志」页也要能自动落到底部；只在日志页可见时才滚，
+    // 否则每来一条日志都会在隐藏页上跑一段滚动动画，白白占主线程。
+    // 读 tabState 的只有这个小组件和胶囊：页面本身不会跟着重组
+    LogAutoScroll(tabState = tabState, logs = logs, listState = listState)
     // P-1：模块页内部的二级导航。null 表示停在列表页，非空表示进了某模块详情。
     // 放在 tab 旁边而不是模块页内部：详情页切到别的 tab 再切回来，应当还停在原来那一步，
     // 免得用户以为是「返回」了却要重新点一遍。
     var openedModuleId by remember { mutableStateOf<String?>(null) }
+    // 详情页盖在列表上面做容器变换：origin 是被点的那张模块卡片的位置；
+    // closing 表示正在缩回那张卡片——缩完才把 openedModuleId 置 null，详情这时才出组合。
+    var moduleClosing by remember { mutableStateOf(false) }
+    var moduleOrigin by remember { mutableStateOf<Rect?>(null) }
+    val moduleProgress = rememberExpandProgress(
+        target = if (openedModuleId != null && !moduleClosing) 1f else 0f,
+        onSettled = {
+            openedModuleId = null
+            moduleClosing = false
+            moduleOrigin = null
+        }
+    )
+    // 模块详情开着、且模块页此刻看得见时，才让详情接管系统返回手势。
+    // 页面是预渲染的，隐藏时仍留在组合里；不加这个条件的话，在别的 tab 上按返回
+    // 会把看不见的详情页给弹掉。缩回动画播到一半时也不接管，免得连按两下直接退出应用。
+    val moduleDetailBackVisible = remember {
+        derivedStateOf { tabState.value == 2 && openedModuleId != null && !moduleClosing }
+    }
 
-    Column(Modifier.fillMaxSize()) {
-        if (tab == 2) {
-            val openId = openedModuleId
-            if (openId != null) {
-                ModuleDetailScreen(
-                    moduleId = openId,
-                    onBack = { openedModuleId = null },
-                    // 与日志页同理：不带走 weight，内层 fillMaxSize 会把底栏挤出屏幕
-                    modifier = Modifier.weight(1f)
-                )
-            } else {
+    // 底栏改成悬浮胶囊后不再占位：页面铺满整屏，胶囊叠在上面，
+    // 所以每个页面自己让开系统导航栏，并给底部留出胶囊的余量（[FloatingNavClearance]）。
+    val pageModifier = Modifier
+        .fillMaxSize()
+        .navigationBarsPadding()
+        .padding(bottom = FloatingNavClearance)
+
+    Box(Modifier.fillMaxSize()) {
+        // 四页预渲染：始终组合 + 按真实尺寸布局 + 已绘制成图层，不可见的挪到屏幕外
+        // （既不参与合成，也收不到触摸）。切页只是把目标页挪回原位 —— 没有组合、布局、首绘，
+        // 所以点下去画面立刻切换，胶囊吸附动画也不会被换页打断。
+        // 模块详情是二级页：系统返回手势由它接管，但只在它真的看得见时（见 [moduleDetailBackVisible]）
+        ModuleDetailBackHandler(visibleState = moduleDetailBackVisible) { moduleClosing = true }
+        Box(
+            Modifier
+                .fillMaxSize()
+                .offset { IntOffset(if (tabState.value == 2) 0 else ParkedPageOffsetPx, 0) }
+                .graphicsLayer { }
+        ) {
+            // 列表始终留在下面：详情是盖在它上面长出来的，展开时列表整体模糊压暗。
+            // refreshKey 让详情关闭时列表重读一遍注册表（模块可能刚被停用/启用）
+            ExpandBackdrop(progress = moduleProgress) {
                 ModuleListScreen(
-                    onOpenModule = { openedModuleId = it },
-                    modifier = Modifier.weight(1f)
+                    onOpenModule = { id, origin ->
+                        moduleOrigin = origin
+                        moduleClosing = false
+                        openedModuleId = id
+                    },
+                    refreshKey = openedModuleId,
+                    modifier = pageModifier
                 )
             }
-        } else if (tab == 1) {
-            LogPane(
+        }
+        Box(
+            Modifier
+                .fillMaxSize()
+                .offset { IntOffset(if (tabState.value == 1) 0 else ParkedPageOffsetPx, 0) }
+                .graphicsLayer { }
+        ) {
+            GatedLogPane(
+                tabState = tabState,
                 logs = logs,
                 listState = listState,
                 onRepair = { LinkHub.repairListener(ctx) },
@@ -462,19 +600,33 @@ fun MirrorScreen(
                     logs.clear()
                     LinkHub.clearLog()
                 },
-                // 必须带走 weight：否则内层 fillMaxSize 会吃掉整个屏幕高度，底栏被挤出屏幕
-                modifier = Modifier.weight(1f)
+                modifier = pageModifier
             )
-        } else {
-            Column(
+        }
+        Box(
+            Modifier
+                .fillMaxSize()
+                .offset { IntOffset(if (tabState.value == 0) 0 else ParkedPageOffsetPx, 0) }
+                .graphicsLayer { }
+        ) {
+            // 页面内容约 5800px、视口只有 2300px。整页一次性组合（Column + verticalScroll）时，
+            // 首屏外的 7 张卡也要在换页那一帧里组合 + 布局 + 首绘，实测那一帧 210ms；
+            // 改成 LazyColumn 后换页只组合首屏可见的几块，其余滚动到时再按需组合。
+            LazyColumn(
                 modifier = Modifier
-                    .weight(1f)
-                    // 卡片越加越多，必须可滚动 —— 否则新增的「音乐控制」会被挤出屏幕且够不着。
-                    // 注意：滚动容器里不能再用 weight()，所以日志区没有留在本页，而是独立成页。
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp)
-                    .padding(top = 38.dp, bottom = 12.dp)
+                    .fillMaxSize()
+                    // 顶部原来写死 38dp 当状态栏高度，换机型就不准；改成按真实插入边距留白。
+                    // 放在滚动区之外：内容滚上去不会压到状态栏图标。
+                    .statusBarsPadding()
+                    .navigationBarsPadding(),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                    start = Spacing.page,
+                    end = Spacing.page,
+                    top = Spacing.pageTop,
+                    bottom = FloatingNavClearance,
+                ),
             ) {
+        item {
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -484,6 +636,7 @@ fun MirrorScreen(
             // 顶部状态胶囊（方案 §6.3「App 名 + 连接状态胶囊」）：energy 只点亮这一处
             LinkStatusPill(state = linkState, label = stateText(linkState))
         }
+        Spacer(Modifier.height(Spacing.tight))
         Text(
             "状态：${stateText(linkState)} ｜ 本机：${btName(adapter)}",
             style = MaterialTheme.typography.bodySmall,
@@ -492,7 +645,7 @@ fun MirrorScreen(
         Text(
             "监听器${if (listenerOk) "在线" else "掉线"} ｜ 心跳${if (rtt >= 0) " ${rtt}ms" else " —"}" +
                 if (peerLine.isEmpty()) "" else " ｜ $peerLine",
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelMedium,
             color = if (listenerOk) MaterialTheme.colorScheme.onSurfaceVariant
             else MaterialTheme.colorScheme.error
         )
@@ -501,7 +654,7 @@ fun MirrorScreen(
         if (notifAccess) {
             Text(
                 freshnessText,
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelMedium,
                 color = when (freshness) {
                     NotifGuard.Freshness.DEAD,
                     NotifGuard.Freshness.NO_INSTANCE,
@@ -513,15 +666,21 @@ fun MirrorScreen(
             )
         }
 
+        }
+        item {
         // ---------------- 电量看板（#17） ----------------
         // 模块被停用、或卡片开关关掉时整块退场：不在主页留一张空壳卡片
         if (batteryCardOn && ModuleRegistry.isEnabled(ctx, BatteryModule.id)) {
-            Spacer(Modifier.height(8.dp))
-            BatteryBoardCard()
+            Spacer(Modifier.height(Spacing.gap))
+            BatteryBoardCard(visibleState = homeVisible)
         }
 
+        }
+        item {
         // ---------------- 权限 ----------------
         // 三项权限都满足后整卡退场：条件已满足，提示就不该继续占位
+        // 记下这张卡在窗口里的位置：权限引导页就以它为起点长到整屏，退回时缩回这里
+        var guideCardBounds by remember { mutableStateOf(Rect.Zero) }
         AnimatedVisibility(
             visible = !granted || !notifAccess || !postNotifOk,
             enter = fadeIn(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()) +
@@ -530,79 +689,85 @@ fun MirrorScreen(
                 shrinkVertically(animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec()),
             label = "permission-card",
         ) {
-            Spacer(Modifier.height(8.dp))
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("还需要授权", style = MaterialTheme.typography.labelLarge)
-                    if (!granted) {
-                        Button(
-                            onClick = { btPermLauncher.launch(requiredBtPermissions()) },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("授予蓝牙权限")
-                        }
-                    }
-                    if (!notifAccess) {
-                        Button(
-                            onClick = {
-                                runCatching {
-                                    ctx.startActivity(
-                                        Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
-                                    )
-                                }.onFailure {
-                                    LinkHub.log("无法打开通知使用权页面：${it.message}")
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Filled.Notifications, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("开启通知使用权（读通知必需）")
-                        }
-                    }
-                    if (!postNotifOk) {
-                        Button(
-                            onClick = {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                    notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Filled.Notifications, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("允许发送通知（镜像必需）")
-                        }
-                    }
-                    // 权限被永久拒绝（或当初点了「稍后设置」）时的回头路：重新进「开始界面」，
-                    // 按本机 ROM 给出精确路径与深链
-                    OutlinedButton(
-                        onClick = onOpenPermissionGuide,
+            Spacer(Modifier.height(Spacing.gap))
+            SectionCard(
+                title = "还需要授权",
+                icon = rememberVectorPainter(Icons.Filled.Lock),
+                modifier = Modifier.onGloballyPositioned { guideCardBounds = it.boundsInRoot() },
+            ) {
+                if (!granted) {
+                    Button(
+                        onClick = { btPermLauncher.launch(requiredBtPermissions()) },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("打开权限引导")
+                        Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(Spacing.iconText))
+                        Text("授予蓝牙权限")
                     }
+                }
+                if (!notifAccess) {
+                    Button(
+                        onClick = {
+                            runCatching {
+                                ctx.startActivity(
+                                    Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                                )
+                            }.onFailure {
+                                LinkHub.log("无法打开通知使用权页面：${it.message}")
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Filled.Notifications, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(Spacing.iconText))
+                        Text("开启通知使用权（读通知必需）")
+                    }
+                }
+                if (!postNotifOk) {
+                    Button(
+                        onClick = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Filled.Notifications, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(Spacing.iconText))
+                        Text("允许发送通知（镜像必需）")
+                    }
+                }
+                // 权限被永久拒绝（或当初点了「稍后设置」）时的回头路：重新进「开始界面」，
+                // 按本机 ROM 给出精确路径与深链
+                OutlinedButton(
+                    onClick = { onOpenPermissionGuide(guideCardBounds) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(Spacing.iconText))
+                    Text("打开权限引导")
                 }
             }
         }
 
+        }
+        item {
         // ---------------- 连接 ----------------
-        Spacer(Modifier.height(8.dp))
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(12.dp)) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("连接", style = MaterialTheme.typography.labelLarge)
-                    LinkStatusPill(state = linkState, label = stateText(linkState))
-                }
+        Spacer(Modifier.height(Spacing.gap))
+        SectionCard(
+            title = "连接",
+            icon = painterResource(R.drawable.ic_link),
+            trailing = { LinkStatusPill(state = linkState, label = stateText(linkState)) },
+        ) {
 
+                // 没授权时列表本来就是空的，这时给「去配对」的提示是误导，只在已授权且确实没有设备时说
+                if (granted && devices.isEmpty()) {
+                    Text(
+                        "暂无已配对设备，请先在系统蓝牙里配对",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 LazyColumn(Modifier.heightIn(max = 112.dp)) {
                     items(devices) { dev ->
                         Row(
@@ -619,7 +784,7 @@ fun MirrorScreen(
                                 selected = selected?.address == dev.address,
                                 onClick = { selected = dev }
                             )
-                            Text(dev.safeName(), style = MaterialTheme.typography.bodySmall)
+                            Text(dev.safeName(), style = MaterialTheme.typography.bodyMedium)
                         }
                     }
                 }
@@ -648,180 +813,47 @@ fun MirrorScreen(
                 // 操作提示从主页最底部上移到「连接」卡内，紧贴按钮更易看到
                 Text(
                     "A 机点「监听」→ B 机选中 A 点「连接」→ 触发一条微信通知看对端",
-                    style = MaterialTheme.typography.labelSmall
-                )
-            }
-        }
-
-        // ---------------- 保活（方案 §7.1 三路）----------------
-        Spacer(Modifier.height(8.dp))
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("保活", style = MaterialTheme.typography.labelLarge)
-                    Text(
-                        "前台服务运行中",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-                // 真正起作用的两路，直接摊开给用户看，而不是藏在下面两张卡里
-                Text(
-                    "① 前台服务（connectedDevice）— 进程优先级已提升\n" +
-                        "② 电池优化 — " + if (batteryOk) "已豁免" else "未豁免（去下面的省电设置里点一下）",
-                    style = MaterialTheme.typography.bodySmall
-                )
-                Text(
-                    "③ 自启动 / 省电策略 — 需手动设置，见下方「省电设置」",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    // 注意括号：`"a" + if (c) "x" else "y" + "z"` 会把 "z" 只接到 else 分支上
-                    // R5：上次对端是完整蓝牙 MAC，属硬件身份，这里只留 OUI 段
-                    "自动重连：" + (if (ctx.autoConnect) "开" else "关") +
-                        "｜上次对端 " + ctx.lastPeerMac.let {
-                            if (it.isEmpty()) "—" else LinkHub.maskedMac(it)
-                        },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
 
-        // ---------------- 省电引导（方案 §7.2 第④层）----------------
-        Spacer(Modifier.height(8.dp))
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                // ---------------- 对端绑定（K-01 应用层准入）----------------
+                // 握手时只有信任列表里的 deviceId 才被放行。换对端手机 / 对端恢复出厂后，
+                // 本机必须先点一次「解除绑定」，否则旧记录会让新设备一直被拒。
+                // 原本是一张独立卡片，并进「连接」卡：绑的是哪台，本来就是连接关系的一部分。
+                HorizontalDivider()
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("省电设置（${guide.rom.label}）", style = MaterialTheme.typography.labelLarge)
-                    Text(
-                        if (batteryOk) "已豁免" else "未豁免",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (batteryOk) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.error
-                    )
+                    Text("对端绑定", style = MaterialTheme.typography.titleSmall)
+                    OutlinedButton(onClick = {
+                        LinkHub.resetPeerBinding(ctx)
+                        trustedIds = emptySet()
+                        trustedNames = emptyMap()
+                    }) { Text("解除绑定") }
                 }
                 Text(
-                    "系统会冻结后台 App。不做这几步，熄屏久了收不到通知。",
-                    style = MaterialTheme.typography.labelSmall,
+                    bindingSummary(trustedIds, trustedNames),
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    "换备用机、对端恢复出厂或换机后：本机点「解除绑定」，两端重新配对再连接",
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                guide.steps.forEachIndexed { i, step ->
-                    Text(
-                        "${i + 1}. $step",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Button(
-                        onClick = {
-                            RomGuide.openBestSettings(ctx, guide)?.let { LinkHub.log(it) }
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) { Text("去开启后台权限") }
-
-                    FilledTonalButton(
-                        onClick = {
-                            runCatching {
-                                ctx.startActivity(RomGuide.requestIgnoreBatteryOptimization(ctx))
-                            }.onFailure {
-                                LinkHub.log("无法申请忽略电池优化：${it.message}")
-                            }
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) { Text("忽略电池优化") }
-                }
-            }
         }
 
-        // ---------------- 兼容性自检（分发测试用）----------------
-        Spacer(Modifier.height(8.dp))
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("兼容性自检（${guide.rom.short}）", style = MaterialTheme.typography.labelLarge)
-                    Text(CompatReport.modelLine(), style = MaterialTheme.typography.labelSmall)
-                }
-                Text(
-                    "识别依据：" + guide.evidence,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    "App " + CompatReport.appVersion(ctx),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    "分发测试时让对方点「复制报告」，把整段文本发回即可定位问题。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    FilledTonalButton(
-                        onClick = {
-                            val report = CompatReport.build(ctx)
-                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            if (cm == null) {
-                                LinkHub.log("剪贴板不可用，无法复制报告")
-                            } else {
-                                cm.setPrimaryClip(
-                                    ClipData.newPlainText("DualLink 兼容性报告", report)
-                                )
-                                LinkHub.log("兼容性报告已复制（${report.length} 字），直接粘贴发给开发者")
-                            }
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_content_copy),
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text("复制报告")
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            RomGuide.openBestSettings(ctx, guide)?.let { LinkHub.log(it) }
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) { Text("打开后台设置") }
-                }
-            }
         }
-
+        item {
         // ---------------- 本机角色（独立卡片，仅调整展示位置，逻辑不变）----------------
-        Spacer(Modifier.height(8.dp))
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text("本机角色", style = MaterialTheme.typography.labelLarge)
-                Text(
-                    "切换会同步对端设备",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+        Spacer(Modifier.height(Spacing.gap))
+        SectionCard(
+            title = "本机角色",
+            subtitle = "切换会同步对端设备",
+            icon = painterResource(R.drawable.ic_swap_horiz),
+        ) {
                 SegmentedChoiceRow(
                     options = Role.entries,
                     selected = myRole,
@@ -845,35 +877,27 @@ fun MirrorScreen(
                         }
                     }
                 )
-            }
         }
 
+        }
+        item {
         // ---------------- 通知镜像（方案 §5.6.4 三层）----------------
-        Spacer(Modifier.height(8.dp))
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text("通知镜像", style = MaterialTheme.typography.labelLarge)
-                        Text(
-                            "① 总开关",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+        Spacer(Modifier.height(Spacing.gap))
+        SectionCard(
+            title = "通知镜像",
+            subtitle = "① 总开关",
+            icon = rememberVectorPainter(Icons.Filled.Notifications),
+            trailing = {
+                Switch(
+                    checked = mirror,
+                    onCheckedChange = {
+                        mirror = it
+                        ctx.mirrorEnabled = it
+                        LinkHub.pushDirectionConfig(ctx)
                     }
-                    Switch(
-                        checked = mirror,
-                        onCheckedChange = {
-                            mirror = it
-                            ctx.mirrorEnabled = it
-                            LinkHub.pushDirectionConfig(ctx)
-                        }
-                    )
-                }
+                )
+            },
+        ) {
 
                 // v1.1-beta7：通知监听「假在线」状态行 —— 只在权限已授予、但监听器实例仍为 null 时出现。
                 // v1.1-beta8：并入 NotifGuard 的后台自愈计数，把「自动重试了几次、还在被拦」讲明白。
@@ -883,47 +907,65 @@ fun MirrorScreen(
                         freshness == NotifGuard.Freshness.DEAD ||
                         freshness == NotifGuard.Freshness.NO_INSTANCE)
                 ) {
-                    Text(
-                        "通知监听未生效，消息无法镜像",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(top = 6.dp)
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    // 告警单独占一块 error 容器：原来只是几行红字，夹在开关和方向之间很容易被划过去
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        shape = MaterialTheme.shapes.medium,
                     ) {
-                        Text(
-                            when {
-                                rebindMsg.isNotBlank() -> rebindMsg
-                                guardFailures > 0 ->
-                                    "后台已自动重试 $guardAttempts 次仍未生效，系统仍在拦截绑定"
-                                else -> "授权已给，但系统没有真正绑定监听器（后台每 60s 自动重试）"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f).padding(end = 8.dp)
-                        )
-                        OutlinedButton(onClick = {
-                            rebindMsg = "已请求重绑，等待系统响应…"
-                            rebindSeq += 1
-                            NotifListenerService.requestRebind(ctx, "manual")
-                        }) { Text("重新绑定", fontSize = 12.sp) }
-                    }
-                    // 连续失败 3 次以上：自动重试已经属于碰运气，说明这台 ROM 的策略窗口
-                    // 对后台 bind 是硬拦，给一条确定的系统侧出路，别让用户死等。
-                    if (guardFailures >= 3) {
-                        OutlinedButton(
-                            onClick = { RomGuide.openBestSettings(ctx, guide) },
-                            modifier = Modifier.padding(top = 6.dp)
-                        ) { Text("去放行自启动 / 后台运行", fontSize = 12.sp) }
+                        Column(
+                            Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(Spacing.inner)
+                        ) {
+                            Text(
+                                "通知监听未生效，消息无法镜像",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    when {
+                                        rebindMsg.isNotBlank() -> rebindMsg
+                                        guardFailures > 0 ->
+                                            "后台已自动重试 $guardAttempts 次仍未生效，系统仍在拦截绑定"
+                                        else -> "授权已给，但系统没有真正绑定监听器（后台每 60s 自动重试）"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f).padding(end = Spacing.inner)
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        rebindMsg = "已请求重绑，等待系统响应…"
+                                        rebindSeq += 1
+                                        NotifListenerService.requestRebind(ctx, "manual")
+                                    },
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        contentColor = MaterialTheme.colorScheme.onErrorContainer
+                                    ),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.onErrorContainer),
+                                ) { Text("重新绑定") }
+                            }
+                            // 连续失败 3 次以上：自动重试已经属于碰运气，说明这台 ROM 的策略窗口
+                            // 对后台 bind 是硬拦，给一条确定的系统侧出路，别让用户死等。
+                            if (guardFailures >= 3) {
+                                OutlinedButton(
+                                    onClick = { RomGuide.openBestSettings(ctx, guide) },
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        contentColor = MaterialTheme.colorScheme.onErrorContainer
+                                    ),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.onErrorContainer),
+                                ) { Text("去放行自启动 / 后台运行") }
+                            }
+                        }
                     }
                 }
 
                 Text(
                     "② 同步方向",
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 SegmentedChoiceRow(
@@ -948,7 +990,7 @@ fun MirrorScreen(
                 if (dirSource == DIRECTION_SOURCE_PEER) {
                     Text(
                         "当前方向由对端设备同步而来；在本机改动会覆盖对端的设置",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -962,10 +1004,10 @@ fun MirrorScreen(
                         shrinkVertically(animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec()),
                     label = "mirror-both-switches",
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(Spacing.tight)) {
                         Text(
                             "③ 单方向开关",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         SwitchRow("主力机 → 备用机", p2s) {
@@ -994,120 +1036,73 @@ fun MirrorScreen(
                 }
                 Text(
                     "可能要应用管理同步关闭才生效",
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
                 Text(
                     if (mirror) "当前：${activeDirection(myRole, p2s, s2p)}" else "已关闭，通知不再同步",
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary
                 )
-            }
         }
 
-        // ---------------- 对端绑定（K-01 应用层准入）----------------
-        // 握手时只有信任列表里的 deviceId 才被放行。换对端手机 / 对端恢复出厂后，
-        // 本机必须先点一次「解除绑定」，否则旧记录会让新设备一直被拒。
-        Spacer(Modifier.height(8.dp))
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("对端绑定", style = MaterialTheme.typography.labelLarge)
-                        Text(
-                            bindingSummary(trustedIds, trustedNames),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    OutlinedButton(onClick = {
-                        LinkHub.resetPeerBinding(ctx)
-                        trustedIds = emptySet()
-                        trustedNames = emptyMap()
-                    }) { Text("解除绑定") }
-                }
-                Text(
-                    "换备用机、对端恢复出厂或换机后：本机点「解除绑定」，两端重新配对再连接",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
         }
-
+        item {
         // ---------------- 消息同步应用白名单（v1.1-beta5）----------------
         // 只决定「哪些应用的通知发给对端」，本机通知栏照旧；开关关闭时行为等同 beta4。
-        Spacer(Modifier.height(8.dp))
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+        // 记下这张卡在窗口里的位置：白名单页就以它为起点长到整屏，退回时缩回这里
+        var whitelistCardBounds by remember { mutableStateOf(Rect.Zero) }
+        Spacer(Modifier.height(Spacing.gap))
+        SectionCard(
+            title = "消息同步应用",
+            subtitle = "选择哪些应用的通知才镜像到另一台手机",
+            icon = rememberVectorPainter(Icons.AutoMirrored.Filled.List),
+            modifier = Modifier.onGloballyPositioned { whitelistCardBounds = it.boundsInRoot() },
+            trailing = {
+                StatusTag(if (wlEnabled) "仅同步所选 $wlCount 个" else "全部同步")
+            },
+        ) {
+                FilledTonalButton(
+                    onClick = { onOpenWhitelist(whitelistCardBounds) },
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column {
-                        Text("消息同步应用", style = MaterialTheme.typography.labelLarge)
-                        Text(
-                            "选择哪些应用的通知才镜像到另一台手机",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Text(
-                        if (wlEnabled) "仅同步所选 $wlCount 个" else "全部同步",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-                FilledTonalButton(onClick = onOpenWhitelist, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("选择要同步的应用")
                 }
-            }
         }
 
+        }
+        item {
         // ---------------- 音乐播放控制（方案 §5.8）----------------
         // 和上面的通知镜像**完全独立**：另一套开关、另一套方向、另一套持久化键。
-        Spacer(Modifier.height(8.dp))
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text("音乐控制", style = MaterialTheme.typography.labelLarge)
-                        Text(
-                            "① 总开关（与通知镜像互相独立）",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+        Spacer(Modifier.height(Spacing.gap))
+        SectionCard(
+            title = "音乐控制",
+            subtitle = "① 总开关（与通知镜像互相独立）",
+            icon = painterResource(R.drawable.ic_music_note),
+            trailing = {
+                Switch(
+                    checked = mediaOn,
+                    onCheckedChange = {
+                        mediaOn = it
+                        ctx.mediaEnabled = it
+                        LinkHub.pushMediaDirectionConfig(ctx)
                     }
-                    Switch(
-                        checked = mediaOn,
-                        onCheckedChange = {
-                            mediaOn = it
-                            ctx.mediaEnabled = it
-                            LinkHub.pushMediaDirectionConfig(ctx)
-                        }
-                    )
-                }
+                )
+            },
+        ) {
 
                 Text(
                     // 未连接时不报具体播放状态，避免把上次缓存的旧状态当成现状。
                     if (linkState == LinkState.CONNECTED) mediaStatusLabel(peerMediaState) else "对端播放控制",
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
                     if (linkState == LinkState.CONNECTED) mediaLine(peerMediaState) else "未连接",
-                    style = MaterialTheme.typography.bodySmall
+                    style = MaterialTheme.typography.bodyMedium
                 )
 
                 MediaTransportRow(
@@ -1125,7 +1120,7 @@ fun MirrorScreen(
                 Text(
                     if (peerMediaState.vol < 0) "对端音量（对端尚未上报）"
                     else "对端音量 ${peerMediaState.vol}%",
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Row(
@@ -1151,12 +1146,12 @@ fun MirrorScreen(
                         modifier = Modifier.weight(1f),
                         enabled = canSetVolume
                     )
-                    Text("${volDraft.toInt()}%", fontSize = 10.sp)
+                    Text("${volDraft.toInt()}%", style = MaterialTheme.typography.labelMedium)
                 }
 
                 Text(
                     "② 控制方向",
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 SegmentedChoiceRow(
@@ -1181,7 +1176,7 @@ fun MirrorScreen(
                 if (mediaDirSource == DIRECTION_SOURCE_PEER) {
                     Text(
                         "当前控制方向由对端设备同步而来；在本机改动会覆盖对端的设置",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -1194,10 +1189,10 @@ fun MirrorScreen(
                         shrinkVertically(animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec()),
                     label = "media-both-switches",
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(Spacing.tight)) {
                         Text(
                             "③ 单方向开关",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         SwitchRow("主力机可控制备用机", mP2s) {
@@ -1225,72 +1220,604 @@ fun MirrorScreen(
                         mayControlPeer(myRole, mediaOn, mP2s, mS2p) -> "本机可以控制对端播放"
                         else -> "只有对端可以控制本机播放"
                     },
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary
                 )
                 // 总开关是「本机意愿」，故意不跟对端同步 —— 但不一致时命令会被静默拒收，
                 // 必须在界面上说清楚，否则用户只会觉得「点了没反应」。
                 if (linkState == LinkState.CONNECTED && LinkHub.peerMediaEnabled != mediaOn) {
-                    Text(
-                        "⚠️ 对端音乐控制开关是「${if (LinkHub.peerMediaEnabled) "开" else "关"}」" +
-                            "，与本机不一致时指令会被拒收",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.iconText)
+                    ) {
+                        Icon(
+                            Icons.Filled.Warning,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                        Text(
+                            "对端音乐控制开关是「${if (LinkHub.peerMediaEnabled) "开" else "关"}」" +
+                                "，与本机不一致时指令会被拒收",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
                 Text(
                     "本机：" + mediaLine(localMediaState),
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-            }
         }
 
-        Spacer(Modifier.height(6.dp))
+        }
+        item {
+        Spacer(Modifier.height(Spacing.gap))
 
         // 主页最底部：两句产品文案（操作提示已上移到「连接」卡内）
-        HorizontalDivider(Modifier.padding(top = 6.dp))
+        HorizontalDivider()
         Text(
             "云飞：「其实人是可以带两台手机的」",
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.Normal,
-            modifier = Modifier.padding(top = 4.dp).fillMaxWidth(),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = Spacing.inner).fillMaxWidth(),
             textAlign = TextAlign.Center
         )
         Text(
             "你的第二部手机，何必是苹果",
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.Normal,
-            modifier = Modifier.padding(top = 2.dp).fillMaxWidth(),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = Spacing.tight).fillMaxWidth(),
             textAlign = TextAlign.Center
         )
-            }   // 主页滚动内容结束
+        }   // 整页先包成一个 item，下一步按块拆成多个
+            }   // 主页列表结束
+        }
+        Box(
+            Modifier
+                .fillMaxSize()
+                .offset { IntOffset(if (tabState.value == 3) 0 else ParkedPageOffsetPx, 0) }
+                .graphicsLayer { }
+        ) {
+            SettingsPane(
+                batteryOk = batteryOk,
+                guide = guide,
+            )
         }
 
-        // 底部菜单栏：主页 / 日志（v1.1-beta8 阶段二第 4 项）/ 模块（P-1）
-        NavigationBar {
-            NavigationBarItem(
-                selected = tab == 0,
-                onClick = { tab = 0 },
-                icon = { Icon(Icons.Filled.Home, contentDescription = null) },
-                label = { Text("主页") }
-            )
-            NavigationBarItem(
-                selected = tab == 1,
-                onClick = { tab = 1 },
-                icon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) },
-                label = { Text("日志") }
-            )
-            // P-1：模块页。放在「日志」右侧而不是插在主页与日志之间，
-            // 是为了不让「主页 / 日志」这两个高频入口的位置发生位移。
-            NavigationBarItem(
-                selected = tab == 2,
-                onClick = { tab = 2 },
-                icon = { Icon(Icons.Filled.Build, contentDescription = null) },
-                label = { Text("模块") }
-            )
+        // 底部菜单栏：主页 / 日志（v1.1-beta8 阶段二第 4 项）/ 模块（P-1）/ 设置。
+        // 做成悬浮胶囊叠在页面之上，不再占掉一整条高度；各页面在底部留了 [FloatingNavClearance]。
+        FloatingPillNavBar(
+            selectedTabState = tabState,
+            onSelect = { tabState.value = it },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = Spacing.gap),
+        )
+
+        // 模块详情：盖在胶囊之上（整屏二级页不该露出底栏），从被点的模块卡片长到整屏。
+        // 离开模块页时跟着列表一起挪到屏幕外，切回来还停在原来那一步。
+        Box(
+            Modifier
+                .fillMaxSize()
+                .offset { IntOffset(if (tabState.value == 2) 0 else ParkedPageOffsetPx, 0) }
+        ) {
+            val openId = openedModuleId
+            if (openId != null) {
+                ExpandablePage(origin = moduleOrigin, progress = moduleProgress) {
+                    ModuleDetailScreen(
+                        moduleId = openId,
+                        onBack = { moduleClosing = true },
+                        modifier = pageModifier
+                    )
+                }
+            }
         }
     }
+}
+
+/**
+ * 二级页的系统返回：只在它真的看得见时才接管。
+ *
+ * 页面是预渲染的，隐藏时仍留在组合里；返回手势必须按「此刻看得见什么」来响应，
+ * 所以把判断收在这个小组件里读，页面本身不读 tabState，切页时不会跟着重组。
+ */
+@Composable
+private fun ModuleDetailBackHandler(visibleState: State<Boolean>, onBack: () -> Unit) {
+    BackHandler(enabled = visibleState.value) { onBack() }
+}
+
+/**
+ * 二级页「从入口卡片长到整屏」的进度：0 = 缩在入口卡片的位置，1 = 铺满整屏。
+ *
+ * [target] 只会是 0f / 1f。回到 0 并播完时调 [onSettled]，由调用方在这一刻才把二级页
+ * 从组合里摘掉——摘早了就成了硬切，容器没有地方缩回去。
+ *
+ * 返回的是 [State] 而不是值：进度只在 layout / draw 阶段被读，动画每一帧不会触发重组。
+ */
+@Composable
+private fun rememberExpandProgress(target: Float, onSettled: () -> Unit): State<Float> {
+    val animatable = remember { Animatable(0f) }
+    // spec 必须在组合里取：LaunchedEffect 的块不是 @Composable 作用域。
+    // 容器要从一张卡片长到整屏，尺度大，用慢档的空间弹簧才看得清过程；
+    // 默认档在这个尺度上显得仓促，像硬切。
+    val spec = MaterialTheme.motionScheme.slowSpatialSpec<Float>()
+    LaunchedEffect(target) {
+        // 先空等一帧：二级页第一帧要按整屏尺寸把内容量一遍、画一遍，
+        // 这段时间不能算进动画里，否则慢机器上弹簧一上来就被推到终点，看起来像硬切
+        withFrameNanos { }
+        animatable.animateTo(target, animationSpec = spec)
+        if (target == 0f) onSettled()
+    }
+    return remember { derivedStateOf { animatable.value.coerceIn(0f, 1f) } }
+}
+
+/**
+ * 把进度在 [start, end] 这一段映射成 0→1 的平滑曲线（两端速度为 0）。
+ *
+ * 直接拿进度做线性淡入的话，容器前半段内容已经很清楚、后半段才长开，观感是「内容先到、容器后到」；
+ * 走平滑曲线并把内容压到后半段，才是「容器先长开、内容随后浮现」。
+ */
+private fun smoothRange(p: Float, start: Float, end: Float): Float {
+    val t = ((p - start) / (end - start)).coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
+}
+
+/**
+ * 展开式二级页的容器：位置与尺寸从 [origin]（被点的入口卡片在窗口里的位置）插值到整屏，
+ * 圆角随之收平，退回时原路缩回那张卡片。
+ *
+ * 内容永远按整屏尺寸只测一次，容器只是把它裁出来，所以动画全程不重排；
+ * 进度只在 offset / layout / draw 阶段读，页面本身不重组。
+ *
+ * @param origin 入口卡片位置；null 时退化成整屏淡入（拿不到位置时的兜底）
+ */
+@Composable
+private fun ExpandablePage(
+    origin: Rect?,
+    progress: State<Float>,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val background = MaterialTheme.colorScheme.background
+    Box(
+        modifier
+            .fillMaxSize()
+            // 盖住下层页期间吃掉所有触摸：容器还没铺满时，点在容器外面不能穿到下面那一页
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        event.changes.forEach { it.consume() }
+                    }
+                }
+            }
+    ) {
+        Box(
+            Modifier
+                // 容器左上角：从卡片左上角滑到屏幕左上角
+                .offset {
+                    val p = progress.value
+                    val from = origin
+                    if (from == null) IntOffset.Zero
+                    else IntOffset((from.left * (1f - p)).roundToInt(), (from.top * (1f - p)).roundToInt())
+                }
+                // 圆角裁剪与底色必须夹在 offset 和 layout 之间：这样它们才挂在「容器」这个节点上
+                // （尺寸就是下面的 w×h、位置就是上面的 left/top）。放到 layout 之后就挂到
+                // 整屏内容节点上了，容器长不起来，只会整屏淡入。
+                .graphicsLayer {
+                    val p = progress.value
+                    shape = RoundedCornerShape(24.dp * (1f - p))
+                    clip = true
+                }
+                .drawBehind {
+                    // 容器自己的底色：先长出来，内容随后淡入
+                    drawRect(background, alpha = smoothRange(progress.value, 0f, 0.4f))
+                }
+                .layout { measurable, constraints ->
+                    val fullW = constraints.maxWidth
+                    val fullH = constraints.maxHeight
+                    // 内容按整屏测一次，之后只改摆放位置
+                    val placeable = measurable.measure(Constraints.fixed(fullW, fullH))
+                    val p = progress.value
+                    val from = origin
+                    val left = if (from == null) 0f else from.left * (1f - p)
+                    val top = if (from == null) 0f else from.top * (1f - p)
+                    val right = if (from == null) fullW.toFloat() else from.right + (fullW - from.right) * p
+                    val bottom = if (from == null) fullH.toFloat() else from.bottom + (fullH - from.bottom) * p
+                    layout(
+                        (right - left).roundToInt().coerceAtLeast(1),
+                        (bottom - top).roundToInt().coerceAtLeast(1)
+                    ) {
+                        placeable.place(-left.roundToInt(), -top.roundToInt())
+                    }
+                }
+        ) {
+            Box(
+                Modifier.graphicsLayer {
+                    alpha = smoothRange(progress.value, 0.25f, 0.85f)
+                }
+            ) {
+                content()
+            }
+        }
+    }
+}
+
+/**
+ * 二级页展开时的下层页：整体模糊 + 压暗，让上面的容器更立体。
+ *
+ * 进度只在 draw 阶段读，[content] 不会被重组。
+ */
+@Composable
+private fun ExpandBackdrop(
+    progress: State<Float>,
+    content: @Composable () -> Unit,
+) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                val p = progress.value
+                // RenderEffect 只在 Android 12（API 31）以后有；低版本只压暗不模糊
+                renderEffect = if (p > 0.01f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val radius = 12.dp.toPx() * smoothRange(p, 0f, 0.7f)
+                    BlurEffect(radius, radius, TileMode.Clamp)
+                } else {
+                    null
+                }
+            }
+    ) {
+        content()
+        Box(
+            Modifier
+                .fillMaxSize()
+                .drawBehind { drawRect(Color.Black, alpha = 0.3f * smoothRange(progress.value, 0f, 0.7f)) }
+        )
+    }
+}
+
+/**
+ * 页面底部要给悬浮胶囊留出的余量：胶囊自身约 60dp + 与屏幕底边的间距。
+ *
+ * 底栏不再占位，页面内容会铺到胶囊下面，所以每个页面都要在底部留这么多，
+ * 否则最后一张卡片 / 最后一行日志会被胶囊盖住。
+ */
+private val FloatingNavClearance = 80.dp
+
+/**
+ * 预渲染的页面挪到屏幕外这么远（px）：既不参与合成，也收不到触摸。
+ * 挪走只是改摆放位置，图层里的绘制结果原样留着，挪回来不需要重画。
+ */
+private const val ParkedPageOffsetPx = -100_000
+
+/** 胶囊里每一项的宽度。各项等宽，滑块才能按「第几项」直接换算位移。 */
+private val NavItemWidth = 72.dp
+
+/**
+ * 错位收敛的距离尺度（单位：项）。手指走过这么远，起手错位衰减到约 37%。
+ * 取一格：起手时滑块速度不低于手指的 50%，不会吸住；两格之内基本对准手指。
+ */
+private const val CatchUpDistance = 1f
+
+/**
+ * 一次拖动的映射参数。只在手势回调里读写，用普通字段而不是状态，避免每帧触发重组。
+ *
+ * 起手时手指位置 [f0] 与滑块位置 [start] 之间有一段错位 [gap0]。直接让滑块对准手指，会在
+ * 起手时跳一下，在两端还会被夹住不动（吸住）；一直保留错位又会让滑块始终落在手指后面。
+ * 这里让错位随手指走过的距离指数收敛：手指一动滑块就动，同时平滑追上并对准手指。
+ */
+private class PillDrag {
+    /** 起手时滑块的位置（单位：项） */
+    var start = 0f
+
+    /** 起手时手指的位置（单位：项，未夹到两端） */
+    var f0 = 0f
+
+    /** 起手时手指与滑块的错位（单位：项）：手指在滑块右边为正 */
+    var gap0 = 0f
+
+    /** 手指按在别的格上：错位按时间收到 0，滑块滑到手指下 */
+    var glide = false
+}
+
+/**
+ * 悬浮胶囊底栏：四项等宽并排，选中底只有一份，切换时在四项之间滑过去。
+ *
+ * 原来用的是整条 NavigationBar（占满屏宽、固定 80dp 高）。改成胶囊后它叠在页面之上，
+ * 形状、阴影与选中态都在这里定，页面只负责让开它（[FloatingNavClearance]）。
+ *
+ * 选中方式有两种：点某一项；在胶囊上横向拖动，滑块整段跟手，松手落到最近的一项。
+ * 起手不跳也不吸：滑块从当前位置出发，一格之内追上并对准手指，之后 1:1 跟手。
+ * 图标与文案全部由调用方传入，本组件不碰任何业务状态。
+ */
+@Composable
+private fun FloatingPillNavBar(
+    selectedTabState: State<Int>,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    // 在自己作用域里读选中项：选中项一变只重组胶囊，不会把同一作用域里的页面带着重组
+    val selectedTab = selectedTabState.value
+    val items = listOf(
+        rememberVectorPainter(Icons.Filled.Home) to "主页",
+        rememberVectorPainter(Icons.AutoMirrored.Filled.List) to "日志",
+        // P-1：模块页。放在「日志」右侧而不是插在主页与日志之间，
+        // 是为了不让「主页 / 日志」这两个高频入口的位置发生位移。
+        painterResource(R.drawable.ic_apps) to "模块",
+        // 保活 / 省电设置 / 兼容性自检三块从主页挪到这里：低频、排查时才看，不占主页首屏
+        rememberVectorPainter(Icons.Filled.Settings) to "设置",
+    )
+    val count = items.size
+    var barWidthPx by remember { mutableFloatStateOf(0f) }
+    // 拖动中的连续位置（单位：第几项，可为小数），null 表示没在拖
+    var dragPos by remember { mutableStateOf<Float?>(null) }
+    // 松手后由它吸附到目标项；拖动中滑块直接读 dragPos（零延迟），不走弹簧
+    val indicator = remember { Animatable(selectedTab.toFloat()) }
+    // 松手 / 取消时先把它同步到松手位置，再自增它触发下面的吸附动画
+    var settleSeq by remember { mutableStateOf(0) }
+    // 吸附规格：欠阻尼弹簧（阻尼比 0.5）。切页时滑块冲过目标位约 16% 再弹回来，
+    // 约 360ms 停稳。M3 默认弹簧回弹太弱（实测只冲过 6%），手感不够 Q 弹
+    val settleSpec = spring<Float>(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = 500f)
+    // 滑块动画只由这一处发起。拖动还没放掉时不启动；初速度固定为 0，不沿用上一次动画
+    // 被中断时留下的速度——否则松手瞬间会冲过头再弹回来
+    LaunchedEffect(selectedTab, settleSeq) {
+        if (dragPos == null) {
+            indicator.animateTo(selectedTab.toFloat(), settleSpec, initialVelocity = 0f)
+        }
+    }
+    // 手指与滑块的错位（单位：项）：手指在滑块右边为正。只在「手指按在别的格上」时用到。
+    // gapAnim 只负责把错位从初值动画到 0；手势里读的是同步的 gap，避免起手第一帧读到旧值
+    var gap by remember { mutableFloatStateOf(0f) }
+    val gapAnim = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    val drag = remember { PillDrag() }
+    // 手指按在别的格上时，滑块滑到手指下用的规格：临界阻尼（不回弹）、约 160ms。
+    // 再快就成了瞬间吸过去；再慢则手指已经拖走，滑块还在路上
+    val glideSpec = spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 900f)
+    // 拖动中前景色按「离手指最近的那一项」预览，松手才真正切页。
+    // 这几个派生值都用 derivedStateOf 包住：拖动时 dragPos 每帧都变，但只有「最近项」「是否在拖」
+    // 「是否按住」真的变了才让胶囊重组；滑块位移由 offset 在布局阶段完成，不进重组
+    val activeIndex by remember(selectedTab) {
+        derivedStateOf { dragPos?.roundToInt()?.coerceIn(0, count - 1) ?: selectedTab }
+    }
+    val dragging by remember { derivedStateOf { dragPos != null } }
+    // 按下反馈：每一项各带一个 interactionSource，按住哪一项由这里统一读出来。
+    val interactionSources = remember { List(count) { MutableInteractionSource() } }
+    val pressedStates = interactionSources.map { it.collectIsPressedAsState() }
+    val pressedAny by remember { derivedStateOf { pressedStates.any { it.value } } }
+    // 滑块：手指只要按在胶囊上（不管按在哪一格、有没有开始拖）就保持放大，
+    // 跟着手指一路走完全程，松手才收回
+    val indicatorScale by animateFloatAsState(
+        targetValue = if (dragging || pressedAny) 1.06f else 1f,
+        animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
+        label = "nav-indicator-press",
+    )
+
+    // 胶囊底不用 Surface：它会把内容裁到胶囊轮廓里，滑块冲过边缘时会被切掉一半。
+    // 阴影的 clip 也要关掉，滑块才能完整地弹到胶囊外面
+    val capsuleShape = RoundedCornerShape(percent = 50)
+    Box(
+        modifier = modifier
+            .shadow(elevation = 6.dp, shape = capsuleShape, clip = false)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh, capsuleShape)
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(horizontal = 6.dp, vertical = 6.dp)
+                .onSizeChanged { barWidthPx = it.width.toFloat() }
+                // 在胶囊上横向拖动：滑块整段跟手（不吸附），松手才落到最近的一项。
+                // 点按仍由各项自己的 selectable 处理，拖动超过触摸阈值后由这里接管。
+                .pointerInput(Unit) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { pos ->
+                            val itemWidth = barWidthPx / count
+                            if (itemWidth <= 0f) return@detectHorizontalDragGestures
+                            val f0 = pos.x / itemWidth - 0.5f
+                            val start = indicator.value
+                            drag.f0 = f0
+                            drag.start = start
+                            drag.gap0 = f0 - start
+                            dragPos = start
+                            if (abs(drag.gap0) <= 0.5f) {
+                                // 手指就在滑块这一格上：不跳、不吸。错位随手指走过的距离平滑收敛，
+                                // 滑块一边跟手一边追上手指
+                                drag.glide = false
+                            } else {
+                                // 手指按在别的格上：错位按时间收到 0，滑块滑到手指下，再 1:1 跟手
+                                drag.glide = true
+                                gap = drag.gap0
+                                scope.launch {
+                                    gapAnim.snapTo(gap)
+                                    gapAnim.animateTo(0f, glideSpec) { gap = value }
+                                }
+                            }
+                        },
+                        onHorizontalDrag = { change, _ ->
+                            val itemWidth = barWidthPx / count
+                            if (itemWidth <= 0f) return@detectHorizontalDragGestures
+                            val f = change.position.x / itemWidth - 0.5f
+                            // 错位按手指走过的距离指数收敛：手指一动滑块就动（不会吸在原格上），
+                            // 之后越来越对准手指。收敛过程中滑块速度平滑过渡，没有突变
+                            val effGap = if (drag.glide) {
+                                gap
+                            } else {
+                                // 收敛距离随起手错位放大：错位再大，滑块速度也不超过手指的 1.25 倍，
+                                // 否则手指一点抖动都会被放大成滑块的一次回跳
+                                val catchUp = maxOf(CatchUpDistance, 4f * abs(drag.gap0))
+                                drag.gap0 * exp(-abs(f - drag.f0) / catchUp)
+                            }
+                            dragPos = (f - effGap).coerceIn(0f, (count - 1).toFloat())
+                        },
+                        onDragEnd = {
+                            val finalPos = dragPos ?: return@detectHorizontalDragGestures
+                            onSelect(finalPos.roundToInt().coerceIn(0, count - 1))
+                            // 先把滑块同步到松手位置，再放掉 dragPos 并触发吸附动画。拖动中滑块读的是
+                            // dragPos，松手后改读 indicator；不同步的话，滑块会在松手那一帧闪回旧位置
+                            scope.launch {
+                                indicator.snapTo(finalPos)
+                                dragPos = null
+                                settleSeq++
+                            }
+                        },
+                        onDragCancel = {
+                            val finalPos = dragPos ?: return@detectHorizontalDragGestures
+                            scope.launch {
+                                indicator.snapTo(finalPos)
+                                dragPos = null
+                                settleSeq++
+                            }
+                        },
+                    )
+                }
+        ) {
+            // 选中底：整条只有一份。matchParentSize 让它不参与撑高，尺寸取 Row 的实际高度。
+            Box(Modifier.matchParentSize()) {
+                Box(
+                    Modifier
+                        .align(Alignment.CenterStart)
+                        .fillMaxWidth(1f / count)
+                        .fillMaxHeight()
+                        .offset {
+                            // 拖动中直接用手指位置（零延迟），松手后用弹簧动画的值
+                            val pos = dragPos ?: indicator.value
+                            IntOffset((pos * barWidthPx / count).roundToInt(), 0)
+                        }
+                        // 放在 clip 之前：整块圆角底连同裁剪一起缩放
+                        .graphicsLayer { scaleX = indicatorScale; scaleY = indicatorScale }
+                        .clip(RoundedCornerShape(percent = 50))
+                        .background(MaterialTheme.colorScheme.secondaryContainer)
+                )
+            }
+            Row {
+                items.forEachIndexed { index, (icon, label) ->
+                    PillNavItem(
+                        selected = activeIndex == index,
+                        onClick = { onSelect(index) },
+                        icon = icon,
+                        label = label,
+                        interactionSource = interactionSources[index],
+                        dragging = dragging,
+                        modifier = Modifier.width(NavItemWidth),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 胶囊里的一项：图标 + 文案上下排。选中态只改前景色，底色由整条共用的滑块负责。 */
+@Composable
+private fun PillNavItem(
+    selected: Boolean,
+    onClick: () -> Unit,
+    icon: Painter,
+    label: String,
+    interactionSource: MutableInteractionSource,
+    dragging: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val content by animateColorAsState(
+        targetValue = if (selected) scheme.onSecondaryContainer else scheme.onSurfaceVariant,
+        // 拖动中不做颜色过渡：滑块一离开就立刻恢复，否则会留下一段渐隐的拖影
+        animationSpec = if (dragging) snap() else MaterialTheme.motionScheme.defaultEffectsSpec(),
+        label = "nav-item-content",
+    )
+    // 按下时整体微微放大、松手弹回：走空间弹簧，回弹是弹簧自带的，不额外加关键帧。
+    // 拖动中按「手指此刻在哪一格」决定放大谁：离开这一格立刻弹回，进入下一格由下一格接手。
+    // 放大只跟手指位置走，不跟「按下了没有」走
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (if (dragging) selected else pressed) 1.12f else 1f,
+        animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
+        label = "nav-item-press",
+    )
+    Column(
+        modifier = modifier
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(RoundedCornerShape(percent = 50))
+            // Role 与项目自己的 com.duallink.app.data.Role 重名，这里写全限定名
+            .selectable(
+                selected = selected,
+                onClick = onClick,
+                role = androidx.compose.ui.semantics.Role.Tab,
+                interactionSource = interactionSource,
+                // 不要水波纹：它跟「按下了没有」走，手指滑到别处后原格还亮着，
+                // 正是要去掉的那层高亮。选中态与按下反馈由滑块和上面的缩放承担
+                indication = null,
+            )
+            .padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(
+            painter = icon,
+            contentDescription = null,
+            modifier = Modifier.size(22.dp),
+            tint = content,
+        )
+        Text(text = label, style = MaterialTheme.typography.labelSmall, color = content)
+    }
+}
+
+@Preview(name = "悬浮胶囊底栏 · 浅色", showBackground = true)
+@Preview(name = "悬浮胶囊底栏 · 深色", showBackground = true, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+private fun FloatingPillNavBarPreview() {
+    val tabState = remember { mutableStateOf(0) }
+    DualLinkTheme(dynamicColor = false) {
+        Box(Modifier.padding(12.dp)) {
+            FloatingPillNavBar(selectedTabState = tabState, onSelect = { tabState.value = it })
+        }
+    }
+}
+
+/**
+ * 日志页可见时把列表滚到最新一条。
+ * 单独成一个小组件：读 [tabState] 的只有它和胶囊，页面本身不会跟着重组。
+ */
+@Composable
+private fun LogAutoScroll(
+    tabState: State<Int>,
+    logs: List<String>,
+    listState: LazyListState,
+) {
+    val tab = tabState.value
+    LaunchedEffect(logs.size, tab) {
+        if (tab == 1 && logs.isNotEmpty()) listState.animateScrollToItem(logs.size - 1)
+    }
+}
+
+/**
+ * 日志页：隐藏时喂给它一份冻结的快照。
+ * 预渲染后日志页一直留在组合里，而日志是来得最勤的状态；直接喂活的 logs，
+ * 每来一条都会在隐藏页上重组一次，撞上胶囊动画就是一个尖峰。
+ * 冻结的快照保留了已组合的条目，切回日志页时只补上隐藏期间新增的那几条。
+ */
+@Composable
+private fun GatedLogPane(
+    tabState: State<Int>,
+    logs: List<String>,
+    listState: LazyListState,
+    onRepair: () -> Unit,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val visible = tabState.value == 1
+    var frozen by remember { mutableStateOf(logs.toList()) }
+    LaunchedEffect(visible) { frozen = logs.toList() }
+    LogPane(
+        logs = if (visible) logs else frozen,
+        listState = listState,
+        onRepair = onRepair,
+        onClear = onClear,
+        modifier = modifier,
+    )
 }
 
 /**
@@ -1371,13 +1898,194 @@ private fun LogPane(
     }
 }
 
+/**
+ * 设置页：保活、省电设置、兼容性自检三块从主页挪到这里。
+ *
+ * 这三块都是「装机时做一次、排查时才回头看」的低频内容，留在主页会挤掉连接与开关。
+ * 上下顺序照旧：保活里那句「去下面的省电设置里点一下」仍然成立。
+ */
 @Composable
-private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {    Row(
-        Modifier.fillMaxWidth(),
+private fun SettingsPane(
+    batteryOk: Boolean,
+    guide: RomGuide.Guide,
+) {
+    val ctx = LocalContext.current
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+            start = Spacing.page,
+            end = Spacing.page,
+            top = Spacing.pageTop,
+            bottom = FloatingNavClearance,
+        ),
+    ) {
+        item {
+            Text("设置", style = MaterialTheme.typography.titleLarge)
+            Text(
+                "保活、省电与兼容性自检",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        item {
+            // ---------------- 保活（方案 §7.1 三路）----------------
+            Spacer(Modifier.height(Spacing.gap))
+            SectionCard(
+                title = "保活",
+                icon = painterResource(R.drawable.ic_shield),
+                trailing = { StatusTag("前台服务运行中") },
+            ) {
+                // 真正起作用的两路，直接摊开给用户看，而不是藏在下面两张卡里
+                Text(
+                    "① 前台服务（connectedDevice）— 进程优先级已提升\n" +
+                        "② 电池优化 — " + if (batteryOk) "已豁免" else "未豁免（去下面的省电设置里点一下）",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    "③ 自启动 / 省电策略 — 需手动设置，见下方「省电设置」",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    // 注意括号：`"a" + if (c) "x" else "y" + "z"` 会把 "z" 只接到 else 分支上
+                    // R5：上次对端是完整蓝牙 MAC，属硬件身份，这里只留 OUI 段
+                    "自动重连：" + (if (ctx.autoConnect) "开" else "关") +
+                        "｜上次对端 " + ctx.lastPeerMac.let {
+                            if (it.isEmpty()) "—" else LinkHub.maskedMac(it)
+                        },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        item {
+            // ---------------- 省电引导（方案 §7.2 第④层）----------------
+            Spacer(Modifier.height(Spacing.gap))
+            SectionCard(
+                title = "省电设置（${guide.rom.label}）",
+                icon = painterResource(R.drawable.ic_battery),
+                trailing = {
+                    StatusTag(
+                        text = if (batteryOk) "已豁免" else "未豁免",
+                        tone = if (batteryOk) TagTone.POSITIVE else TagTone.ERROR,
+                    )
+                },
+            ) {
+                Text(
+                    "系统会冻结后台 App。不做这几步，熄屏久了收不到通知。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                guide.steps.forEachIndexed { i, step ->
+                    Text(
+                        "${i + 1}. $step",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            RomGuide.openBestSettings(ctx, guide)?.let { LinkHub.log(it) }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("去开启后台权限") }
+
+                    FilledTonalButton(
+                        onClick = {
+                            runCatching {
+                                ctx.startActivity(RomGuide.requestIgnoreBatteryOptimization(ctx))
+                            }.onFailure {
+                                LinkHub.log("无法申请忽略电池优化：${it.message}")
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("忽略电池优化") }
+                }
+            }
+        }
+        item {
+            // ---------------- 兼容性自检（分发测试用）----------------
+            Spacer(Modifier.height(Spacing.gap))
+            SectionCard(
+                title = "兼容性自检（${guide.rom.short}）",
+                icon = rememberVectorPainter(Icons.Filled.Info),
+                trailing = {
+                    Text(
+                        CompatReport.modelLine(),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
+            ) {
+                Text(
+                    "识别依据：" + guide.evidence,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    "App " + CompatReport.appVersion(ctx),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    "分发测试时让对方点「复制报告」，把整段文本发回即可定位问题。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = {
+                            val report = CompatReport.build(ctx)
+                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            if (cm == null) {
+                                LinkHub.log("剪贴板不可用，无法复制报告")
+                            } else {
+                                cm.setPrimaryClip(
+                                    ClipData.newPlainText("DualLink 兼容性报告", report)
+                                )
+                                LinkHub.log("兼容性报告已复制（${report.length} 字），直接粘贴发给开发者")
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_content_copy),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("复制报告")
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            RomGuide.openBestSettings(ctx, guide)?.let { LinkHub.log(it) }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("打开后台设置") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, style = MaterialTheme.typography.bodySmall)
+        Text(label, style = MaterialTheme.typography.bodyMedium)
         Switch(checked = checked, onCheckedChange = onChange)
     }
 }
