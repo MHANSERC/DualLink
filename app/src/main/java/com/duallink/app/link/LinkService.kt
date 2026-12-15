@@ -7,6 +7,8 @@ import android.app.PendingIntent
 import android.app.Service
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -90,6 +92,9 @@ class LinkService : Service() {
             ContextCompat.startForegroundService(ctx, i)
         }
     }
+
+    /** 剪贴板探针的排程器，只服务 [probeClipboard]。 */
+    private val clipProbe = Handler(Looper.getMainLooper())
 
     override fun onCreate() {
         super.onCreate()
@@ -199,8 +204,17 @@ class LinkService : Service() {
                 // 只给 #36 真机验收用：release 构建忽略，避免线上留下攻击入口。
                 if (isDebuggable()) {
                     val kind = intent.getStringExtra(EXTRA_KIND).orEmpty()
-                    val desc = LinkHub.session?.injectAttack(kind) ?: "跳过：会话未建立"
-                    LinkHub.log("调试注入[$kind]：$desc")
+                    // 剪贴板探针不经过链路，在服务里就地跑完，不占 injectAttack 的用例枚举
+                    when (kind) {
+                        "clipfg" -> probeClipboard(0L, kind, false)
+                        "clipbg" -> probeClipboard(6000L, kind, false)
+                        "clipread" -> probeClipboard(0L, kind, true)
+                        "clipbgr" -> probeClipboard(6000L, kind, true)
+                        else -> {
+                            val desc = LinkHub.session?.injectAttack(kind) ?: "跳过：会话未建立"
+                            LinkHub.log("调试注入[$kind]：$desc")
+                        }
+                    }
                 } else {
                     LinkHub.log("调试注入已被忽略：release 构建不开放注入入口")
                 }
@@ -208,6 +222,52 @@ class LinkService : Service() {
             else -> Unit
         }
         return START_STICKY
+    }
+
+    /**
+     * 【仅调试】剪贴板探针：定案 API 37 上 `READ_CLIPBOARD` / `WRITE_CLIPBOARD`
+     * 的 `mode=foreground` 到底挡不挡得住本应用。
+     *
+     * **写和读必须分两次调用**：两个 op 都是 foreground 模式，若后台写完立刻回读，
+     * 「读不到」会被误判成「写不进」。所以 `clipbg` 只写不读，结果一律靠随后
+     * 在前台发起的 `clipread` 取回比对 marker。
+     *
+     * 本机不自报"此刻在前台还是后台"——那个判断不可靠。执行完去读
+     * `dumpsys appops --history`，里面有系统自己记的状态字段（fg / bg / fgsvc）。
+     *
+     * 四个用例：`clipfg` 前台写、`clipbg` 后台写、`clipread` 前台读、`clipbgr` 后台读。
+     *
+     * @param delayMs 排程延迟，留时间把应用切到后台
+     * @param tag     日志标记，同时决定写入内容
+     * @param readOnly true = 只回读不写
+     */
+    private fun probeClipboard(delayMs: Long, tag: String, readOnly: Boolean) {
+        val marker = "DLCLIP-$tag-${System.currentTimeMillis()}"
+        clipProbe.postDelayed({
+            val cm = getSystemService(ClipboardManager::class.java)
+            if (cm == null) {
+                LinkHub.log("剪贴板探针[$tag]：ClipboardManager 不可用")
+                return@postDelayed
+            }
+            if (readOnly) {
+                val back = runCatching {
+                    cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
+                }
+                LinkHub.log(
+                    "剪贴板探针[$tag]：回读=" + (back.getOrNull()?.take(48) ?: "（空/不可读）") +
+                        " " + if (back.isSuccess) "" else "异常=${back.exceptionOrNull()}"
+                )
+            } else {
+                val err = runCatching {
+                    cm.setPrimaryClip(ClipData.newPlainText("probe", marker))
+                }.exceptionOrNull()
+                LinkHub.log(
+                    "剪贴板探针[$tag]：已写 marker=$marker " +
+                        (err?.let { "异常=${it.javaClass.simpleName}:${it.message}" } ?: "无异常")
+                )
+            }
+        }, delayMs)
+        LinkHub.log("剪贴板探针[$tag]已排程 ${delayMs}ms 后执行")
     }
 
     /** 注入入口的开关：只有 debuggable 包才响应 debug_inject。 */

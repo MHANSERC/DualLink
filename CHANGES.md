@@ -972,3 +972,108 @@ if ((s == LinkState.CONNECTED) != (prev == LinkState.CONNECTED)) {
 - 未做「提醒间隔节流」以外的静音时段（免打扰联动），未做阈值两端对齐校验（各存各的档位，语义上不冲突）。
 - 未改 `AndroidManifest.xml`，未动只读 gradle/wrapper，未新增依赖，未扩 `ModuleRenderer` 控件类型，未删除任何既有逻辑。
 - 未 commit（按要求只到「编译 + 记录」为止）。
+
+
+## UI 改造：胶囊底栏「设置」页 + 二级页容器变换（2026-12-14，提交 `1a3004b`）
+
+> 本章为 2026-12-15 补写。代码已于 12-14 提交（`1a3004b`），当时未落 CHANGES 记录；本章按该提交的真实 diff 追记，不含新代码。
+
+### 底栏改为浮动胶囊四页签
+
+- 新增 `FloatingPillNavBar` / `PillNavItem`，页签从三个扩到四个：**主页 / 日志 / 模块 / 设置**（`rememberVectorPainter(Icons.Filled.Settings)`）。
+- 指示器跟随拖拽时用「追赶」缓动：`catchUp = max(CatchUpDistance, 4f * abs(drag.gap0))`，位移按 `drag.gap0 * exp(-abs(f - f0) / catchUp)` 衰减，跨页拖动不会瞬移；选中项与指示器各有 `animateFloatAsState` 缩放。
+- 阴影 `shadow(elevation = 6.dp, shape = capsuleShape, clip = false)` —— clip 必须关掉，滑块才能完整弹到胶囊轮廓外；缩放放在 `clip` 之前，圆角底连同裁剪一起缩放。
+
+### 四页预渲染在同一层，非当前页只「停放」不销毁
+
+- 新增常量 `ParkedPageOffsetPx = -100_000`：非当前 tab 的页面用 `Modifier.offset` 挪到屏幕外停放，而不是从组合里移除。
+- 效果是切页不重建：主页滚动位置、连接状态、日志滚动态都保留；代价是四页同时常驻组合（内存换体验，属于有意取舍）。
+- 日志页滚动条改由 `LogAutoScroll` / `GatedLogPane` 管理，只在被选中的 tab 里跑自动滚动。
+
+### 二级页改容器变换（从卡片长到整屏）
+
+- 新增 `ExpandablePage` / `ExpandBackdrop` / `rememberExpandProgress` / `smoothRange`：二级页从被点击的那张卡片位置带圆角扩展到整屏，返回时原路缩回。
+- `ExpandBackdrop` 三件套叠在下层：先铺背景矩形（`alpha = smoothRange(p, 0f, 0.4f)`）、再叠 `BlurEffect(radius, radius, TileMode.Clamp)`（`radius = 12.dp * smoothRange(p, 0f, 0.7f)`）、最后压一层 `Color.Black`（`0.3f * smoothRange(p, 0f, 0.7f)`）做压暗；三段的进度区间不同，避免模糊与压暗同步到位显得生硬。
+- 三处二级页统一接入：模块详情（`moduleProgress`）、消息同步应用白名单（`whitelistProgress`）、权限引导（`guideProgress`）。
+
+### 返回语义
+
+- 系统返回手势与返回键不再直接退出应用：`ModuleDetailBackHandler` 与白名单 / 引导两处 `BackHandler(enabled = ... && !closing)` 先置 `closing = true` 触发收起动画，动画结束后才真正离开该层。
+
+### 设置页收纳与「连接」卡调整
+
+- 新增 `SettingsPane`：把原先堆在主页的**保活**、**省电设置（按 ROM）**、**兼容性自检（含复制报告）**三块整体挪进设置页，上下顺序照旧（保活文案里「去下面的省电设置里点一下」仍然指向正确位置）。理由：三块都是低频、排查时才看的诊断项，不占主页首屏。
+- 「对端绑定」从主页独立区块挪进「连接」卡，标题改 `titleSmall`。
+- 兼容性报告复制仍走 `ClipboardManager.setPrimaryClip`，与下节的调试探针无关（一个是用户主动点的功能，一个是 debug 注入）。
+
+### 新增通用件
+
+| 文件 | 新增 |
+| --- | --- |
+| `ui/components/Cards.kt` | `SectionCard`（带标题的区块卡） |
+| `ui/components/Tags.kt` | `StatusTag` + `enum class TagTone { NEUTRAL, POSITIVE, WARNING, ERROR }` |
+| `ui/theme/Theme.kt` | `object Spacing`（`page` / `pageTop` / `pageBottom` / `card` / `gap` / `inner` / `tight` / `iconText`） |
+| `res/drawable/` | `ic_apps` / `ic_battery` / `ic_battery_charging` / `ic_music_note` / `ic_shield` / `ic_swap_horiz` |
+
+改动规模：13 个文件，+1563 / −537。
+
+### 验证
+
+- 2026-12-15 补跑 `./gradlew :app:compileDebugKotlin --rerun-tasks`：`BUILD SUCCESSFUL in 15s`，`8 actionable tasks: 8 executed`，真编译通过。
+- 警告仍只有既有三条，无新增：`MainActivity.kt:1139` `Slider` 弃用、`LinkSession.kt:652` `ExperimentalCoroutinesApi` opt-in、`NotifHaptics.kt:58` `vibrate` 弃用。
+- 未改 `AndroidManifest.xml`，未动只读 gradle / wrapper，未新增依赖。
+
+### 边界
+
+- 四页常驻是这套「停放」方案的固有代价，后续若日志页或模块页变重（例如加图表动画），需要重新评估是否改为按需组合。
+- 容器变换只做了缩放 + 圆角 + 模糊压暗三层，没做共享元素级别的形变（卡片内部内容不做逐元素过渡）。
+
+
+## 调试工具：剪贴板 AppOps 探针 `clipfg` / `clipbg` / `clipread` / `clipbgr`（2026-12-15）
+
+为回答「定案 API 37 上 `READ_CLIPBOARD` / `WRITE_CLIPBOARD` 的 `mode=foreground` 到底挡不挡得住本应用」，在 `LinkService` 加了一组只跑 debug 包的探针。结论已写入安全文档 §7.3 **K-14**，本章只记实现。
+
+### 实现
+
+- `LinkService` 新增 `private val clipProbe = Handler(Looper.getMainLooper())` 与 `probeClipboard(delayMs: Long, tag: String, readOnly: Boolean)`。
+- 四个用例经既有 `debug_inject` 通道触发，在 `LinkService` 里就地分发（不占 `LinkSession.injectAttack` 的用例枚举，探针不经过链路、不需要会话来建立）：
+
+| kind | 行为 |
+| --- | --- |
+| `clipfg` | 前台写（`delayMs = 0`） |
+| `clipbg` | 后台写（排程 6000ms，期间回桌面） |
+| `clipread` | 前台回读 |
+| `clipbgr` | 后台回读（排程 6000ms） |
+
+- **写与读必须分次判定**：两个 op 都是 `mode=foreground`，若后台写完立刻回读，「读不到」会被误判成「写不进」。因此写用例只写不读，回读用例单独发起，靠 marker `DLCLIP-<tag>-<ts>` 比对。
+- 探针不复用旧栅栏：`isDebuggable()` 判定仍在最外层，release 收到 `debug_inject` 依然只打一行「调试注入已被忽略」，不执行任何写入。
+
+### 实测结果（2026-12-15，Xiaomi 17 Max / HyperOS / API 37，debug 包）
+
+| 用例 | 结果 | 判据 |
+| --- | --- | --- |
+| 前台写 → 前台读 | 一致（`DLCLIP-clipfg-…`） | 对照组，证明代码路径与回读机制有效 |
+| 后台写 → 前台读 | 读到后台写入的 marker | `WRITE_CLIPBOARD` 后台生效 |
+| 后台读 | `getPrimaryClip()` 返回 null，`runCatching` 无异常 | `READ_CLIPBOARD` 后台被拒，形态是静默返回空 |
+
+平台佐证：`dumpsys appops` 显示两个 op 全局默认 `mode=foreground`；`com.milink.service`（小米互联）对两 op 显式 `allow` 且事件状态出现 `fgsvc`。**本应用后台能写的原因推断为持有 `connectedDevice` 前台服务、被 AppOps 计入前台态，该推断未做「关掉 FGS 后重测」的对照。**
+
+同时修正一条此前误判：曾按 AOSP 文档认定「Android 14+ 后台 `setPrimaryClip` 被静默忽略」，本机实测不成立。**平台文档结论不能替代真机验证。**
+
+### 对功能规划的影响
+
+- 后台读被拒意味着剪贴板同步**不可能**做成「在别的 App 里复制、DualLink 自动捕获」——`OnPrimaryClipChangedListener` 回调能收到（回调本身不是读操作），但回调里读出的内容是空。
+- 可行形态只有**「手动拉取、自动落地」**：发送方在 DualLink 前台点一下（此刻可读）→ 帧发出 → 接收方后台直接写入（已实测生效）。
+- 因后台写入无需任何用户交互，剪贴板同步被定性为「用户无法察觉的注入面」，已作为**立项前置阻塞项**写入安全文档 K-14：上线前必须交付 `FLAG_ENCRYPTED` 的真正实现、ECDH 会话密钥协商、接收端需一次确认、敏感内容过滤、帧内 TTL。
+
+### 验证
+
+- `./gradlew assembleDebug`：`BUILD SUCCESSFUL in 1s`，`38 actionable tasks: 38 up-to-date`。
+- 为排除「任务被跳过」的误判，追加 `./gradlew :app:compileDebugKotlin --rerun-tasks`：`BUILD SUCCESSFUL in 15s`，`8 actionable tasks: 8 executed`，探针代码真编译通过，无新增警告。
+
+### 边界与未做
+
+- 未改 `send()`、未改帧格式 / `Paths`、未改 `AndroidManifest.xml`、未动只读 gradle / wrapper、未新增依赖。
+- 未做「关闭前台服务后重测」的对照，后台写生效的归因仍是推断。
+- 探针只存在于 debug 路径；`clipProbe` 与 `probeClipboard` 会随代码保留，调用点由 `isDebuggable()` 约束。
+- 定案 API 37 的 AppOps 行为可能随 ROM 版本变化，换机或系统大版本升级后需重测。
