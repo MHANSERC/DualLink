@@ -32,6 +32,12 @@ object Paths {
     const val POKE = "/poke"
     const val BATTERY = "/battery"
 
+    // 剪贴板同步（P2：手动拉取 / 自动落地）。
+    // body = {"v":1,"ts":<毫秒>,"len":<字符数>,"text":"..."}，单帧文本由发送端限制在 64KB 内（K-14）。
+    // 只做「点一下才发」的半自动链路：引擎侧 READ_CLIPBOARD 是 foreground 门，
+    // 普通应用在后台读到的永远是空，所以由 QS 磁贴拉起透明页拿焦点后读。
+    const val CLIP_TEXT = "/clip/text"
+
     // ---------------------------------------------------------------- 模块帧命名空间
     //
     // 模块化方案 §3「帧命名空间」/ §4 P-0：模块帧统一长成 `/m/<moduleId>/<path>`。

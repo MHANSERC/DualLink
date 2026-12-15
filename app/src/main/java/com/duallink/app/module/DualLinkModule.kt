@@ -50,6 +50,24 @@ data class ModuleRenderSpec(
     val supported: Boolean = false,
 )
 
+/** 说明页里的一节：小节标题 + 若干条正文（一条一行，按顺序渲染）。 */
+data class ModuleAboutSection(
+    val title: String,
+    val lines: List<String> = emptyList(),
+)
+
+/**
+ * 模块使用说明（可选声明，本轮补充）。
+ *
+ * 为什么放在模块里而不是写进宿主：说明文字天然与功能实现同生共死——功能改了文案要跟着改，
+ * 写在宿主里就会出现「宿主还在讲旧流程」的错位。宿主只负责渲染，不认识任何具体模块，
+ * 于是模块仍可整体摘除（不声明就没有说明页入口）。
+ */
+data class ModuleAbout(
+    val summary: String = "",
+    val sections: List<ModuleAboutSection> = emptyList(),
+)
+
 /**
  * 模块宿主视图（模块化方案 §3）。
  *
@@ -91,6 +109,13 @@ interface DualLinkModule {
     /** 渲染声明占位，P-1 的渲染器才读。 */
     val render: ModuleRenderSpec get() = ModuleRenderSpec()
 
+    /**
+     * 使用说明（可选）。为 null 时详情页不出现「使用说明」卡片，也就没有说明页入口。
+     *
+     * 默认 null 而不是空说明：没有说明的模块不该在界面上留一个点进去什么都没有的按钮。
+     */
+    val about: ModuleAbout? get() = null
+
     /** 模块内相对路径 -> 处理函数，例如 "post" 对应 `/m/<moduleId>/post`。 */
     fun frames(): Map<String, ModuleFrameHandler> = emptyMap()
 
@@ -115,4 +140,26 @@ interface LinkEventAwareModule {
     fun onLinkConnected(host: ModuleHost) = Unit
 
     fun onLinkDisconnected(host: ModuleHost) = Unit
+}
+
+/**
+ * 启停变更回调（可选实现）。
+ *
+ * 有些模块在宿主之外还挂着系统侧入口（#18 剪贴板的 QS 磁贴、常驻通知按钮），
+ * 这类入口不会自己感知到「模块被关了」，会留下「开关关了、磁贴还亮着」的矛盾状态。
+ * 实现本接口即可在启停落盘后立即同步自己的外部入口；不实现的模块完全不受影响。
+ */
+interface ModuleSwitchAware {
+    fun onEnabledChanged(ctx: Context, enabled: Boolean) = Unit
+}
+
+/**
+ * 设置变更回调（可选实现）。
+ *
+ * 设置项默认是「下次生效」：宿主只负责把值落盘，谁读谁按需取。
+ * 但有些设置项对应的界面就在模块外面（例如常驻通知按钮的显隐），
+ * 用户改完开关立刻看不到变化会以为没生效。这类模块实现本接口即可即时同步。
+ */
+interface ModuleSettingAware {
+    fun onSettingChanged(ctx: Context, key: String, value: String) = Unit
 }

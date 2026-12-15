@@ -20,7 +20,11 @@ import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.duallink.app.MainActivity
+import com.duallink.app.clip.ClipEntrances
+import com.duallink.app.clip.ClipSync
 import com.duallink.app.m0.hasBtPermissions
+import com.duallink.app.module.ModuleRegistry
+import com.duallink.app.module.builtin.ClipModule
 import com.duallink.app.prefs.Prefs.autoConnect
 import com.duallink.app.prefs.Prefs.lastPeerId
 import com.duallink.app.prefs.Prefs.lastPeerMac
@@ -41,6 +45,9 @@ class LinkService : Service() {
         private const val CH_ID = "duallink_service"
         private const val NOTIF_ID = 1001
 
+        /** 「发送剪贴板」按钮的 PendingIntent 请求码，与磁贴侧的值区分开，避免互相覆盖。 */
+        private const val REQUEST_CODE_CLIP = 2
+
         const val ACTION_ENSURE = "ensure"
         const val ACTION_LISTEN = "listen"
         const val ACTION_CONNECT = "connect"
@@ -51,7 +58,23 @@ class LinkService : Service() {
          * 【仅调试】#36 攻击帧注入入口，release 构建不响应（见 onStartCommand 里的 debuggable 判定）。
          * 用法：adb shell am startservice -a debug_inject --es kind replay -n com.duallink.app/.link.LinkService
          */
-        const val ACTION_DEBUG_INJECT = "debug_inject"
+        /**
+     * 剪贴板同步（P2）：把已暂存的对端片段写入本机剪贴板。
+     *
+     * 只在「通知确认」模式下用到：默认的「收到即写入」由 [com.duallink.app.clip.ClipSync.onIncoming]
+     * 直接写剪贴板，不会走这个 action。
+     * 由「收到对端剪贴板」通知的 action / contentIntent 投递过来，也就是用户点过之后才进得来。
+     * 注意：这条服务路径在部分 ROM（ColorOS）上并不可靠 —— 从通知进来时进程仍可能是后台状态，
+     * WRITE_CLIPBOARD 会被 AppOps 静默拦下。新的通知入口已改为拉起
+     * [com.duallink.app.clip.ClipApplyActivity] 透明页（用户点击本身就是前台手势），
+     * 本 action 只作为历史通知与「明确选择点一下才写」模式的兼容入口保留。
+     */
+    const val ACTION_APPLY_CLIP = "apply_clip"
+
+    const val ACTION_DEBUG_INJECT = "debug_inject"
+
+    /** 只重发一次常驻通知：模块设置改动后让「发送剪贴板」按钮的显隐立刻跟上，不碰链路。 */
+    const val ACTION_REFRESH_NOTIF = "refresh_notif"
         const val EXTRA_KIND = "kind"
 
         /** 确保服务在跑（拉起前台服务，链路随后由 onCreate 建立）。 */
@@ -200,6 +223,7 @@ class LinkService : Service() {
                 else LinkHub.log("连接失败：找不到已配对设备 $mac")
             }
             ACTION_DISCONNECT -> LinkHub.session?.close()
+        ACTION_APPLY_CLIP -> ClipSync.applyPending(this)
             ACTION_DEBUG_INJECT -> {
                 // 只给 #36 真机验收用：release 构建忽略，避免线上留下攻击入口。
                 if (isDebuggable()) {
@@ -219,6 +243,7 @@ class LinkService : Service() {
                     LinkHub.log("调试注入已被忽略：release 构建不开放注入入口")
                 }
             }
+            ACTION_REFRESH_NOTIF -> goForeground(statusText())
             else -> Unit
         }
         return START_STICKY
@@ -307,6 +332,10 @@ class LinkService : Service() {
         nm.createNotificationChannel(ch)
     }
 
+    /** 「发送剪贴板」按钮的落点：透明页拿焦点后读剪贴板（后台读永远是空，见 ClipGrabActivity）。 */
+    private fun grabPendingIntent(): PendingIntent =
+        ClipEntrances.grabPendingIntent(this, REQUEST_CODE_CLIP)
+
     private fun goForeground(text: String) {
         val open = PendingIntent.getActivity(
             this,
@@ -315,7 +344,7 @@ class LinkService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
-        val n: Notification = NotificationCompat.Builder(this, CH_ID)
+        val builder = NotificationCompat.Builder(this, CH_ID)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .setContentTitle("DualLink")
             .setContentText(text)
@@ -323,7 +352,13 @@ class LinkService : Service() {
             .setSilent(true)
             .setContentIntent(open)
             .setPriority(NotificationCompat.PRIORITY_MIN)
-            .build()
+        // P2 入口②：常驻通知末尾的「发送剪贴板」按钮，下拉面板够不到时走同一条透明页链路。
+        // 两个条件同时满足才显示：设置项没关掉按钮，且模块本身没被停用。
+        // 少判模块开关会留一个「点了没反应」的死按钮（发送侧会拒绝，但用户先看到的是按钮还在）
+        if (ClipModule.notifActionEnabled(this) && ModuleRegistry.isEnabled(this, ClipModule.MODULE_ID)) {
+            builder.addAction(0, "发送剪贴板", grabPendingIntent())
+        }
+        val n: Notification = builder.build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             // 运行中权限被撤销时再调用会抛 SecurityException，这里兜住，避免整个进程崩掉。

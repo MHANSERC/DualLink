@@ -398,6 +398,8 @@ object LinkHub {
         Paths.MEDIA_DIR to ::routeMediaDir,
         Paths.SYNC_REQ to ::routeSyncReq,
         Paths.SYNC_DATA to ::routeSyncData,
+        // `/clip/text` 已迁出静态表：静态表先于模块层分发，留在这里模块开关就管不到它。
+        // 现由 ClipModule 的 legacyPaths 认领（与 #17 /battery 同一套做法）
     )
 
     fun onFrame(frame: Frame) {
@@ -566,6 +568,11 @@ object LinkHub {
     private fun routeSyncData(frame: Frame) {
         handleSyncData(frame.bodyText())
     }
+
+    // `/clip/text` 的处理函数已整体迁入 ClipModule.frames()（解析逻辑逐行照搬）：
+    // 留在宿主的后果是「模块停用后对端帧仍会被处理」，等于开关失效。
+    // 该路径的语义：默认收到即写入本机剪贴板（凭据过滤与 TTL 拒收不放开，命中只挂「未写入」
+    // 提示）；设置里关掉「收到对端剪贴板立即写入」后退回「挂待确认通知，用户点一下才写」。
 
     // ---------------------------------------------------------------- 模块宿主视图
 

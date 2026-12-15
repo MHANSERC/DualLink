@@ -1077,3 +1077,284 @@ if ((s == LinkState.CONNECTED) != (prev == LinkState.CONNECTED)) {
 - 未做「关闭前台服务后重测」的对照，后台写生效的归因仍是推断。
 - 探针只存在于 debug 路径；`clipProbe` 与 `probeClipboard` 会随代码保留，调用点由 `isDebuggable()` 约束。
 - 定案 API 37 的 AppOps 行为可能随 ROM 版本变化，换机或系统大版本升级后需重测。
+
+## 功能追加 #18：剪贴板同步 P2（QS 磁贴 / 通知按钮 → 透明页抓取）（2026-12-15，未提交）
+
+### 为什么是这个形态
+
+AOSP `ClipboardService.clipboardAccessAllowed()` 里读侧要过两道门（签名权限 / 默认输入法 / 焦点窗口 / SystemUI / ContentCapture / 设备所有者之一，再过 AppOps），写侧源码注释写明 `Writing is allowed without focus`。所以「别的 App 里复制、这边自动捕获」普通应用做不到，能做的只有**手动拉取**：用户发令那一刻必须有一个**有焦点窗口的 Activity** 去读，读完立刻退出。
+
+本提交只落地 P2：**用户下拉面板点磁贴 / 点常驻通知上的按钮 → 拉起一张无 UI 的透明页 → 透明页拿到焦点后读本机剪贴板 → 发 `/clip/text` → 自己结束**。读的瞬间系统会给「已粘贴」提示，属半自动，用户可感知。Shizuku（S2 user service）按用户要求延后。
+
+### 实现
+
+- `core-proto/.../Paths.kt`：新增 `CLIP_TEXT = "/clip/text"`，body 为 `{"v":1,"ts":毫秒,"len":字符数,"text":"..."}`。
+- `app/clip/ClipGuard.kt`（新）：链路前的敏感内容闸门，纯 Kotlin 无 Android 依赖，便于单测。拒绝项：空白、超过 64K 字符、凭据关键字（`otpauth://`、`otpauth-migration://`、`-----begin`、`ssh-rsa`、`password=`、`passwd=`、`access_token`、`refresh_token`、`client_secret`、`api_key`）、Luhn 通过的 13~19 位数字、PEM/JWT 形态、40 位以上且大小写数字混排的长令牌。另附 K-14 要求的时效闸门 `isFresh()`：`TTL_MS = 5 分钟`、`FUTURE_SKEW_MS = 1 分钟`。
+- `app/clip/ClipSync.kt`（新）：发送 + 接收。发送构造上述 JSON 走 `session.sendText`，**日志只记字数和长度，不落内容**。接收先过 `ClipGuard`，再过 `isFresh`（过期 / 未来时间戳直接丢，连通知都不挂，避免诱导误确认），然后**只挂待确认通知**（channel `duallink_clip`，id 2001），用户点确认才 `setPrimaryClip` 写入；点确认时再校验一次时效，过期就丢弃并 Toast 提示。
+- `app/clip/ClipGrabActivity.kt`（新）：透明无 UI 抓取页。`onWindowFocusChanged` 拿到焦点就跑一次，另有 300ms 兜底定时；`done` 一次性闸门防止重复发送；发完 `finish()` 且禁用动画。
+- `app/clip/ClipTileService.kt`（新）：QS 磁贴，label「同步剪贴板」，图标复用 `ic_content_copy`，连接态 ACTIVE、否则 INACTIVE；点击拉起抓取页（Android 14+ 走 `startActivityAndCollapse(PendingIntent)` 重载）。
+- `app/link/LinkHub.kt`：`frameRoutes` 登记 `Paths.CLIP_TEXT to ::routeClipText`，新增 `routeClipText` 只做 JSON 解析后转 `ClipSync.onIncoming`，异常只记日志不外抛。
+- `app/link/LinkService.kt`：新增 `ACTION_APPLY_CLIP`（只由待确认通知投递，用户点了才进得来）；`onStartCommand` 增加该分支；常驻通知追加 action「发送剪贴板」，拉起抓取页。
+- `AndroidManifest.xml`：注册 `.clip.ClipGrabActivity`（透明主题、`noHistory`、`excludeFromRecents`、`exported`）与 `.clip.ClipTileService`（`BIND_QUICK_SETTINGS_TILE` + `QS_TILE` intent-filter）。未触碰任何第三方 SDK 的 permission / provider / service。
+- `app/src/test/.../ClipGuardTest.kt`（新）：12 个用例覆盖闸门与 TTL 边界。
+
+### 安全口径（对应安全文档 K-14）
+
+- 「接收端默认用户确认」：已落地，写剪贴板必须用户点通知。
+- 「敏感内容过滤」：已落地，见 `ClipGuard`，双端都会过滤（发送前拦一次，接收后再拦一次）。
+- 「帧内时间戳与 TTL」：已落地，5 分钟 + 1 分钟时钟偏移。
+- 尚未交付：`FLAG_ENCRYPTED` 真正实现、ECDH 会话密钥协商。即当前帧依赖既有链路保护，K-14 仍不能整体勾掉。
+
+### 真机验证（两台，均为 debug 包）
+
+- 发送：PJZ110 触发抓取页 → 日志 `→ 已发送剪贴板 28 字`；REDMI Note 12 Turbo → `← 收到对端剪贴板 28 字，已挂通知等用户确认`；点通知后 `已把对端剪贴板（28 字）写入本机剪贴板`，写入生效。
+- 反向（Note 12 Turbo → PJZ110）同样走通；改动 TTL 后复测 17 字仍走通。
+- 拦截：剪贴板内容为 `password=hunter2abc` 时 → `剪贴板同步已拦截：内容含疑似凭据（password=）`，对端无任何帧。
+- 磁贴：Note 12 Turbo 经 `cmd statusbar add-tile` 后出现在面板首位；PJZ110（ColorOS 系）该命令不生效，需用户在编辑面板里手动添加。
+- `./gradlew assembleDebug`：`BUILD SUCCESSFUL`；`./gradlew :app:compileDebugKotlin --rerun-tasks` 无新增警告（仍只有 `MainActivity.kt:1139` Slider、`LinkSession.kt:652` opt-in、`NotifHaptics.kt:58` vibrate 三条既有警告）。
+- `./gradlew :app:testDebugUnitTest --tests com.duallink.app.clip.ClipGuardTest`：`tests="12" failures="0" errors="0"`。
+
+### 边界与未做
+
+- 不做 Shizuku、不改默认输入法、不申请 root，均为下一阶段再议。
+- 未做「剪贴板同步」的 UI 开关与说明页，当前入口只有 QS 磁贴与常驻通知按钮。（已由下方 #19 补齐：模块开关 + 说明页）
+- 图片 / 富文本剪贴板未支持，只处理 `text/plain`；`content://` URI 型剪贴板内容按「无文本」处理。
+- 未提交、未推送，等用户 commit。
+
+---
+
+## 功能追加 #19：剪贴板同步的模块开关与说明页（2026-12-15，未提交）
+
+把 #18 的 P2 剪贴板从「一套独立入口 + 宿主静态路由」收进模块体系，补齐模块开关与说明页。
+
+### 改动
+
+- `module/DualLinkModule.kt`：新增 `ModuleAbout` / `ModuleAboutSection` 说明声明；`DualLinkModule.about`（默认 null，不声明就没有说明页入口）；新增可选回调接口 `ModuleSwitchAware`、`ModuleSettingAware`。
+- 新增 `module/builtin/ClipModule.kt`：模块 id `clip_sync`，名称「剪贴板同步」，版本 `1.0.0`；声明 3 个设置项（常驻通知按钮 / 接收有效期 1·5·15 分钟 / 凭据过滤）与 4 段说明（怎么用 / 为什么不能自动同步 / 安全与隐私 / 关闭这个模块会怎样）；`frames()` 处理 `/m/clip_sync/text`，`legacyPaths` 认领 `/clip/text`。
+- `module/ModuleRegistry.kt`：内置工厂加入 `ClipModule`；`setEnabled` 落盘后按 `ModuleSwitchAware` 广播一次；新增 `notifySettingChanged`（设置落盘后通知模块）。
+- `ui/ModuleAboutScreen.kt`（新增）：说明页，只渲染模块声明的文案，宿主不写死内容；系统返回键由页内 `BackHandler` 先接管。
+- `ui/ModuleDetailScreen.kt`：基本信息卡新增「使用说明 · 查看」入口（仅模块声明了 about 时出现）；说明页作为详情页下一层渲染，返回只退一层；设置写入后调用 `ModuleRegistry.notifySettingChanged`。
+- `clip/ClipEntrances.kt`（新增）：`refreshAll` 刷 QS 磁贴与常驻通知，供启停/设置变更后同步系统侧入口。
+- 开关口径统一：磁贴 `onClick` / `refresh`、`ClipSync.grabAndSend`、`send`、`onIncoming`、`applyPending`、常驻通知按钮全部读同一个 `clip_sync` 启用状态与模块设置。
+- 停用即撤销待确认通知（`ClipSync.clearPending`）：否则「模块已关、通知仍能把对端内容写进剪贴板」。
+- `LinkHub` 移除 `Paths.CLIP_TEXT` 静态路由与 `routeClipText`，`/clip/text` 改由模块 `legacyPaths` 认领——否则宿主静态表先命中，模块开关对接收侧不生效。
+- `ClipGuard.check/isFresh` 增加 `filterSensitive` / `ttlMs` 参数（默认值与改造前一致），长度与空内容校验始终生效，`filterSensitive=false` 只跳过凭据规则。
+
+### 验证
+
+- `./gradlew assembleDebug`：`BUILD SUCCESSFUL`。
+- `./gradlew :app:compileDebugKotlin --rerun-tasks`：无新增警告（仍只有 `MainActivity.kt:1139` Slider、`LinkSession.kt:652` opt-in、`NotifHaptics.kt:58` vibrate 三条既有警告）。
+- `./gradlew :app:testDebugUnitTest --tests com.duallink.app.clip.ClipGuardTest`：`tests="12" failures="0" errors="0"`。
+- 双机真机回归（PJZ110 + Note 12 Turbo，均覆盖安装）：模块列表出现「剪贴板同步 v1.0.0｜内置｜clip_sync」；详情页「使用说明 · 查看」入口可进说明页，返回键只退一层；关掉「启用模块」后设置项保留并提示「模块已停用」、`module_disabled` 含 `clip_sync`。
+- 磁贴随开关切换：开 `state=ACTIVE` 副标题「点一下发送本机剪贴板」，关 `state=INACTIVE` 副标题「模块已关闭」。
+- 首轮回归发现「关掉模块后常驻通知仍留『发送剪贴板』按钮」，已在 `LinkService.goForeground` 补判 `ModuleRegistry.isEnabled`；复测两台均随开关显隐。
+
+### 边界
+
+- 仍是 P2 手动触发语义：不做后台自动捕获、不引入 Shizuku、不改默认输入法。
+- 未提交、未推送，等用户 commit。
+
+## 缺陷修复 #20：透明抓取页吃触摸、读剪贴板过早判失败（2026-12-15，未提交）
+
+#19 之后暴露两个回归：页面滑动「划了没反应，得划两三次」；按磁贴/通知按钮「识别不了剪贴板」。
+
+### 根因（真机日志取证，不是推测）
+
+- 读剪贴板过早：`am start` 拉起 `ClipGrabActivity` 后，`14:11:32.520` 首帧画出、`14:11:32.588` 就收到 `onWindowFocusChanged(true)` 并读剪贴板、`14:11:32.596` 结束——中间只有 76ms。`onWindowFocusChanged(true)` 早于系统侧 `focusedWindow` 真正切到本窗口，那一刻 `getPrimaryClip()` 仍是静默 null，旧实现「读一次就判失败」，于是绝大多数点击都提示「剪贴板为空或不可读」。
+- 吃触摸：该页是全屏（`fillxfill`）且默认可触摸的窗口，存活期间所有滑动/点击都落在它身上，用户表现为一次手势无效。窗口期越长越明显，而默认 Activity 切换还带 `FROM_STYLE` 全屏过渡动画，进一步拉长了这段打断。
+
+### 改动
+
+- `clip/ClipGrabActivity.kt`：
+  - 窗口加 `FLAG_NOT_TOUCHABLE`：透明页只为拿焦点，触摸必须穿透到下层应用。实测该 flag 不影响获焦——探测期间 `dumpsys input` 的 `FocusedWindows` 与 `dumpsys window` 的 `mCurrentFocus` 都是 `ClipGrabActivity`。
+  - `windowAnimations = 0` 关掉 Activity 切换动画；背景强制 `ColorDrawable(TRANSPARENT)`。
+  - 读取改为「焦点到了就探、读不到再等 120ms 重探」，最多 6 次（首探 250ms 起，约 850ms 上限）；另加 1.6s 硬超时，任何路径都不许这页长留。
+  - 只有「记录到内容」才结束；`finished` 闸门保证不会重复发送。
+- `clip/ClipSync.kt`：`Outcome` 增加 `retryable`——只有「此刻读不到」可重试，模块停用 / 链路断开 / 内容被拦为终态；空剪贴板、空文本标记可重试，日志补 `hasPrimaryClip`。实测该字段同样受 focus 门限制（剪贴板明明有内容仍返回 false），因此注释写明它不能作为提前结束的依据。
+
+### 验证
+
+- `./gradlew :app:assembleDebug`：`BUILD SUCCESSFUL`；`ClipGuardTest` 12 项通过。
+- 窗口属性取证：`mAttrs` 含 `fl=NOT_TOUCHABLE`、`wanim=0`、`fmt=TRANSPARENT`。
+- 重试链路取证（Note 12 Turbo）：`14:43:54.215`、`14:43:54.336` 两次「剪贴板读取被拒」，`14:43:54.458` 即「→ 已发送剪贴板 7 字」——正是旧实现会失败的时刻。
+- 双机端到端（PJZ110 + Note 12 Turbo）：复制文本 → 磁贴发送 → 对端弹出「收到对端剪贴板（N 字）」且正文一致，双向各一轮均成功；两台主页、详情页、说明页均一次滑动即滚动，无「滑几次才动」；crash 日志为空。
+
+### 边界
+
+- 焦点仍在透明页那一瞬间开始滑动手势，仍可能被系统取消一次（输入焦点切换的固有行为），但已不再吞掉整段手势。
+- 剪贴板本身为空时，会在约 850ms 后提示「剪贴板为空或不可读」，不再秒退。
+- 未提交、未推送。
+
+## 功能追加 #21：剪贴板接收端改为「收到即自动写入」（2026-12-15，未提交）
+
+用户确认选择「直接自动写入」：对端片段到达后直接写进本机剪贴板，不再挂确认通知等点按。
+明确不放开的两条：凭据过滤命中、时间戳过期 —— 这两类仍然拒收、不写入，只挂一条「未写入」提示。
+
+### 改动
+
+- `clip/ClipPolicy.kt`（新增）：把「过滤 → 时效 → 两种写入模式分岔」抽成纯函数 `ClipPolicy.decide`，返回 `Write` / `Stage` / `Reject` 三态。抽出来的目的是让这段判断脱离 Context 与 NotificationManager，能在 JVM 单测里钉死每种走向；同时保证闸门顺序固定 —— 凭据与时效都在分岔之前，自动模式不存在「跳过检查」的分支。
+- `clip/ClipSync.kt`：
+  - `onIncoming` 改为调用 `ClipPolicy.decide` 后按三态产生副作用：`Write` → `writeClipboard`；`Stage` → 原 `pending` + 确认通知；`Reject` → 日志 + 拒收提示。
+  - 新增 `writeClipboard(ctx, text)`：`ClipboardManager.setPrimaryClip` 包 `runCatching`，失败返回 false 并记原因，由调用方决定提示方式。
+  - 自动写入成功时若内存里还留着旧的 `pending`，顺手 `clearPending`：兜住「关掉再打开自动写入」的残留通知，否则它还能把上一段内容再写一次、盖掉刚写入的这段。
+  - 新增独立拒收渠道 `CH_ID_REJECT` + 通知 `NOTIF_ID_REJECT=2002`，`notifyRejected(ctx, reason)` 只做告知：不带 contentIntent、不写 `pending`，拒收内容在通知栏不留任何「再点一下就能写进去」的入口。
+  - 顶部注释、`pending` 注释、通知渠道描述、日志文案同步改为「默认收到即写」口径。
+- `module/builtin/ClipModule.kt`：
+  - 新增设置项 `KEY_AUTO_APPLY="auto_apply"`「收到对端剪贴板立即写入」，`SWITCH`，`defaultValue="true"`，声明式渲染自动出现在模块详情页，无需改 UI。
+  - 新增 `autoApplyEnabled(ctx)`；`onSettingChanged` 不需要为新开关做刷新（下一帧读取时生效），已在注释里写明。
+  - 说明页重写：summary 改为「接收端默认收到即写、不再需要点确认」；步骤 4 改为「直接写进剪贴板，不弹确认通知」、步骤 5 说明关掉开关的退路；新增「接收端怎么写进去」一节，写明无感知覆盖风险与关闭方式；安全与隐私补「自动模式同样受凭据/时效约束，命中只挂未写入提示」。TTL 设置项 summary 同步改为「不再写入 + 挂未写入提示」。
+- `link/LinkService.kt`：`ACTION_APPLY_CLIP` 注释改为「仅通知确认模式使用，默认自动写入不走这里」。
+- `link/LinkHub.kt`：`/clip/text` 迁移处的旧注释（「收到只挂待确认通知」）同步为新语义。
+- `clip/ClipPolicyTest.kt`（新增，11 例）：覆盖自动写入、通知确认暂存、凭据命中在自动模式仍拒收、关闭凭据过滤后放行、空内容/关闭过滤仍拒收、过期帧拒收且原因含有效期、`ts == now - ttl` 边界可写入、未来时间戳拒收、确认模式同样拒收过期帧、超长两种模式都拒收。
+
+### 验证
+
+- `./gradlew :app:assembleDebug`：`BUILD SUCCESSFUL in 2s`（`compileDebugKotlin` 已随单测任务编译通过）。
+- `./gradlew :app:testDebugUnitTest --tests "com.duallink.app.clip.*"`：`ClipGuardTest tests=12 failures=0 errors=0`、`ClipPolicyTest tests=11 failures=0 errors=0`。
+
+### 边界
+
+- 自动写入是无感知的：对端一发就会覆盖本机当前剪贴板，不给任何提示（成功与否只进日志页）。这是用户选定方案的既定代价，退路是关掉该开关。
+- 通知权限被拒时拒收提示发不出去，只剩日志一行；自动写入本身不依赖通知权限，仍会正常写入。
+- 剪贴板「读取」侧的门限没有变：发送仍必须由磁贴/通知按钮拉起焦点，本条目不涉及后台自动捕获。
+- 未接真机回归（双机端到端待用户执行），未提交、未推送。
+
+## 功能追加 #22：发送剪贴板入口读完即退回原应用（2026-12-15，未提交）
+
+用户反馈「点复制剪贴板按钮会跳到 DualLink 软件」。根因不是透明页有界面，而是它当时和主界面
+挤在同一个任务里：默认 taskAffinity 是包名，新加的 NEW_TASK 只是「把整个 DualLink 任务搬到前台」，
+透明页 finish 之后露出来的是它下面的 MainActivity。改成独占任务后，透明页结束即销毁任务，
+系统直接退回用户触发前的那个应用。
+
+### 改动
+
+- `AndroidManifest.xml`：`ClipGrabActivity` 增加 `android:taskAffinity="com.duallink.app.clipgrab"`，
+  与主界面的默认亲和性（包名）分开；`excludeFromRecents` / `noHistory` / 半透明主题保持不变。
+- `clip/ClipEntrances.kt`：新增 `grabIntent(ctx)` 与 `grabPendingIntent(ctx, requestCode)`，
+  统一 `NEW_TASK | NO_ANIMATION | EXCLUDE_FROM_RECENTS` 三个 flag。此前磁贴与通知按钮各自拼 Intent，
+  flag 一旦走偏就是「一边正常、一边跳界面」，现在只剩一份。
+- `clip/ClipTileService.kt`：`onClick` 改走 `ClipEntrances.grabIntent` / `grabPendingIntent`（请求码 1），
+  删掉本地重复的 PendingIntent 构造与不再使用的 `PendingIntent` / `Intent` 导入。
+- `link/LinkService.kt`：常驻通知「发送剪贴板」按钮改走 `ClipEntrances.grabPendingIntent`（请求码 2），
+  两个入口用不同请求码，避免 PendingIntent 按「同 component + 同请求码」被判成同一个对象互相覆盖；
+  新增 `REQUEST_CODE_CLIP`，`ClipGrabActivity` 导入改为 `ClipEntrances`。
+- `clip/ClipGrabActivity.kt`：收尾 `finish()` → `finishAndRemoveTask()`。任务里只有这一页，
+  连任务一起撤掉才不会留空任务与任务快照（个别 ROM 上就是「残影」）。
+
+### 验证
+
+- `./gradlew :app:assembleDebug`：`BUILD SUCCESSFUL`。
+- 新包内容核对（直接读 APK）：`AndroidManifest.xml` 内含 `com.duallink.app.clipgrab`；
+  dex 内 `finishAndRemoveTask` 命中 1 处、`grabIntent` 3 处、`grabPendingIntent` 2 处。
+- 真机取证（备份机 2edfbb59 / PJZ110，主力机 192.168.1.145:34205 / byron，均为覆盖安装后实测）：
+  - 主界面任务与透明页任务 taskId 不同（609 vs 616；7428 vs 7450），
+    透明页任务段 `A=…:com.duallink.app.clipgrab`、`translucent=true sz=1`。
+  - 拉起前栈顶是 `com.android.settings`；拉起瞬间栈顶是 `ClipGrabActivity`；
+    约 2 秒后栈顶回到 `com.android.settings`，不是 `com.duallink.app/.MainActivity`，透明页任务已消失。
+  - `dumpsys activity recents` 中无 ClipGrab 任务命中，最近任务里只有 DualLink 主任务。
+
+### 边界
+
+- 任务切换本身仍是系统行为：极慢的 ROM 上可能看到一帧从系统设置到透明页的过渡，
+  已用 `NO_ANIMATION` + 窗口 `windowAnimations=0` 压到最小，但做不到零帧。
+- 发送结果仍用 Toast 反馈（`ClipSync.Outcome.message`），Toast 是系统窗口，不会把应用带到前台。
+- 用户点按钮时 DualLink 主界面本来就在前台，退回的自然是主界面，这种情况不视为异常。
+- versionName / versionCode 未变（1.1-beta8 / 9），靠 lastUpdateTime 区分是否为新包。
+- 未提交、未推送。
+
+
+## 2026-12-15 剪贴板接收端跨 ROM 兜底：回读校验 + 透明页补写 + 通知降级
+
+### 背景
+
+上一轮排查确认：对端发送成功、帧也送达，但接收端在 ColorOS 17（备份机 PJZ110）后台被系统静默拦下写入
+（`AppOpsServiceExtImpl: eval write clipboard code foreground: uid=10371; foreground= false`、
+`ClipboardService: clipboardAccessAllowed: op=30 result=false`）。旧 `writeClipboard()` 只看
+`setPrimaryClip` 是否抛异常，拦截时不抛异常，于是误报「已自动写入」。剪贴板内容实际仍是旧文本。
+
+### 改动
+
+- `clip/ClipSync.kt`
+  - `writeAndVerify()`：写入后回读比对，只有内容一致才返回 `VERIFIED`；服务缺失返回 `UNAVAILABLE`；
+    其余 `UNVERIFIED`。成功日志改为「已确认写入本机剪贴板 N 字（直接写入，回读一致）」。
+  - `writeObserved()`：直接写入的强化版，额外挂 `OnPrimaryClipChangedListener` 观察 350ms。
+    收到系统变更回调即判定写入被系统接收（后台回读受限时不再把写成功误判成失败）。
+  - `onIncoming()`：`Write` 分支先 `writeObserved()`；`VERIFIED` 才记成功并清 pending，
+    `UNVERIFIED` 转 `fallbackToFocusPage()`，`UNAVAILABLE` 走拒收提示。
+  - `fallbackToFocusPage()`：置 pending 后拉起 `ClipApplyActivity`（`userTap=false`，静默），
+    并挂 3s 看门狗；透明页没回来就 `degradeToNotice()`。
+  - `applyPendingInForeground()` / `onApplyFinished()`：透明页在前台写入，TTL 与凭据口径再校验一次；
+    成功后撤通知，失败按是否用户点击区分反馈。
+  - 降级通知文案中性化：标题「对端剪贴板已到达，未确认写入（N 字）」，
+    正文「后台写入没能确认（系统可能拦下了）。粘贴不到就点「写入本机剪贴板」」——
+    后台读不到剪贴板不等于没写进去，不能把成功误报成失败。
+- `clip/ClipApplyActivity.kt`（新增）：透明、不可触摸、无动画的前台写入页，
+  拿焦点后写入并回读，最多重试 6 次、硬超时 1600ms，结束 `finishAndRemoveTask()`。
+- `clip/ClipEntrances.kt`：新增 `applyIntent()/applyPendingIntent()`，`REQUEST_CODE_APPLY=3`。
+- `AndroidManifest.xml`：注册 `.clip.ClipApplyActivity`（`exported=false`、`noHistory`、
+  `excludeFromRecents`、独立 `taskAffinity=com.duallink.app.clipapply`、透明主题）。
+- `clip/ClipModule.kt`、`link/LinkService.kt`：说明页与注释同步去掉「写侧不需要焦点」的旧假设。
+- 凭据过滤与 TTL 校验口径未放宽（`ClipPolicy` 分岔逻辑未动）。
+
+### 验证
+
+- `./gradlew assembleDebug`：`BUILD SUCCESSFUL`。
+- 双机覆盖安装同一 `app-debug.apk`：`2edfbb59`（PJZ110 / ColorOS 17）、`9e1d07a6`（2605EPN8EC / HyperOS 4.0）。
+- 场景一 主力机 → 备份机（ColorOS）后台接收：直接写入回读不一致 → 透明页自动拉起被
+  `Background activity launch blocked!` + `BAL_BLOCK result code=102` 拦下 → 降级通知；
+  手动点通知后透明页抢到焦点，日志「已把对端剪贴板（19 字）写入本机剪贴板（回读一致）」、
+  「← 透明页补写成功」，备份机粘贴读回 `DLCLICK-VERIFY-2001`，与发送端一致。
+- 场景二 备份机 → 主力机（HyperOS）后台接收：剪贴板粘贴读回 `DLREV2-2030`，与发送端一致；
+  日志如实记「未收到剪贴板变更回调、回读也不一致，本次写入未确认」，未再误报成功。
+- 判定口径一律以「粘贴读回文本 == 发送文本」为准，日志与通知不作为成功依据。
+
+### 边界
+
+- Android 14+ / ColorOS 的后台 Activity 启动限制（BAL）是系统行为，应用侧无法绕过；
+  后台自动拉起透明页在 ColorOS 上必然被拦，该机器只能走「点击通知写入」。
+- HyperOS 后台写剪贴板实际成功，但系统既不派发变更回调也不允许回读，应用侧无法区分
+  「写成功但读不到」与「被拦没写」，因此统一按「未确认」处理并挂中性提示，
+  宁可多一条提示，也不能误报成功。
+- 后续可优化方向：申请「显示在其他应用上层」权限，使进程被判为可见，
+  后台读取/写入成功率可能一并提升（需先确认权限声明与用户授权流程）。
+- versionName / versionCode 未变（1.1-beta8 / 9），靠 lastUpdateTime 区分新旧包。
+- 未提交、未推送。
+
+
+## 2026-12-15 剪贴板「显示在其他应用上层」兼容方案：后台可见性 + 小米系第二道门引导
+
+### 背景
+
+上一轮跨 ROM 三段式兜底实测暴露出判定准确性缺口：HyperOS 4 上后台写入实际成功，但应用侧既收不到剪贴板变更回调、回读也拿不到内容（回读=0 字），只能判为「未确认」；
+ColorOS 17 上则连写入都被 AppOps 静默拦下。两条系统门（`op=30` 写、`op=29` 读）的判定依据是「调用进程有没有可见窗口」，
+后台进程天然过不去，于是判定结果与实际写入无法对齐。本轮改用「显示在其他应用上层」提升进程可见性，让后台回读有机会通过。
+
+### 改动
+
+- `AndroidManifest.xml`：声明 `android.permission.SYSTEM_ALERT_WINDOW`，注释写明用途（仅提升后台可见性，不授权仍走三段式兜底）。
+- `rom/OverlayAccess.kt`（新增）：`isGranted()`（`Settings.canDrawOverlays`）、`settingsIntent()`（带包名的悬浮窗授权页，解析不到回退应用详情页）、
+  `settingsPendingIntent()`、`openSettings()`、统一日志文案 `label()`；另加 `isMiuiFamily()`、`backgroundStartIntent()` /
+  `backgroundStartPendingIntent()`（`miui.intent.action.APP_PERM_EDITOR` 权限编辑页）、`romHint()`。
+- `clip/ClipSync.kt`：`writeObserved()` 按授权状态分档等待——未授权 350ms，已授权 600ms 且未收到变更回调时再多等 250ms 复比一次；
+  判定口径不变，仍以「回读一致」或「收到系统剪贴板变更回调」为 `VERIFIED`，其余一律 `UNVERIFIED` 并进兜底。
+  回读抽为 `readClipBack()`；`onIncoming()` 与降级日志统一带 `OverlayAccess.label()`。
+  `notifyPending()` 引导分流：未授权 → 「开启后台可见」按钮跳悬浮窗设置页；已授权但仍失败且是小米系 ROM → 「允许后台弹出界面」按钮跳 MIUI 权限编辑页。
+- `module/builtin/ClipModule.kt`：说明页「后台可见与判定准确性」补充小米系第二道门（后台弹出界面）的要求与入口。
+- 未新增第三方 SDK，未改 `libs.versions.toml`/根 `build.gradle.kts`/`settings.gradle.kts`/wrapper；凭据过滤与 TTL 逻辑未动。
+
+### 验证
+
+- `./gradlew assembleDebug`：`BUILD SUCCESSFUL`（EXIT=0）。
+- 双机覆盖安装同一 `app-debug.apk`（14156817 bytes，2026-12-15 20:33:44）：`2edfbb59`（PJZ110 / ColorOS 17）、`192.168.1.241:42427`（2605EPN8EC / HyperOS 4.0），两机 `SYSTEM_ALERT_WINDOW: allow`。
+- 场景一 主力机 → 备用机（ColorOS）后台接收：直接写入仍判「未确认（回读=0 字，后台可见：已授权）」，透明页自动补写成功 → 「回读一致」，
+  粘贴读回内容与发送端一致（`DLOVERLAY-AAAA` 经双向传递后在主力机剪贴板读回一致）。
+- 场景二 备用机 → 主力机（HyperOS）后台接收：直接写入判「未确认（回读=0 字，后台可见：已授权）」，透明页补写成功 → 「回读一致」；主力机粘贴读回 `DLOVERLAY-AAAA`，与发送端一致。判定与实际写入一致。
+- 未授权回退验证（备用机 `appops set SYSTEM_ALERT_WINDOW deny`）：日志显示「后台受限：未授权」，直接写入未确认 → 透明页补写超时 → 降级「点击写入」通知，未把未确认记成成功；通知 `actions=2`（写入本机剪贴板 + 开启后台可见）。验证后已恢复 `allow`。
+- 边界：`ClipApplyActivity` 为 `exported=false`，`adb shell am start` 会被拒（Permission Denial），通知点击写入路径沿用上一轮实测结论，本轮未改动该路径。
+
+### 边界与未做
+
+- 「显示在其他应用上层」在实测两机上都没有让后台**直接**写入/回读通过，收益是让透明页补写路径在 HyperOS 上稳定可拉起（配合 ROM「后台弹出界面」开关放开），
+  以及日志能区分「后台受限 / 后台可见」两种失败口径；ColorOS 后台自动弹页仍受 BAL 限制，需先放开 ROM 侧限制后才能自动补写。
+- 小米系 ROM 的「后台弹出界面」仍需用户在系统里手动允许，应用只提供跳转入口，不做静默修改（`appops` 改写不在应用职责内）。
+- 本次改动未提交、未推送。
