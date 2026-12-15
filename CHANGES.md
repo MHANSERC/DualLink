@@ -1358,3 +1358,47 @@ ColorOS 17 上则连写入都被 AppOps 静默拦下。两条系统门（`op=30`
   以及日志能区分「后台受限 / 后台可见」两种失败口径；ColorOS 后台自动弹页仍受 BAL 限制，需先放开 ROM 侧限制后才能自动补写。
 - 小米系 ROM 的「后台弹出界面」仍需用户在系统里手动允许，应用只提供跳转入口，不做静默修改（`appops` 改写不在应用职责内）。
 - 本次改动未提交、未推送。
+
+## v1.1-beta9（versionCode 10）
+
+音乐控制接上澎湃 OS 超级岛与 ColorOS 胶囊：用「标准媒体通知」镜像对端播放状态，不走厂商私有通道、不申请任何厂商授权。
+
+### 为什么是这条路线
+
+- 澎湃 OS：官方文档「媒体通知接入」明确写「接入媒体通知能力后，将自动上岛」，要求标准 `MediaSession` + `Notification.MediaStyle`；普通焦点通知/岛通知的 `miui.focus.param` 需要运营业务场景与权限开通，本项目不发该私有字段。
+- ColorOS：官方流体云 UPK / `MediaUnit` 需要 OPPO 企业开发者认证、授权码与权限审核（7 个工作日），本轮明确放弃申请；改走系统对标准媒体通知的识别，表现为控制中心媒体卡与状态栏胶囊，不向 `oml`/`card-config.json` 写入任何内容。
+- 未新增第三方依赖，未改 `gradle/libs.versions.toml`、根 `build.gradle.kts`、`settings.gradle.kts`、wrapper。
+
+### 改动
+
+- 新增 `media/MediaMirror.kt`：把对端 `MediaState` 镜像成本机 `MediaSession`（tag `DualLinkMirror`）+ `Notification.MediaStyle` 通知（渠道 `media_mirror`「对端播放控制」，`category=transport`，固定 id `0x4D50`）。
+  - 会话 `Callback` 的 `onPlay/onPause/onStop/onSkipToNext/onSkipToPrevious` 统一回调宿主的 `sendMediaCmd`，即岛上按钮与通知按钮都走既有 `/media/cmd` 链路。
+  - 进度按 `receivedAt` 推进，暂停态取对端采样值，避免岛上进度条回跳。
+  - 仅在对端确有播放会话时发通知；断链、对端无会话、`release()` 时撤通知并把 `MediaSession` 置非 active（保留对象，避免 ColorOS 媒体卡闪烁）。
+  - 类注释写明不做营销/推荐用途，符合小米「必须真实播放场景才可发媒体通知」的使用规范。
+- 新增 `res/drawable/ic_play.xml`（此前只有 pause/next/previous）。
+- `link/LinkHub.kt`：`init` 里 `MediaMirror.install(...)` 注入指令回调；`routeMediaState` 收到对端状态后 `MediaMirror.sync(...)`；`setState` 由 CONNECTED 掉线时 `MediaMirror.clear(...)`，避免岛上挂着冻结状态且按钮发不出去。
+- `AndroidManifest.xml`：注册 `.media.MediaMirrorReceiver`，`exported=false`，只接本应用 `PendingIntent` 的显式广播（防第三方伪造上一首/暂停）。
+- `media/MediaBridge.kt`：`rank()` 过滤 `packageName == 本应用` 的会话。
+
+### 两个实测修出来的坑
+
+- **会话回环**：镜像用本应用包名建会话，`getActiveSessions()` 会把它当成本机播放器列进来，`snapshot()` 于是把对端那首歌回推给对端，两端互相镜像成环。实测表现是 PLAY/PAUSE 每秒抖动、岛上歌名来回跳。已按包名在 `rank()` 整条滤掉，并在 `MediaMirror.sync` 加一层「对端报的播放源是本应用就直接吞掉」的防御。
+- **Looper 崩溃**：`/media/state` 帧在读循环线程分发，那里没有 Looper，直接 `new MediaSession(...)` 会因 `new Handler(looper)` 抛 NPE（`Attempt to read from field 'android.os.MessageQueue android.os.Looper.mQueue' on a null object reference`），把整条链路打断成 16s 重连循环。已把创建/更新/撤销全部 post 到主线程，`MediaSession` 的 callback handler 也显式传主线程 Handler。
+
+### 验证
+
+- `./gradlew assembleDebug`：`BUILD SUCCESSFUL`（EXIT=0）。
+- 双机覆盖安装同一 `app-debug.apk`：`9e1d07a6`（2605EPN8EC / HyperOS 4.0，`persist.sys.feature.island=1`、`notification_focus_protocol=3`）、`2edfbb59`（PJZ110 / ColorOS 17）。
+- 链路：两端启动后正常握手，心跳 RTT 81~111ms，无 NPE、无重连循环（修复前为 16s 一次的断开重连）。
+- 会话与通知：两端 `dumpsys media_session` 均有 `DualLinkMirror com.duallink.app/DualLinkMirror/…`；通知 `channel=media_mirror`、`category=transport`、`actions=3`。
+- 状态同步：对端网易云 PLAYING(position 77138) 时，本端镜像 PLAYING(position 77004)，差值即链路延迟；对端暂停到 165401 时本端同步 165401；恢复播放对端回到 PLAYING。日志不再出现 PAUSE/PLAY 抖动。
+- 上岛：播放态下两端桌面截图，HyperOS 状态栏中央出现播放胶囊、ColorOS 中央出现带播放控制与音波的流体云胶囊（暂停态不上岛，符合系统行为）。
+- 端到端控制：本机对镜像会话派发 `pause` → 对端播放器真的暂停（position 推进到 165401），再派发 `play` → 对端恢复播放，等价于点岛上的按钮（同一条 `Callback` 路径）。
+
+### 边界与未做
+
+- 岛上只展示「对端正在放什么、并能上一首/暂停/下一首」，不做歌词、不做进度拖动（媒体通知本身不提供 seek 动作）。
+- 本机自己也在播放时，会出现「本机媒体卡 + 镜像媒体卡」两张，暂未做互斥开关。
+- ColorOS 侧胶囊当前由系统按标准媒体通知渲染，未做展开态的自定义文案，也未申请流体云模板。
+- 未提交、未推送。

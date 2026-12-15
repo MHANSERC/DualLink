@@ -6,6 +6,7 @@ import android.os.Looper
 import android.provider.Settings
 import android.util.Log
 import com.duallink.app.media.MediaBridge
+import com.duallink.app.media.MediaMirror
 import com.duallink.app.model.Role
 import com.duallink.app.model.mayControlPeer
 import com.duallink.app.model.mediaSwitchesToPreset
@@ -149,6 +150,12 @@ object LinkHub {
         if (deviceId.isEmpty()) deviceId = hashDeviceId(ctx.applicationContext)
         // 媒体状态变了就往对端推（§5.8）。MediaBridge 只负责「读到状态」，推不推由这里判断。
         MediaBridge.onStateChanged = { s -> onLocalMediaChanged(s) }
+        // 灵动岛/实时活动（v1.1-beta9）：把「正在控制的对端播放」镜像成本机媒体会话 + 媒体通知。
+        // 澎湃 OS 的超级岛与 ColorOS 的媒体卡片都由系统自动接管这条通知，不需要任何厂商授权；
+        // 不支持的系统只是多一条普通媒体通知（详见 MediaMirror 的类注释）。
+        MediaMirror.install(ctx.applicationContext) { action ->
+            appCtx?.let { sendMediaCmd(it, action) }
+        }
     }
 
     private fun hashDeviceId(ctx: Context): String {
@@ -166,6 +173,11 @@ object LinkHub {
         // 对这种「活跃进程」通常不拦。借这个时机补一次监听器自愈，成本为零。
         if (s == LinkState.CONNECTED && prev != LinkState.CONNECTED) {
             com.duallink.app.notif.NotifGuard.kick("link_connected")
+        }
+        // 断链后撤掉媒体镜像（v1.1-beta9）：否则岛上会一直挂着一份「对端还在播」的冻结状态，
+        // 用户点按也发不出去（sendMediaCmd 在非 CONNECTED 时直接返回 false）。
+        if (s != LinkState.CONNECTED && prev == LinkState.CONNECTED) {
+            appCtx?.let { MediaMirror.clear(it) }
         }
         // 模块化 P-0/#17：链路状态变化要能被模块感知（例如电量看板连上后主动上报一次），
         // 但宿主不认识任何具体模块，只按 LinkEventAwareModule 接口广播。
@@ -509,6 +521,10 @@ object LinkHub {
             return
         }
         peerMedia = s
+        // 镜像到本机媒体会话：能上岛的系统（澎湃 OS）自己会把这条媒体通知渲染成超级岛，
+        // ColorOS 则落到控制中心/锁屏的媒体卡片。能不能上岛由系统决定，这里只把状态摆正。
+        // 对端没有播放会话时 sync 内部会走 clear，不会留一条空壳通知。
+        appCtx?.let { MediaMirror.sync(it, s) }
         log(
             "← 对端播放：${if (s.playing) "▶" else "⏸"} " +
                 if (s.hasSession) "${s.title.ifEmpty { s.app }} — ${s.artist}" else "（无播放会话）"

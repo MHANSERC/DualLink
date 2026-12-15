@@ -248,6 +248,13 @@ object MediaBridge {
      * 但始终留在候选列表里，下发时依然能兜底。
      */
     private fun rank(list: List<MediaController>): List<MediaController> {
+        // 自身会话必须排除（v1.1-beta9 上岛）：MediaMirror 用本应用包名建了一个
+        // DualLinkMirror 会话，getActiveSessions() 会把它当成「本机播放器」列进来，
+        // snapshot() 于是把对端那首歌当成自己的状态回推给对端，两端互相镜像成环，
+        // 实测表现是 PLAY/PAUSE 每秒抖动、岛上的歌名来回跳。按包名整条滤掉最稳。
+        val selfPkg = appCtx?.packageName
+        val scoped = if (selfPkg.isNullOrEmpty()) list else list.filter { it.packageName != selfPkg }
+
         fun score(c: MediaController): Int {
             val state = c.playbackState?.state ?: return 1
             val base = when (state) {
@@ -266,7 +273,7 @@ object MediaBridge {
 
         val cmp = compareBy<MediaController> { score(it) }
             .thenBy { it.playbackState?.lastPositionUpdateTime ?: 0L }
-        return list.sortedWith(cmp.reversed())
+        return scoped.sortedWith(cmp.reversed())
     }
 
     // ---------------------------------------------------------------- 读状态

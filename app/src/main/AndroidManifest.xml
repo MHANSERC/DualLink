@@ -115,6 +115,13 @@
             </intent-filter>
         </receiver>
 
+        <!-- 媒体镜像通知按钮（v1.1-beta9 灵动岛）：只管本应用自己发出的显式广播，
+             由 PendingIntent 送达；exported=false 保证第三方无法伪造「上一首 / 暂停」指令 -->
+        <receiver
+            android:name=".media.MediaMirrorReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
         <!-- 通知监听器：系统托管，需用户在「通知使用权」里手动开启 -->
         <service
             android:name=".notif.NotifListenerService"
