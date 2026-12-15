@@ -187,8 +187,23 @@ class NotifListenerService : NotificationListenerService() {
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
         val big = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
 
+        // 多行正文：QQ/微信把同一会话的多条消息塞在 InboxStyle 的 EXTRA_TEXT_LINES 里，
+        // 只读 EXTRA_TEXT 往往拿到的是一个未读计数（"2"），对端摊开就是一排数字。
+        // 这里把多行用 \n 拼进 big —— 协议不动，老版本对端当作整段大文本照样能显示。
+        val textLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+            ?.mapNotNull { it?.toString()?.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.distinct()
+            .orEmpty()
+        val bigOut = when {
+            textLines.size >= 2 -> textLines.joinToString("\n")
+            big.isNotBlank() -> big
+            textLines.size == 1 -> textLines.first()
+            else -> ""
+        }
+
         // 标题正文全空的通知（纯进度条、媒体控制）没有镜像价值
-        if (title.isBlank() && text.isBlank()) return null
+        if (title.isBlank() && text.isBlank() && bigOut.isBlank()) return null
 
         return NotifPayload(
             id = sbn.key,
@@ -196,7 +211,7 @@ class NotifListenerService : NotificationListenerService() {
             app = appLabel(sbn.packageName),
             title = title,
             text = text,
-            big = big,
+            big = bigOut,
             cat = n.category.orEmpty(),
             ts = sbn.postTime,
             dismissible = sbn.isClearable,

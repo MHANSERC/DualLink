@@ -169,6 +169,19 @@
             android:taskAffinity="com.duallink.app.clipapply"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
+        <!-- 镜像通知点开后的「会话历史」页：逐条列出该会话累积的消息（长按复制单条）。
+             系统通知卡最多铺五六行，用户要「点开后一条一条往下看」，只能自己开一页。
+             亲和性独立 + 不进最近任务：看完按返回就回到点通知前的应用（不跳来源 App，
+             也不把 DualLink 主界面搬出来）。不加 noHistory：切走再回来要保住翻到的位置。
+             exported=false：只有本 App 自己的通知 contentIntent 能拉起。 -->
+        <activity
+            android:name=".notif.MirrorHistoryActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:taskAffinity="com.duallink.app.mirrorhistory"
+            android:theme="@style/Theme.DualLink" />
+
     </application>
 
 </manifest>
