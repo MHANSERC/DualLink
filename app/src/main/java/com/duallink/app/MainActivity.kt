@@ -1407,12 +1407,17 @@ private fun ExpandablePage(
     Box(
         modifier
             .fillMaxSize()
-            // 盖住下层页期间吃掉所有触摸：容器还没铺满时，点在容器外面不能穿到下面那一页
+            // 只在容器还没铺满（展开/回缩中）时吃掉触摸：那时点在容器外面不能穿到下面那一页。
+            // 铺满之后必须一律放手——父节点抢在页内 scrollable 判定 touch slop 之前 consume，
+            // 会让 verticalScroll 的拖拽当场被取消，表现就是慢速轻扫时二级页纹丝不动、
+            // 非要快速甩一下才滚得动。
             .pointerInput(Unit) {
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent()
-                        event.changes.forEach { it.consume() }
+                        if (progress.value < 0.999f) {
+                            event.changes.forEach { it.consume() }
+                        }
                     }
                 }
             }
