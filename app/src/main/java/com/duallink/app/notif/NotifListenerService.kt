@@ -11,6 +11,7 @@ import android.service.notification.StatusBarNotification
 import android.util.Log
 import com.duallink.app.link.LinkHub
 import com.duallink.app.media.MediaBridge
+import com.duallink.app.module.ModuleRegistry
 import com.duallink.proto.NotifPayload
 
 /**
@@ -97,6 +98,26 @@ class NotifListenerService : NotificationListenerService() {
         fun hasInstance(): Boolean = instance != null
 
         /**
+         * 向系统申请 / 撤销本监听器的「通知音效抑制」（#21 靠近自动静音）。
+         *
+         * 传入 `HINT_HOST_DISABLE_NOTIFICATION_EFFECTS` 时，系统在本监听器绑定期间关闭通知音效：
+         * 通知不响铃、不震动，通知本身照常显示，来电铃声不受影响。传 0 撤销全部 hints。
+         *
+         * 系统只受理处于绑定状态的监听器；没有实例（含空壳）时返回 false，
+         * 由调用方在 [onListenerConnected] 之后重试——系统解绑时 hints 会自动清空。
+         */
+        fun applyListenerHints(hints: Int): Boolean {
+            val s = instance ?: return false
+            return try {
+                s.requestListenerHints(hints)
+                true
+            } catch (t: Throwable) {
+                Log.w(TAG, "requestListenerHints($hints) 失败：${t.javaClass.simpleName}: ${t.message}")
+                false
+            }
+        }
+
+        /**
          * 阶段三 #9：连接探针 —— 实例非空 ≠ 真在收通知。
          *
          * `getActiveNotifications()` 是 NotificationListenerService 的受保护接口，
@@ -146,6 +167,9 @@ class NotifListenerService : NotificationListenerService() {
         // 这里是唯一能保证权限一定就绪的时机 —— 放在服务 onCreate 里可能太早。
         val ok = MediaBridge.attach(this)
         LinkHub.log(if (ok) "🎵 媒体控制已就绪" else "🎵 媒体控制不可用（读不到播放会话）")
+        // #21：系统解绑时已把本监听器申请过的 hints 清空，重绑后要让关心的模块重新申请。
+        // 放在最后：此时监听器已真正 connected，模块回调里 requestListenerHints 才会被受理。
+        ModuleRegistry.broadcastListenerConnected()
     }
 
     override fun onListenerDisconnected() {

@@ -178,3 +178,23 @@ interface ModuleSwitchAware {
 interface ModuleSettingAware {
     fun onSettingChanged(ctx: Context, key: String, value: String) = Unit
 }
+
+/**
+ * 通知监听器事件（可选实现，#21 靠近自动静音）。
+ *
+ * 监听器被系统解绑时，它此前向系统申请的 listener hints 会随绑定一起被清掉；
+ * 重绑成功后必须由关心的模块重新申请，否则会停在「以为还静音着、实际早已恢复」的错觉里。
+ */
+interface ListenerEventAwareModule {
+    fun onListenerConnected(host: ModuleHost) = Unit
+}
+
+/**
+ * 镜像配置变化事件（可选实现，#21 靠近自动静音）。
+ *
+ * 总开关、角色、同步方向在本机被改动，或采纳了对端同步来的方向时广播。
+ * 判定依赖「本机现在是否在往对端镜像」的模块，需要在这个时机重算一次。
+ */
+interface MirrorConfigAwareModule {
+    fun onMirrorConfigChanged(host: ModuleHost) = Unit
+}

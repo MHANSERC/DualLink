@@ -533,6 +533,8 @@ object LinkHub {
         // 来源标记：界面上要标「由对端同步」，不能伪装成本机手动设置。
         ctx.directionSource = DIRECTION_SOURCE_PEER
         log("已采纳对端同步方向（来源=对端）：主力→备用=$p 备用→主力=$s")
+        // #21：方向变了，「本机是否在往外镜像」可能跟着变，让关心的模块重算一次。
+        ModuleRegistry.broadcastMirrorConfigChanged()
     }
 
     /** 原 when 分支 [Paths.MEDIA_CMD]；提前 return 只结束本帧处理，语义与原分支一致。 */
@@ -936,6 +938,8 @@ object LinkHub {
         )
         session?.sendText(Paths.NOTIF_DIR, body)
         log("推送方向配置：$body")
+        // #21：本机改了镜像总开关 / 角色 / 方向，让关心的模块重算一次（与是否连着无关）。
+        ModuleRegistry.broadcastMirrorConfigChanged()
     }
 
     // ---------------------------------------------------------------- 音乐控制（§5.8）

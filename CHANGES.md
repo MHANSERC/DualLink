@@ -1522,3 +1522,44 @@ RSSI 防丢在 M0 已判死：经典蓝牙 RFCOMM 连接态拿不到对端 RSSI�
 - 容器铺满后不再兜底吃触摸：底部 80dp 悬浮胶囊空白区理论上可能把点击透给下层页（内容区整屏覆盖不受影响），实测未见误触，若后续出现再单点处理。
 - 本次只改宿主容器，未动任何模块与 `AndroidManifest.xml`。
 - 未提交、未推送。
+
+## 未发布（#21 靠近自动静音：连接期间本机通知不响不震）
+
+两台手机都带在身上时，一条通知镜像到对端本来就会提醒；本机再响一遍就是重复打扰。本模块让「会镜像到对端的本机通知」在本机保持安静，由对端负责提醒。开关放在内置模块「靠近自动静音」里，默认关闭。
+
+### 判定与实现
+
+- **靠近 = 蓝牙链路已连接**：连接态拿不到对端 RSSI（M0 #12 结论），BLE / 经典扫描测距的功耗与后台限制都不划算，用户确认「连接即算靠近」，不做测距、不加新权限。
+- **静音手段**：不是改别的应用的通知（系统不允许），而是通过通知监听器向系统申请 `HINT_HOST_DISABLE_NOTIFICATION_EFFECTS`（`NotifListenerService.applyListenerHints`）：监听器绑定期间系统关闭通知音效——不响铃、不震动，通知照常显示，来电铃声不受影响。撤销传 0。
+- **生效条件**（四者缺一不可）：模块启用、模块内「靠近时本机静音」开关打开、链路 CONNECTED、本机当前确实在往外镜像通知（`shouldSendNotification` 同口径：镜像总开关 + 当前角色的出站方向）。否则不会静音，避免备用机默认不收发时被无故静音。
+- **恢复时机**：链路断开、关开关、停用模块、镜像总开关/方向改为不外发、监听器解绑（系统自动清空 hints）都立即恢复；监听器重绑成功后自动重新申请。
+
+### 改动
+
+- 新增 `module/builtin/NearMuteModule.kt`（内置模块 `builtin_near`「靠近自动静音」）：声明 1 项设置「靠近时本机静音」（SWITCH，默认关）+ 使用说明；不发帧、不定义帧路由，只跟随事件同步状态。
+- `notif/NotifListenerService.kt`：新增 `applyListenerHints(hints)`；`onListenerConnected` 末尾广播 `ModuleRegistry.broadcastListenerConnected()`（系统解绑会清空 hints，重绑后由模块重新申请）。
+- `module/DualLinkModule.kt`：新增可选接口 `ListenerEventAwareModule`（监听器已连接）、`MirrorConfigAwareModule`（镜像配置变化）。
+- `module/ModuleRegistry.kt`：登记 `NearMuteModule`；新增 `broadcastListenerConnected()` / `broadcastMirrorConfigChanged()` 两个按接口转发的广播。
+- `link/LinkHub.kt`：`pushDirectionConfig`（本机改总开关/角色/方向）与 `routeNotifDir`（采纳对端同步方向）末尾广播 `broadcastMirrorConfigChanged()`。
+- 未新增依赖、未改 `AndroidManifest.xml`（不需要新权限）、未改只读文件、未改 `versionCode/versionName`。
+
+### 边界（写进模块说明页）
+
+- 系统级抑制作用于本机**全部通知**，不只镜像白名单里的那些：开了同步白名单时，白名单外的应用在本机也不会响。
+- 依赖通知使用权：监听器被系统解绑期间本机提示音恢复，重绑后自动再次静音。
+- 只影响通知音效，不影响闹钟与来电铃声；通知本身照常显示。
+
+### 验证
+
+- `./gradlew assembleDebug :core-proto:test`：`BUILD SUCCESSFUL`（EXIT=0）。
+- 双机覆盖安装同一 `app-debug.apk`（`9e1d07a6` Xiaomi 17 Max / HyperOS，PRIMARY；`2edfbb59` Redmi Note 12 Turbo / ColorOS 17，SECONDARY），链路已连接（方向「备用→主力」）：
+  - 开关生效：在 `2edfbb59`（出站方向开）打开「靠近时本机静音」→ 日志 `靠近静音：已生效，连接期间本机通知不响不震，由对端提醒（开关改为 true）`；`dumpsys notification` 出现 `mListenerHints: 2`、`mListenersDisablingEffects: (hint[2]:ComponentInfo{com.duallink.app/com.duallink.app.notif.NotifListenerService})`。
+  - 出站判据：在 `9e1d07a6`（PRIMARY，当时 p2s=false 不外发）打开同一开关 → 配置落盘为 true，但 `mListenerHints: 0`，不静音；随后把方向改成「双向」→ 立即 `靠近静音：已生效…（镜像配置变化）`、`mListenerHints: 2`；对端采纳方向后也保持静音。
+  - 静音期间镜像不受影响：两端 `mListenerHints: 2` 时在 `2edfbb59` 发 `cmd notification post` → `9e1d07a6` 日志 `← 收到通知 Shell：…`，镜像照常到达；`9e1d07a6` 侧仍出现 heads-up（`isPinned: true`），只是通知音效被系统抑制。
+  - 断开恢复：`2edfbb59` 点「断开」→ 两端均 `靠近静音：已恢复本机提示音（链路已断开）`、`mListenerHints: 0`；`2edfbb59` 点「监听」、`9e1d07a6` 自动重连成功 → 两端 `靠近静音：已生效…（链路已连接）`、`mListenerHints: 2`。
+  - 监听器重绑：`2edfbb59` 执行 `cmd notification disallow_listener` → 系统自动清空 hints（`mListenerHints: 0`）；`allow_listener` 重绑后日志 `靠近静音：监听器重连，已重新申请静音（监听器已连接）`、`mListenerHints: 2`。
+  - 模块启停 / 开关切换：`9e1d07a6` 停用模块 → `已恢复本机提示音（模块已停用）`、hints 0；重新启用 → `已生效…（模块已启用）`、hints 2；开关关 → `已恢复…（开关改为 false）`、hints 0；再开 → `已生效…（开关改为 true）`、hints 2。
+  - 说明页：模块详情 → 使用说明正常渲染三段（判断方式 / 静音原理 / 边界）。
+  - 未做：听觉层面的「响 / 不响」实测（`cmd notification post` 的 shell 通知本身不产生可观测的音频播放记录），以系统 `mListenerHints: 2` + `mListenersDisablingEffects` 受理状态为准；建议日常使用时用真实 QQ / 微信通知听感复核一次。
+- 测试后已把两台机器的方向恢复为「备用→主力」、`2edfbb59` 白名单恢复开启（QQ / 信息）；两台机器的「靠近时本机静音」开关保持打开，可直接体验。
+- 未提交、未推送。

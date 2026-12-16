@@ -5,6 +5,7 @@ import com.duallink.app.module.builtin.BatteryModule
 import com.duallink.app.module.builtin.ClipModule
 import com.duallink.app.module.builtin.EmptyBuiltinModule
 import com.duallink.app.module.builtin.LostModule
+import com.duallink.app.module.builtin.NearMuteModule
 import com.duallink.app.prefs.Prefs.isModuleEnabled
 import com.duallink.app.prefs.Prefs.setModuleEnabled
 import com.duallink.proto.Frame
@@ -51,6 +52,9 @@ object ModuleRegistry {
         // #20：防丢报警。不带任何帧路由——它只用链路上下线事件，
         // 开关与全部设置都声明在模块自己身上，宿主只管按声明渲染
         { LostModule },
+        // #21：靠近自动静音。同样不带帧路由，只跟随链路 / 监听器 / 镜像配置事件，
+        // 通过监听器 hints 让本机通知在连接期间不响不震
+        { NearMuteModule },
     )
 
     /** 挂宿主视图。由 LinkHub 初始化时调用一次，用于发帧、打日志、查能力。 */
@@ -187,6 +191,33 @@ object ModuleRegistry {
         }
         handler.onFrame(h, frame)
         return true
+    }
+
+    /**
+     * 通知监听器已连接广播（#21 靠近自动静音）。
+     *
+     * 监听器重绑后，系统侧此前申请的 hints 已被清空，关心的模块需要重新申请。
+     * 与链路广播同样按接口转发、单个模块异常不影响其它模块。
+     */
+    fun broadcastListenerConnected() {
+        val h = host ?: return
+        modules.values.forEach { module ->
+            if (module !is ListenerEventAwareModule) return@forEach
+            if (!isEnabled(h.context, module.id)) return@forEach
+            runCatching { module.onListenerConnected(h) }
+                .onFailure { h.log("模块 ${module.id} 处理监听器连接事件失败：${it.message}") }
+        }
+    }
+
+    /** 镜像配置变化广播（总开关 / 角色 / 同步方向）。宿主不认识具体模块，只按接口转发。 */
+    fun broadcastMirrorConfigChanged() {
+        val h = host ?: return
+        modules.values.forEach { module ->
+            if (module !is MirrorConfigAwareModule) return@forEach
+            if (!isEnabled(h.context, module.id)) return@forEach
+            runCatching { module.onMirrorConfigChanged(h) }
+                .onFailure { h.log("模块 ${module.id} 处理镜像配置变化失败：${it.message}") }
+        }
     }
 
     /**
