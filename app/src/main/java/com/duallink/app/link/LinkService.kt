@@ -7,6 +7,8 @@ import android.app.PendingIntent
 import android.app.Service
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -18,7 +20,11 @@ import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.duallink.app.MainActivity
+import com.duallink.app.clip.ClipEntrances
+import com.duallink.app.clip.ClipSync
 import com.duallink.app.m0.hasBtPermissions
+import com.duallink.app.module.ModuleRegistry
+import com.duallink.app.module.builtin.ClipModule
 import com.duallink.app.prefs.Prefs.autoConnect
 import com.duallink.app.prefs.Prefs.lastPeerId
 import com.duallink.app.prefs.Prefs.lastPeerMac
@@ -39,6 +45,9 @@ class LinkService : Service() {
         private const val CH_ID = "duallink_service"
         private const val NOTIF_ID = 1001
 
+        /** 「发送剪贴板」按钮的 PendingIntent 请求码，与磁贴侧的值区分开，避免互相覆盖。 */
+        private const val REQUEST_CODE_CLIP = 2
+
         const val ACTION_ENSURE = "ensure"
         const val ACTION_LISTEN = "listen"
         const val ACTION_CONNECT = "connect"
@@ -49,7 +58,23 @@ class LinkService : Service() {
          * 【仅调试】#36 攻击帧注入入口，release 构建不响应（见 onStartCommand 里的 debuggable 判定）。
          * 用法：adb shell am startservice -a debug_inject --es kind replay -n com.duallink.app/.link.LinkService
          */
-        const val ACTION_DEBUG_INJECT = "debug_inject"
+        /**
+     * 剪贴板同步（P2）：把已暂存的对端片段写入本机剪贴板。
+     *
+     * 只在「通知确认」模式下用到：默认的「收到即写入」由 [com.duallink.app.clip.ClipSync.onIncoming]
+     * 直接写剪贴板，不会走这个 action。
+     * 由「收到对端剪贴板」通知的 action / contentIntent 投递过来，也就是用户点过之后才进得来。
+     * 注意：这条服务路径在部分 ROM（ColorOS）上并不可靠 —— 从通知进来时进程仍可能是后台状态，
+     * WRITE_CLIPBOARD 会被 AppOps 静默拦下。新的通知入口已改为拉起
+     * [com.duallink.app.clip.ClipApplyActivity] 透明页（用户点击本身就是前台手势），
+     * 本 action 只作为历史通知与「明确选择点一下才写」模式的兼容入口保留。
+     */
+    const val ACTION_APPLY_CLIP = "apply_clip"
+
+    const val ACTION_DEBUG_INJECT = "debug_inject"
+
+    /** 只重发一次常驻通知：模块设置改动后让「发送剪贴板」按钮的显隐立刻跟上，不碰链路。 */
+    const val ACTION_REFRESH_NOTIF = "refresh_notif"
         const val EXTRA_KIND = "kind"
 
         /** 确保服务在跑（拉起前台服务，链路随后由 onCreate 建立）。 */
@@ -90,6 +115,9 @@ class LinkService : Service() {
             ContextCompat.startForegroundService(ctx, i)
         }
     }
+
+    /** 剪贴板探针的排程器，只服务 [probeClipboard]。 */
+    private val clipProbe = Handler(Looper.getMainLooper())
 
     override fun onCreate() {
         super.onCreate()
@@ -184,30 +212,98 @@ class LinkService : Service() {
         goForeground(statusText())
 
         when (intent?.action) {
-            ACTION_LISTEN -> LinkHub.session?.listen()
+            ACTION_LISTEN -> {
+                // #20：重新开始监听/连接，撤掉上一次的主动断开标记
+                LinkHub.clearUserStop()
+                LinkHub.session?.listen()
+            }
             ACTION_CONNECT -> {
                 val mac = intent.getStringExtra(EXTRA_MAC)
                 val dev = mac?.let { findBonded(it) }
                 if (dev != null) {
                     lastPeerMac = dev.address
+                    LinkHub.clearUserStop()
                     LinkHub.session?.connect(dev)
                 }
                 else LinkHub.log("连接失败：找不到已配对设备 $mac")
             }
-            ACTION_DISCONNECT -> LinkHub.session?.close()
+            ACTION_DISCONNECT -> {
+                // #20：先打「用户主动断开」标记，再关会话。
+                // close() 会同步走 setState(IDLE)，标记必须先就位，否则广播时读到的是旧值，
+                // 防丢模块就会把这次手动断开当成意外断线报警。
+                LinkHub.markUserStop()
+                LinkHub.session?.close()
+            }
+        ACTION_APPLY_CLIP -> ClipSync.applyPending(this)
             ACTION_DEBUG_INJECT -> {
                 // 只给 #36 真机验收用：release 构建忽略，避免线上留下攻击入口。
                 if (isDebuggable()) {
                     val kind = intent.getStringExtra(EXTRA_KIND).orEmpty()
-                    val desc = LinkHub.session?.injectAttack(kind) ?: "跳过：会话未建立"
-                    LinkHub.log("调试注入[$kind]：$desc")
+                    // 剪贴板探针不经过链路，在服务里就地跑完，不占 injectAttack 的用例枚举
+                    when (kind) {
+                        "clipfg" -> probeClipboard(0L, kind, false)
+                        "clipbg" -> probeClipboard(6000L, kind, false)
+                        "clipread" -> probeClipboard(0L, kind, true)
+                        "clipbgr" -> probeClipboard(6000L, kind, true)
+                        else -> {
+                            val desc = LinkHub.session?.injectAttack(kind) ?: "跳过：会话未建立"
+                            LinkHub.log("调试注入[$kind]：$desc")
+                        }
+                    }
                 } else {
                     LinkHub.log("调试注入已被忽略：release 构建不开放注入入口")
                 }
             }
+            ACTION_REFRESH_NOTIF -> goForeground(statusText())
             else -> Unit
         }
         return START_STICKY
+    }
+
+    /**
+     * 【仅调试】剪贴板探针：定案 API 37 上 `READ_CLIPBOARD` / `WRITE_CLIPBOARD`
+     * 的 `mode=foreground` 到底挡不挡得住本应用。
+     *
+     * **写和读必须分两次调用**：两个 op 都是 foreground 模式，若后台写完立刻回读，
+     * 「读不到」会被误判成「写不进」。所以 `clipbg` 只写不读，结果一律靠随后
+     * 在前台发起的 `clipread` 取回比对 marker。
+     *
+     * 本机不自报"此刻在前台还是后台"——那个判断不可靠。执行完去读
+     * `dumpsys appops --history`，里面有系统自己记的状态字段（fg / bg / fgsvc）。
+     *
+     * 四个用例：`clipfg` 前台写、`clipbg` 后台写、`clipread` 前台读、`clipbgr` 后台读。
+     *
+     * @param delayMs 排程延迟，留时间把应用切到后台
+     * @param tag     日志标记，同时决定写入内容
+     * @param readOnly true = 只回读不写
+     */
+    private fun probeClipboard(delayMs: Long, tag: String, readOnly: Boolean) {
+        val marker = "DLCLIP-$tag-${System.currentTimeMillis()}"
+        clipProbe.postDelayed({
+            val cm = getSystemService(ClipboardManager::class.java)
+            if (cm == null) {
+                LinkHub.log("剪贴板探针[$tag]：ClipboardManager 不可用")
+                return@postDelayed
+            }
+            if (readOnly) {
+                val back = runCatching {
+                    cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
+                }
+                LinkHub.log(
+                    "剪贴板探针[$tag]：回读=" + (back.getOrNull()?.take(48) ?: "（空/不可读）") +
+                        " " + if (back.isSuccess) "" else "异常=${back.exceptionOrNull()}"
+                )
+            } else {
+                val err = runCatching {
+                    cm.setPrimaryClip(ClipData.newPlainText("probe", marker))
+                }.exceptionOrNull()
+                LinkHub.log(
+                    "剪贴板探针[$tag]：已写 marker=$marker " +
+                        (err?.let { "异常=${it.javaClass.simpleName}:${it.message}" } ?: "无异常")
+                )
+            }
+        }, delayMs)
+        LinkHub.log("剪贴板探针[$tag]已排程 ${delayMs}ms 后执行")
     }
 
     /** 注入入口的开关：只有 debuggable 包才响应 debug_inject。 */
@@ -247,6 +343,10 @@ class LinkService : Service() {
         nm.createNotificationChannel(ch)
     }
 
+    /** 「发送剪贴板」按钮的落点：透明页拿焦点后读剪贴板（后台读永远是空，见 ClipGrabActivity）。 */
+    private fun grabPendingIntent(): PendingIntent =
+        ClipEntrances.grabPendingIntent(this, REQUEST_CODE_CLIP)
+
     private fun goForeground(text: String) {
         val open = PendingIntent.getActivity(
             this,
@@ -255,7 +355,7 @@ class LinkService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
-        val n: Notification = NotificationCompat.Builder(this, CH_ID)
+        val builder = NotificationCompat.Builder(this, CH_ID)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .setContentTitle("DualLink")
             .setContentText(text)
@@ -263,7 +363,13 @@ class LinkService : Service() {
             .setSilent(true)
             .setContentIntent(open)
             .setPriority(NotificationCompat.PRIORITY_MIN)
-            .build()
+        // P2 入口②：常驻通知末尾的「发送剪贴板」按钮，下拉面板够不到时走同一条透明页链路。
+        // 两个条件同时满足才显示：设置项没关掉按钮，且模块本身没被停用。
+        // 少判模块开关会留一个「点了没反应」的死按钮（发送侧会拒绝，但用户先看到的是按钮还在）
+        if (ClipModule.notifActionEnabled(this) && ModuleRegistry.isEnabled(this, ClipModule.MODULE_ID)) {
+            builder.addAction(0, "发送剪贴板", grabPendingIntent())
+        }
+        val n: Notification = builder.build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             // 运行中权限被撤销时再调用会抛 SecurityException，这里兜住，避免整个进程崩掉。

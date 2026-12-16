@@ -8,6 +8,7 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 
 /**
  * DualLink 主题。
@@ -44,4 +45,37 @@ fun DualLinkTheme(
         typography = Typography,
         content = content,
     )
+}
+
+/**
+ * 全应用统一的间距令牌。
+ *
+ * 改造前每个页面各写各的：页面边距 14dp、卡片内边距 12dp、卡片间距 8dp，
+ * 卡片内部又混用 4 / 5 / 6dp —— 视觉上「每张卡都差不多、但又差一点」。
+ * 这里收敛成几个值，后续页面只从这里取，不再写裸 dp。
+ */
+object Spacing {
+    /** 页面左右边距。 */
+    val page = 16.dp
+
+    /** 页面顶部（状态栏之下）的留白。 */
+    val pageTop = 8.dp
+
+    /** 页面底部留白。 */
+    val pageBottom = 16.dp
+
+    /** 卡片内边距。 */
+    val card = 16.dp
+
+    /** 卡片与卡片之间。 */
+    val gap = 12.dp
+
+    /** 卡片内元素之间。 */
+    val inner = 8.dp
+
+    /** 标题与紧贴的副标题之间。 */
+    val tight = 4.dp
+
+    /** 图标与相邻文字之间。 */
+    val iconText = 6.dp
 }

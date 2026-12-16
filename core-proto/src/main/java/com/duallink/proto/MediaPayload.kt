@@ -26,7 +26,33 @@ enum class MediaAction {
     STOP,
 
     /** 设绝对音量：读 [MediaCmd.value]（0..100 百分比）。不依赖播放会话是否存在。 */
-    SET_VOLUME;
+    SET_VOLUME,
+
+    /**
+     * 音量相对上调 N 档：档数读 [MediaCmd.value]，缺省/非法值按 1 档。
+     *
+     * 为什么在绝对百分比之外还要这一对动作 —— 百分比落到档位是四舍五入的，
+     * 而两端档位数往往不同（这台 15 档、那台 25 档）：用 `SET_VOLUME(当前 + 100/max)`
+     * 表达「一格」，在 15 档机上 100/15 取整成 6%，连按 15 次也到不了顶。
+     * 本动作落到对端的 `AudioManager.adjustStreamVolume(STREAM_MUSIC, ADJUST_RAISE)`，
+     * 与用户按耳机线控音量键是同一条系统路径，因此永远是「正好一格」。
+     */
+    VOL_UP,
+
+    /** 音量相对下调 N 档：语义同 [VOL_UP]，方向相反。 */
+    VOL_DOWN;
+
+    /**
+     * 是否音量类动作。
+     *
+     * 音量类都**不走** transportControls：那上面没有设绝对音量的接口，
+     * `adjustVolume` 是否生效还取决于播放器自己实现的 VolumeProvider。
+     * 收端据此分流到系统音频流，不再到处写 `== SET_VOLUME` 的比较。
+     */
+    val isVolume: Boolean get() = this == SET_VOLUME || this == VOL_UP || this == VOL_DOWN
+
+    /** 是否「按档」的相对音量动作（[MediaCmd.value] 表示档数而不是百分比）。 */
+    val isStep: Boolean get() = this == VOL_UP || this == VOL_DOWN
 
     companion object {
         /** 解析失败返回 null，由调用方决定记日志还是忽略（不要抛异常炸掉链路）。 */
@@ -40,7 +66,10 @@ data class MediaCmd(
     val action: MediaAction,
     val ts: Long = 0L,
     /**
-     * 动作参数，目前只有 [MediaAction.SET_VOLUME] 用：目标音量百分比 0..100。
+     * 动作参数。两种口径，按 [MediaAction] 区分：
+     * - [MediaAction.SET_VOLUME]：目标音量**百分比** 0..100；
+     * - [MediaAction.VOL_UP] / [MediaAction.VOL_DOWN]：**档数**（≥1），缺省/非法值按 1 档。
+     *
      * 缺省 -1 = 该动作不需要参数（旧端发来的报文里没有这个字段，解析即得 -1）。
      */
     val value: Int = -1,

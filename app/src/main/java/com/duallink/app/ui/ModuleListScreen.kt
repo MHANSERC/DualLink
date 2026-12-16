@@ -24,6 +24,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -45,13 +48,16 @@ import com.duallink.app.ui.theme.DualLinkTheme
  */
 @Composable
 fun ModuleListScreen(
-    onOpenModule: (String) -> Unit,
+    onOpenModule: (String, Rect) -> Unit,
     modifier: Modifier = Modifier,
+    refreshKey: Any? = null,
 ) {
     val ctx = LocalContext.current
-    // 每次进入本页重新取一次清单与启用状态：从详情页返回时也能拿到最新值
-    val modules = remember { ModuleRegistry.all() }
-    val enabledMap = remember {
+    // 每次进入本页重新取一次清单与启用状态：从详情页返回时也能拿到最新值。
+    // 详情页是盖在本页上面的，列表不会因为进出详情而重建，所以由调用方给 [refreshKey]，
+    // 详情关闭时换一次值，这里跟着重读注册表。
+    val modules = remember(refreshKey) { ModuleRegistry.all() }
+    val enabledMap = remember(refreshKey) {
         mutableStateMapOf<String, Boolean>().apply {
             modules.forEach { put(it.id, ModuleRegistry.isEnabled(ctx, it.id)) }
         }
@@ -78,7 +84,7 @@ private fun ModuleListContent(
     modules: List<DualLinkModule>,
     isEnabled: (String) -> Boolean,
     onToggle: (DualLinkModule, Boolean) -> Unit,
-    onOpen: (String) -> Unit,
+    onOpen: (String, Rect) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -109,22 +115,32 @@ private fun ModuleListContent(
                     module = module,
                     enabled = isEnabled(module.id),
                     onToggle = { onToggle(module, it) },
-                    onOpen = { onOpen(module.id) }
+                    onOpen = { origin -> onOpen(module.id, origin) }
                 )
             }
         }
     }
 }
 
-/** 列表里的一行：点卡片进详情，点开关只切换收帧与否。 */
+/**
+ * 列表里的一行：点卡片进详情，点开关只切换收帧与否。
+ *
+ * 点开时把卡片在窗口里的位置一并带出去：详情页以这张卡片为起点长到整屏。
+ */
 @Composable
 private fun ModuleRow(
     module: DualLinkModule,
     enabled: Boolean,
     onToggle: (Boolean) -> Unit,
-    onOpen: () -> Unit,
+    onOpen: (Rect) -> Unit,
 ) {
-    Card(Modifier.fillMaxWidth().clickable { onOpen() }) {
+    var cardBounds by remember { mutableStateOf(Rect.Zero) }
+    Card(
+        Modifier
+            .fillMaxWidth()
+            .onGloballyPositioned { cardBounds = it.boundsInRoot() }
+            .clickable { onOpen(cardBounds) }
+    ) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -178,7 +194,7 @@ private fun ModuleListContentPreview() {
             modules = listOf(PreviewModule),
             isEnabled = { enabled },
             onToggle = { _, value -> enabled = value },
-            onOpen = {}
+            onOpen = { _, _ -> }
         )
     }
 }

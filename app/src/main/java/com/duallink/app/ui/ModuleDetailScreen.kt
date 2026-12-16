@@ -70,6 +70,7 @@ fun ModuleDetailScreen(
     }
 
     var enabled by remember(module.id) { mutableStateOf(ModuleRegistry.isEnabled(ctx, module.id)) }
+    var showAbout by remember(module.id) { mutableStateOf(false) }
     var settingsRefresh by remember(module.id) { mutableStateOf(0) }
     val values = remember(module.id, settingsRefresh) { ModuleSettings.values(ctx, module) }
     val changedCount = remember(module.id, settingsRefresh) {
@@ -80,6 +81,19 @@ fun ModuleDetailScreen(
         mutableStateOf(granted)
     }
     var selfCheckResult by remember(module.id) { mutableStateOf("") }
+
+    // 说明页是详情页的下一层：返回只回退这一层，不打断用户在模块区的浏览位置。
+    // 放在所有 remember 之后，避免条件分支改变组合顺序
+    val about = module.about
+    if (about != null && showAbout) {
+        ModuleAboutScreen(
+            moduleName = module.name,
+            about = about,
+            onBack = { showAbout = false },
+            modifier = modifier,
+        )
+        return
+    }
 
     ModuleDetailContent(
         module = module,
@@ -96,6 +110,7 @@ fun ModuleDetailScreen(
         onSettingChange = { setting, raw ->
             if (ModuleSettings.write(ctx, module, setting.key, raw)) {
                 settingsRefresh++
+                ModuleRegistry.notifySettingChanged(ctx, module, setting.key, raw)
             }
         },
         onCapabilityChange = { capability, granted ->
@@ -115,6 +130,8 @@ fun ModuleDetailScreen(
                 else -> "已向 ${frame.path} 分发自检帧：处理结果见「日志」页"
             }
         },
+        hasAbout = about != null,
+        onOpenAbout = { showAbout = true },
         modifier = modifier
     )
 }
@@ -133,6 +150,8 @@ private fun ModuleDetailContent(
     onSettingChange: (ModuleSetting, String) -> Unit,
     onCapabilityChange: (Capability, Boolean) -> Unit,
     onSelfCheck: () -> Unit,
+    hasAbout: Boolean = false,
+    onOpenAbout: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -176,6 +195,25 @@ private fun ModuleDetailContent(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                if (hasAbout) {
+                    // 入口只在模块声明了说明时出现：没有说明的模块不该留一个点进去是空页的按钮
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("使用说明", style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                "这个模块能做什么、有什么前提和边界",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        FilledTonalButton(onClick = onOpenAbout) { Text("查看") }
+                    }
+                    HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                }
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,

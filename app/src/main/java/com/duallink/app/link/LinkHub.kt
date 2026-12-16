@@ -6,6 +6,7 @@ import android.os.Looper
 import android.provider.Settings
 import android.util.Log
 import com.duallink.app.media.MediaBridge
+import com.duallink.app.media.MediaMirror
 import com.duallink.app.model.Role
 import com.duallink.app.model.mayControlPeer
 import com.duallink.app.model.mediaSwitchesToPreset
@@ -73,6 +74,27 @@ object LinkHub {
 
     @Volatile
     var session: LinkSession? = null
+
+    /**
+     * 用户是否刚发起过「断开」命令（#20 防丢报警）。
+     *
+     * 链路层只认「连上 / 断开」这个结果，分不清是人自己掐的、还是手机被拿走走远了；
+     * 而防丢报警恰恰只能对后者响。命令入口在用户点断开/连接时打标记，
+     * [setState] 广播时带走、并在用掉后立刻清掉——它描述的只是「这一次断开」，
+     * 残留下来就会把下一次真正的意外断线误判成人主动操作，让报警永远不响。
+     */
+    @Volatile
+    private var userStopRequested: Boolean = false
+
+    /** 用户点了「断开」：随后观察到的这次断开算预期内，不触发防丢报警。 */
+    fun markUserStop() {
+        userStopRequested = true
+    }
+
+    /** 用户点了「连接 / 监听」：撤掉上一次的主动断开标记。 */
+    fun clearUserStop() {
+        userStopRequested = false
+    }
 
     @Volatile
     var state: LinkState = LinkState.IDLE
@@ -149,6 +171,12 @@ object LinkHub {
         if (deviceId.isEmpty()) deviceId = hashDeviceId(ctx.applicationContext)
         // 媒体状态变了就往对端推（§5.8）。MediaBridge 只负责「读到状态」，推不推由这里判断。
         MediaBridge.onStateChanged = { s -> onLocalMediaChanged(s) }
+        // 灵动岛/实时活动（v1.1-beta9）：把「正在控制的对端播放」镜像成本机媒体会话 + 媒体通知。
+        // 澎湃 OS 的超级岛与 ColorOS 的媒体卡片都由系统自动接管这条通知，不需要任何厂商授权；
+        // 不支持的系统只是多一条普通媒体通知（详见 MediaMirror 的类注释）。
+        MediaMirror.install(ctx.applicationContext) { action ->
+            appCtx?.let { sendMediaCmd(it, action) }
+        }
     }
 
     private fun hashDeviceId(ctx: Context): String {
@@ -167,11 +195,23 @@ object LinkHub {
         if (s == LinkState.CONNECTED && prev != LinkState.CONNECTED) {
             com.duallink.app.notif.NotifGuard.kick("link_connected")
         }
+        // 断链后撤掉媒体镜像（v1.1-beta9）：否则岛上会一直挂着一份「对端还在播」的冻结状态，
+        // 用户点按也发不出去（sendMediaCmd 在非 CONNECTED 时直接返回 false）。
+        if (s != LinkState.CONNECTED && prev == LinkState.CONNECTED) {
+            appCtx?.let { MediaMirror.clear(it) }
+        }
         // 模块化 P-0/#17：链路状态变化要能被模块感知（例如电量看板连上后主动上报一次），
         // 但宿主不认识任何具体模块，只按 LinkEventAwareModule 接口广播。
         // 放在 state 已落定之后广播：模块回调里发帧才不会被 send() 的「未连接丢弃」挡掉。
         if ((s == LinkState.CONNECTED) != (prev == LinkState.CONNECTED)) {
-            ModuleRegistry.broadcastLinkState(s == LinkState.CONNECTED)
+            // #20：断开要带上「是不是用户自己点的」。主动断开不该触发防丢报警，
+            // 否则每次手动断开都响一次，等于逼用户把这个功能关掉。
+            val expectedByUser = s != LinkState.CONNECTED && userStopRequested
+            ModuleRegistry.broadcastLinkState(s == LinkState.CONNECTED, expectedByUser)
+            // 标记只用一次：它描述的是「这一次断开」。无论这次是不是主动断开，用完即清——
+            // 连着清是为了处理「已经断开时又点了一次断开」的残留，否则那枚标记会一直挂着，
+            // 把未来某次真正的意外断线误判成用户主动。
+            userStopRequested = false
         }
     }
 
@@ -254,6 +294,8 @@ object LinkHub {
         ctx.resetPeerBinding()
         peerDeviceId = ""
         log("已解除对端绑定，下一台连接的设备会重新被信任")
+        // #20：解绑是用户主动行为，随后的断开不该被防丢模块当成「人机分离」报警
+        markUserStop()
         val s = session ?: return
         if (s.isServer) s.dropPeer("已解除对端绑定") else s.close()
     }
@@ -398,6 +440,8 @@ object LinkHub {
         Paths.MEDIA_DIR to ::routeMediaDir,
         Paths.SYNC_REQ to ::routeSyncReq,
         Paths.SYNC_DATA to ::routeSyncData,
+        // `/clip/text` 已迁出静态表：静态表先于模块层分发，留在这里模块开关就管不到它。
+        // 现由 ClipModule 的 legacyPaths 认领（与 #17 /battery 同一套做法）
     )
 
     fun onFrame(frame: Frame) {
@@ -507,6 +551,10 @@ object LinkHub {
             return
         }
         peerMedia = s
+        // 镜像到本机媒体会话：能上岛的系统（澎湃 OS）自己会把这条媒体通知渲染成超级岛，
+        // ColorOS 则落到控制中心/锁屏的媒体卡片。能不能上岛由系统决定，这里只把状态摆正。
+        // 对端没有播放会话时 sync 内部会走 clear，不会留一条空壳通知。
+        appCtx?.let { MediaMirror.sync(it, s) }
         log(
             "← 对端播放：${if (s.playing) "▶" else "⏸"} " +
                 if (s.hasSession) "${s.title.ifEmpty { s.app }} — ${s.artist}" else "（无播放会话）"
@@ -566,6 +614,11 @@ object LinkHub {
     private fun routeSyncData(frame: Frame) {
         handleSyncData(frame.bodyText())
     }
+
+    // `/clip/text` 的处理函数已整体迁入 ClipModule.frames()（解析逻辑逐行照搬）：
+    // 留在宿主的后果是「模块停用后对端帧仍会被处理」，等于开关失效。
+    // 该路径的语义：默认收到即写入本机剪贴板（凭据过滤与 TTL 拒收不放开，命中只挂「未写入」
+    // 提示）；设置里关掉「收到对端剪贴板立即写入」后退回「挂待确认通知，用户点一下才写」。
 
     // ---------------------------------------------------------------- 模块宿主视图
 
@@ -905,17 +958,24 @@ object LinkHub {
         }
         // 音量单独走系统音频流：它不需要有活动播放会话（没在放歌也能先调好音量），
         // 也不能走 transportControls —— 那上面没有「设某个绝对值」的接口。
-        val isVolume = cmd.action == MediaAction.SET_VOLUME
-        val ok = if (isVolume) {
-            MediaBridge.setVolumePercent(ctx, cmd.value)
-        } else {
-            MediaBridge.exec(cmd.action)
+        // 绝对音量（SET_VOLUME，百分比）与相对音量（VOL_UP/VOL_DOWN，档数）分两条路：
+        // 前者跨机型对齐百分比，后者等价于在对端按一下音量键。
+        val isVolume = cmd.action.isVolume
+        val ok = when (cmd.action) {
+            MediaAction.SET_VOLUME -> MediaBridge.setVolumePercent(ctx, cmd.value)
+            // 档数缺省/非法（≤0）按 1 档；方向由动作决定，不信报文里的正负号
+            MediaAction.VOL_UP -> MediaBridge.adjustVolumeSteps(ctx, if (cmd.value <= 0) 1 else cmd.value)
+            MediaAction.VOL_DOWN -> MediaBridge.adjustVolumeSteps(ctx, if (cmd.value <= 0) -1 else -cmd.value)
+            else -> MediaBridge.exec(cmd.action)
         }
         log(
             when {
-                ok && isVolume -> "← 执行远端指令 ${cmd.action}（${cmd.value}%）"
+                ok && cmd.action == MediaAction.SET_VOLUME -> "← 执行远端指令 ${cmd.action}（${cmd.value}%）"
+                ok && cmd.action.isStep -> "← 执行远端指令 ${cmd.action}（${kotlin.math.abs(cmd.value)} 档）"
                 ok -> "← 执行远端指令 ${cmd.action}"
-                isVolume -> "← 远端音量指令 ${cmd.value}% 无效：本机音频服务不可用或音量被固定"
+                cmd.action == MediaAction.SET_VOLUME ->
+                    "← 远端音量指令 ${cmd.value}% 无效：本机音频服务不可用或音量被固定"
+                isVolume -> "← 远端音量指令 ${cmd.action} 无效：本机音频服务不可用或音量被固定"
                 else -> "← 远端指令 ${cmd.action} 无效：本机没有正在播放的会话"
             }
         )
@@ -953,9 +1013,11 @@ object LinkHub {
     }
 
     /**
-     * 本机去控制对端的播放（UI 上的 ⏮ ⏯ ⏭），或调对端音量（[MediaAction.SET_VOLUME] + [value]）。
+     * 本机去控制对端的播放（UI 上的 ⏮ ⏯ ⏭），或调对端音量
+     * （[MediaAction.SET_VOLUME] + 百分比，[MediaAction.VOL_UP] / [MediaAction.VOL_DOWN] + 档数）。
      *
-     * @param value 只有 SET_VOLUME 用：目标音量百分比 0..100
+     * @param value SET_VOLUME 用：目标音量百分比 0..100；
+     *              VOL_UP / VOL_DOWN 用：档数，缺省或 ≤0 一律按 1 档
      * @return false 表示没发出去（未连接 / 未开启 / 方向不允许），UI 应给出提示而不是静默失败
      */
     fun sendMediaCmd(ctx: Context, action: MediaAction, value: Int = -1): Boolean {
@@ -971,12 +1033,18 @@ object LinkHub {
             log("音乐控制未开启或方向不允许（本机不能控制对端）")
             return false
         }
+        // 相对音量的 value 是「档数」而非百分比：默认 -1 属于「不传」，这里归一为 1 档，
+        // 免得对端还要替我们猜一次缺省值
+        val arg = if (action.isStep) (if (value <= 0) 1 else value) else value
         session?.sendText(
             Paths.MEDIA_CMD,
-            MediaCmd(action, System.currentTimeMillis(), value).toJson()
+            MediaCmd(action, System.currentTimeMillis(), arg).toJson()
         )
-        if (action == MediaAction.SET_VOLUME) log("→ 发出音量指令：对端 $value%")
-        else log("→ 发出媒体指令 $action")
+        when {
+            action == MediaAction.SET_VOLUME -> log("→ 发出音量指令：对端 $arg%")
+            action.isStep -> log("→ 发出音量指令：对端 ${action.name} $arg 档")
+            else -> log("→ 发出媒体指令 $action")
+        }
         return true
     }
 

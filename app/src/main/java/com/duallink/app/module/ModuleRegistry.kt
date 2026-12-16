@@ -2,7 +2,9 @@ package com.duallink.app.module
 
 import android.content.Context
 import com.duallink.app.module.builtin.BatteryModule
+import com.duallink.app.module.builtin.ClipModule
 import com.duallink.app.module.builtin.EmptyBuiltinModule
+import com.duallink.app.module.builtin.LostModule
 import com.duallink.app.prefs.Prefs.isModuleEnabled
 import com.duallink.app.prefs.Prefs.setModuleEnabled
 import com.duallink.proto.Frame
@@ -43,6 +45,12 @@ object ModuleRegistry {
     private val BUILTIN_FACTORIES: List<() -> DualLinkModule> = listOf(
         { EmptyBuiltinModule },
         { BatteryModule },
+        // #18：剪贴板同步（P2）收进模块体系。带上 legacyPaths 认领 `/clip/text`，
+        // 于是它的启停开关同时管住「对端发来的帧」与界面上的入口说明
+        { ClipModule },
+        // #20：防丢报警。不带任何帧路由——它只用链路上下线事件，
+        // 开关与全部设置都声明在模块自己身上，宿主只管按声明渲染
+        { LostModule },
     )
 
     /** 挂宿主视图。由 LinkHub 初始化时调用一次，用于发帧、打日志、查能力。 */
@@ -101,6 +109,24 @@ object ModuleRegistry {
     fun setEnabled(ctx: Context, moduleId: String, enabled: Boolean) {
         val module = find(moduleId) ?: return
         ctx.setModuleEnabled(module.id, enabled)
+        // 系统侧入口（磁贴、常驻通知按钮）不会自己感知开关变化，落盘后立刻让模块同步一次。
+        // 走接口而不是在 UI 里写死模块 id：宿主始终不认识具体模块
+        if (module is ModuleSwitchAware) {
+            runCatching { module.onEnabledChanged(ctx, enabled) }
+                .onFailure { host?.log("模块 ${module.id} 处理启停变更失败：${it.message}") }
+        }
+    }
+
+    /**
+     * 设置已经落盘后通知模块一次。
+     *
+     * 宿主不解释设置的含义，也不判断哪些键需要即时生效——那是模块自己的事，
+     * 这里只负责把「谁、哪个键、改成了什么」送过去。
+     */
+    fun notifySettingChanged(ctx: Context, module: DualLinkModule, key: String, value: String) {
+        if (module !is ModuleSettingAware) return
+        runCatching { module.onSettingChanged(ctx, key, value) }
+            .onFailure { host?.log("模块 ${module.id} 处理设置变更失败：${it.message}") }
     }
 
     /**
@@ -168,14 +194,22 @@ object ModuleRegistry {
      *
      * 单个模块抛异常不影响其它模块，也不影响链路本身——这条广播只做锦上添花，
      * 不能让某个模块的 bug 把连接流程带崩。
+     *
+     * @param expectedByUser 断开是否由本机用户主动发起（#20 防丢报警据此决定要不要报警）。
+     *   连上时无意义，固定传 false。
      */
-    fun broadcastLinkState(connected: Boolean) {
+    fun broadcastLinkState(connected: Boolean, expectedByUser: Boolean = false) {
         val h = host ?: return
         modules.values.forEach { module ->
             if (module !is LinkEventAwareModule) return@forEach
             if (!isEnabled(h.context, module.id)) return@forEach
             runCatching {
-                if (connected) module.onLinkConnected(h) else module.onLinkDisconnected(h)
+                if (connected) {
+                    module.onLinkConnected(h)
+                } else {
+                    // 带因版本：默认实现会转发到 onLinkDisconnected(host)，老模块行为不变
+                    module.onLinkDisconnected(h, expectedByUser)
+                }
             }.onFailure {
                 h.log("模块 ${module.id} 处理链路事件失败：${it.message}")
             }

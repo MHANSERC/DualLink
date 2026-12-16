@@ -972,3 +972,553 @@ if ((s == LinkState.CONNECTED) != (prev == LinkState.CONNECTED)) {
 - 未做「提醒间隔节流」以外的静音时段（免打扰联动），未做阈值两端对齐校验（各存各的档位，语义上不冲突）。
 - 未改 `AndroidManifest.xml`，未动只读 gradle/wrapper，未新增依赖，未扩 `ModuleRenderer` 控件类型，未删除任何既有逻辑。
 - 未 commit（按要求只到「编译 + 记录」为止）。
+
+
+## UI 改造：胶囊底栏「设置」页 + 二级页容器变换（2026-12-14，提交 `1a3004b`）
+
+> 本章为 2026-12-15 补写。代码已于 12-14 提交（`1a3004b`），当时未落 CHANGES 记录；本章按该提交的真实 diff 追记，不含新代码。
+
+### 底栏改为浮动胶囊四页签
+
+- 新增 `FloatingPillNavBar` / `PillNavItem`，页签从三个扩到四个：**主页 / 日志 / 模块 / 设置**（`rememberVectorPainter(Icons.Filled.Settings)`）。
+- 指示器跟随拖拽时用「追赶」缓动：`catchUp = max(CatchUpDistance, 4f * abs(drag.gap0))`，位移按 `drag.gap0 * exp(-abs(f - f0) / catchUp)` 衰减，跨页拖动不会瞬移；选中项与指示器各有 `animateFloatAsState` 缩放。
+- 阴影 `shadow(elevation = 6.dp, shape = capsuleShape, clip = false)` —— clip 必须关掉，滑块才能完整弹到胶囊轮廓外；缩放放在 `clip` 之前，圆角底连同裁剪一起缩放。
+
+### 四页预渲染在同一层，非当前页只「停放」不销毁
+
+- 新增常量 `ParkedPageOffsetPx = -100_000`：非当前 tab 的页面用 `Modifier.offset` 挪到屏幕外停放，而不是从组合里移除。
+- 效果是切页不重建：主页滚动位置、连接状态、日志滚动态都保留；代价是四页同时常驻组合（内存换体验，属于有意取舍）。
+- 日志页滚动条改由 `LogAutoScroll` / `GatedLogPane` 管理，只在被选中的 tab 里跑自动滚动。
+
+### 二级页改容器变换（从卡片长到整屏）
+
+- 新增 `ExpandablePage` / `ExpandBackdrop` / `rememberExpandProgress` / `smoothRange`：二级页从被点击的那张卡片位置带圆角扩展到整屏，返回时原路缩回。
+- `ExpandBackdrop` 三件套叠在下层：先铺背景矩形（`alpha = smoothRange(p, 0f, 0.4f)`）、再叠 `BlurEffect(radius, radius, TileMode.Clamp)`（`radius = 12.dp * smoothRange(p, 0f, 0.7f)`）、最后压一层 `Color.Black`（`0.3f * smoothRange(p, 0f, 0.7f)`）做压暗；三段的进度区间不同，避免模糊与压暗同步到位显得生硬。
+- 三处二级页统一接入：模块详情（`moduleProgress`）、消息同步应用白名单（`whitelistProgress`）、权限引导（`guideProgress`）。
+
+### 返回语义
+
+- 系统返回手势与返回键不再直接退出应用：`ModuleDetailBackHandler` 与白名单 / 引导两处 `BackHandler(enabled = ... && !closing)` 先置 `closing = true` 触发收起动画，动画结束后才真正离开该层。
+
+### 设置页收纳与「连接」卡调整
+
+- 新增 `SettingsPane`：把原先堆在主页的**保活**、**省电设置（按 ROM）**、**兼容性自检（含复制报告）**三块整体挪进设置页，上下顺序照旧（保活文案里「去下面的省电设置里点一下」仍然指向正确位置）。理由：三块都是低频、排查时才看的诊断项，不占主页首屏。
+- 「对端绑定」从主页独立区块挪进「连接」卡，标题改 `titleSmall`。
+- 兼容性报告复制仍走 `ClipboardManager.setPrimaryClip`，与下节的调试探针无关（一个是用户主动点的功能，一个是 debug 注入）。
+
+### 新增通用件
+
+| 文件 | 新增 |
+| --- | --- |
+| `ui/components/Cards.kt` | `SectionCard`（带标题的区块卡） |
+| `ui/components/Tags.kt` | `StatusTag` + `enum class TagTone { NEUTRAL, POSITIVE, WARNING, ERROR }` |
+| `ui/theme/Theme.kt` | `object Spacing`（`page` / `pageTop` / `pageBottom` / `card` / `gap` / `inner` / `tight` / `iconText`） |
+| `res/drawable/` | `ic_apps` / `ic_battery` / `ic_battery_charging` / `ic_music_note` / `ic_shield` / `ic_swap_horiz` |
+
+改动规模：13 个文件，+1563 / −537。
+
+### 验证
+
+- 2026-12-15 补跑 `./gradlew :app:compileDebugKotlin --rerun-tasks`：`BUILD SUCCESSFUL in 15s`，`8 actionable tasks: 8 executed`，真编译通过。
+- 警告仍只有既有三条，无新增：`MainActivity.kt:1139` `Slider` 弃用、`LinkSession.kt:652` `ExperimentalCoroutinesApi` opt-in、`NotifHaptics.kt:58` `vibrate` 弃用。
+- 未改 `AndroidManifest.xml`，未动只读 gradle / wrapper，未新增依赖。
+
+### 边界
+
+- 四页常驻是这套「停放」方案的固有代价，后续若日志页或模块页变重（例如加图表动画），需要重新评估是否改为按需组合。
+- 容器变换只做了缩放 + 圆角 + 模糊压暗三层，没做共享元素级别的形变（卡片内部内容不做逐元素过渡）。
+
+
+## 调试工具：剪贴板 AppOps 探针 `clipfg` / `clipbg` / `clipread` / `clipbgr`（2026-12-15）
+
+为回答「定案 API 37 上 `READ_CLIPBOARD` / `WRITE_CLIPBOARD` 的 `mode=foreground` 到底挡不挡得住本应用」，在 `LinkService` 加了一组只跑 debug 包的探针。结论已写入安全文档 §7.3 **K-14**，本章只记实现。
+
+### 实现
+
+- `LinkService` 新增 `private val clipProbe = Handler(Looper.getMainLooper())` 与 `probeClipboard(delayMs: Long, tag: String, readOnly: Boolean)`。
+- 四个用例经既有 `debug_inject` 通道触发，在 `LinkService` 里就地分发（不占 `LinkSession.injectAttack` 的用例枚举，探针不经过链路、不需要会话来建立）：
+
+| kind | 行为 |
+| --- | --- |
+| `clipfg` | 前台写（`delayMs = 0`） |
+| `clipbg` | 后台写（排程 6000ms，期间回桌面） |
+| `clipread` | 前台回读 |
+| `clipbgr` | 后台回读（排程 6000ms） |
+
+- **写与读必须分次判定**：两个 op 都是 `mode=foreground`，若后台写完立刻回读，「读不到」会被误判成「写不进」。因此写用例只写不读，回读用例单独发起，靠 marker `DLCLIP-<tag>-<ts>` 比对。
+- 探针不复用旧栅栏：`isDebuggable()` 判定仍在最外层，release 收到 `debug_inject` 依然只打一行「调试注入已被忽略」，不执行任何写入。
+
+### 实测结果（2026-12-15，Xiaomi 17 Max / HyperOS / API 37，debug 包）
+
+| 用例 | 结果 | 判据 |
+| --- | --- | --- |
+| 前台写 → 前台读 | 一致（`DLCLIP-clipfg-…`） | 对照组，证明代码路径与回读机制有效 |
+| 后台写 → 前台读 | 读到后台写入的 marker | `WRITE_CLIPBOARD` 后台生效 |
+| 后台读 | `getPrimaryClip()` 返回 null，`runCatching` 无异常 | `READ_CLIPBOARD` 后台被拒，形态是静默返回空 |
+
+平台佐证：`dumpsys appops` 显示两个 op 全局默认 `mode=foreground`；`com.milink.service`（小米互联）对两 op 显式 `allow` 且事件状态出现 `fgsvc`。**本应用后台能写的原因推断为持有 `connectedDevice` 前台服务、被 AppOps 计入前台态，该推断未做「关掉 FGS 后重测」的对照。**
+
+同时修正一条此前误判：曾按 AOSP 文档认定「Android 14+ 后台 `setPrimaryClip` 被静默忽略」，本机实测不成立。**平台文档结论不能替代真机验证。**
+
+### 对功能规划的影响
+
+- 后台读被拒意味着剪贴板同步**不可能**做成「在别的 App 里复制、DualLink 自动捕获」——`OnPrimaryClipChangedListener` 回调能收到（回调本身不是读操作），但回调里读出的内容是空。
+- 可行形态只有**「手动拉取、自动落地」**：发送方在 DualLink 前台点一下（此刻可读）→ 帧发出 → 接收方后台直接写入（已实测生效）。
+- 因后台写入无需任何用户交互，剪贴板同步被定性为「用户无法察觉的注入面」，已作为**立项前置阻塞项**写入安全文档 K-14：上线前必须交付 `FLAG_ENCRYPTED` 的真正实现、ECDH 会话密钥协商、接收端需一次确认、敏感内容过滤、帧内 TTL。
+
+### 验证
+
+- `./gradlew assembleDebug`：`BUILD SUCCESSFUL in 1s`，`38 actionable tasks: 38 up-to-date`。
+- 为排除「任务被跳过」的误判，追加 `./gradlew :app:compileDebugKotlin --rerun-tasks`：`BUILD SUCCESSFUL in 15s`，`8 actionable tasks: 8 executed`，探针代码真编译通过，无新增警告。
+
+### 边界与未做
+
+- 未改 `send()`、未改帧格式 / `Paths`、未改 `AndroidManifest.xml`、未动只读 gradle / wrapper、未新增依赖。
+- 未做「关闭前台服务后重测」的对照，后台写生效的归因仍是推断。
+- 探针只存在于 debug 路径；`clipProbe` 与 `probeClipboard` 会随代码保留，调用点由 `isDebuggable()` 约束。
+- 定案 API 37 的 AppOps 行为可能随 ROM 版本变化，换机或系统大版本升级后需重测。
+
+## 功能追加 #18：剪贴板同步 P2（QS 磁贴 / 通知按钮 → 透明页抓取）（2026-12-15，未提交）
+
+### 为什么是这个形态
+
+AOSP `ClipboardService.clipboardAccessAllowed()` 里读侧要过两道门（签名权限 / 默认输入法 / 焦点窗口 / SystemUI / ContentCapture / 设备所有者之一，再过 AppOps），写侧源码注释写明 `Writing is allowed without focus`。所以「别的 App 里复制、这边自动捕获」普通应用做不到，能做的只有**手动拉取**：用户发令那一刻必须有一个**有焦点窗口的 Activity** 去读，读完立刻退出。
+
+本提交只落地 P2：**用户下拉面板点磁贴 / 点常驻通知上的按钮 → 拉起一张无 UI 的透明页 → 透明页拿到焦点后读本机剪贴板 → 发 `/clip/text` → 自己结束**。读的瞬间系统会给「已粘贴」提示，属半自动，用户可感知。Shizuku（S2 user service）按用户要求延后。
+
+### 实现
+
+- `core-proto/.../Paths.kt`：新增 `CLIP_TEXT = "/clip/text"`，body 为 `{"v":1,"ts":毫秒,"len":字符数,"text":"..."}`。
+- `app/clip/ClipGuard.kt`（新）：链路前的敏感内容闸门，纯 Kotlin 无 Android 依赖，便于单测。拒绝项：空白、超过 64K 字符、凭据关键字（`otpauth://`、`otpauth-migration://`、`-----begin`、`ssh-rsa`、`password=`、`passwd=`、`access_token`、`refresh_token`、`client_secret`、`api_key`）、Luhn 通过的 13~19 位数字、PEM/JWT 形态、40 位以上且大小写数字混排的长令牌。另附 K-14 要求的时效闸门 `isFresh()`：`TTL_MS = 5 分钟`、`FUTURE_SKEW_MS = 1 分钟`。
+- `app/clip/ClipSync.kt`（新）：发送 + 接收。发送构造上述 JSON 走 `session.sendText`，**日志只记字数和长度，不落内容**。接收先过 `ClipGuard`，再过 `isFresh`（过期 / 未来时间戳直接丢，连通知都不挂，避免诱导误确认），然后**只挂待确认通知**（channel `duallink_clip`，id 2001），用户点确认才 `setPrimaryClip` 写入；点确认时再校验一次时效，过期就丢弃并 Toast 提示。
+- `app/clip/ClipGrabActivity.kt`（新）：透明无 UI 抓取页。`onWindowFocusChanged` 拿到焦点就跑一次，另有 300ms 兜底定时；`done` 一次性闸门防止重复发送；发完 `finish()` 且禁用动画。
+- `app/clip/ClipTileService.kt`（新）：QS 磁贴，label「同步剪贴板」，图标复用 `ic_content_copy`，连接态 ACTIVE、否则 INACTIVE；点击拉起抓取页（Android 14+ 走 `startActivityAndCollapse(PendingIntent)` 重载）。
+- `app/link/LinkHub.kt`：`frameRoutes` 登记 `Paths.CLIP_TEXT to ::routeClipText`，新增 `routeClipText` 只做 JSON 解析后转 `ClipSync.onIncoming`，异常只记日志不外抛。
+- `app/link/LinkService.kt`：新增 `ACTION_APPLY_CLIP`（只由待确认通知投递，用户点了才进得来）；`onStartCommand` 增加该分支；常驻通知追加 action「发送剪贴板」，拉起抓取页。
+- `AndroidManifest.xml`：注册 `.clip.ClipGrabActivity`（透明主题、`noHistory`、`excludeFromRecents`、`exported`）与 `.clip.ClipTileService`（`BIND_QUICK_SETTINGS_TILE` + `QS_TILE` intent-filter）。未触碰任何第三方 SDK 的 permission / provider / service。
+- `app/src/test/.../ClipGuardTest.kt`（新）：12 个用例覆盖闸门与 TTL 边界。
+
+### 安全口径（对应安全文档 K-14）
+
+- 「接收端默认用户确认」：已落地，写剪贴板必须用户点通知。
+- 「敏感内容过滤」：已落地，见 `ClipGuard`，双端都会过滤（发送前拦一次，接收后再拦一次）。
+- 「帧内时间戳与 TTL」：已落地，5 分钟 + 1 分钟时钟偏移。
+- 尚未交付：`FLAG_ENCRYPTED` 真正实现、ECDH 会话密钥协商。即当前帧依赖既有链路保护，K-14 仍不能整体勾掉。
+
+### 真机验证（两台，均为 debug 包）
+
+- 发送：PJZ110 触发抓取页 → 日志 `→ 已发送剪贴板 28 字`；REDMI Note 12 Turbo → `← 收到对端剪贴板 28 字，已挂通知等用户确认`；点通知后 `已把对端剪贴板（28 字）写入本机剪贴板`，写入生效。
+- 反向（Note 12 Turbo → PJZ110）同样走通；改动 TTL 后复测 17 字仍走通。
+- 拦截：剪贴板内容为 `password=hunter2abc` 时 → `剪贴板同步已拦截：内容含疑似凭据（password=）`，对端无任何帧。
+- 磁贴：Note 12 Turbo 经 `cmd statusbar add-tile` 后出现在面板首位；PJZ110（ColorOS 系）该命令不生效，需用户在编辑面板里手动添加。
+- `./gradlew assembleDebug`：`BUILD SUCCESSFUL`；`./gradlew :app:compileDebugKotlin --rerun-tasks` 无新增警告（仍只有 `MainActivity.kt:1139` Slider、`LinkSession.kt:652` opt-in、`NotifHaptics.kt:58` vibrate 三条既有警告）。
+- `./gradlew :app:testDebugUnitTest --tests com.duallink.app.clip.ClipGuardTest`：`tests="12" failures="0" errors="0"`。
+
+### 边界与未做
+
+- 不做 Shizuku、不改默认输入法、不申请 root，均为下一阶段再议。
+- 未做「剪贴板同步」的 UI 开关与说明页，当前入口只有 QS 磁贴与常驻通知按钮。（已由下方 #19 补齐：模块开关 + 说明页）
+- 图片 / 富文本剪贴板未支持，只处理 `text/plain`；`content://` URI 型剪贴板内容按「无文本」处理。
+- 未提交、未推送，等用户 commit。
+
+---
+
+## 功能追加 #19：剪贴板同步的模块开关与说明页（2026-12-15，未提交）
+
+把 #18 的 P2 剪贴板从「一套独立入口 + 宿主静态路由」收进模块体系，补齐模块开关与说明页。
+
+### 改动
+
+- `module/DualLinkModule.kt`：新增 `ModuleAbout` / `ModuleAboutSection` 说明声明；`DualLinkModule.about`（默认 null，不声明就没有说明页入口）；新增可选回调接口 `ModuleSwitchAware`、`ModuleSettingAware`。
+- 新增 `module/builtin/ClipModule.kt`：模块 id `clip_sync`，名称「剪贴板同步」，版本 `1.0.0`；声明 3 个设置项（常驻通知按钮 / 接收有效期 1·5·15 分钟 / 凭据过滤）与 4 段说明（怎么用 / 为什么不能自动同步 / 安全与隐私 / 关闭这个模块会怎样）；`frames()` 处理 `/m/clip_sync/text`，`legacyPaths` 认领 `/clip/text`。
+- `module/ModuleRegistry.kt`：内置工厂加入 `ClipModule`；`setEnabled` 落盘后按 `ModuleSwitchAware` 广播一次；新增 `notifySettingChanged`（设置落盘后通知模块）。
+- `ui/ModuleAboutScreen.kt`（新增）：说明页，只渲染模块声明的文案，宿主不写死内容；系统返回键由页内 `BackHandler` 先接管。
+- `ui/ModuleDetailScreen.kt`：基本信息卡新增「使用说明 · 查看」入口（仅模块声明了 about 时出现）；说明页作为详情页下一层渲染，返回只退一层；设置写入后调用 `ModuleRegistry.notifySettingChanged`。
+- `clip/ClipEntrances.kt`（新增）：`refreshAll` 刷 QS 磁贴与常驻通知，供启停/设置变更后同步系统侧入口。
+- 开关口径统一：磁贴 `onClick` / `refresh`、`ClipSync.grabAndSend`、`send`、`onIncoming`、`applyPending`、常驻通知按钮全部读同一个 `clip_sync` 启用状态与模块设置。
+- 停用即撤销待确认通知（`ClipSync.clearPending`）：否则「模块已关、通知仍能把对端内容写进剪贴板」。
+- `LinkHub` 移除 `Paths.CLIP_TEXT` 静态路由与 `routeClipText`，`/clip/text` 改由模块 `legacyPaths` 认领——否则宿主静态表先命中，模块开关对接收侧不生效。
+- `ClipGuard.check/isFresh` 增加 `filterSensitive` / `ttlMs` 参数（默认值与改造前一致），长度与空内容校验始终生效，`filterSensitive=false` 只跳过凭据规则。
+
+### 验证
+
+- `./gradlew assembleDebug`：`BUILD SUCCESSFUL`。
+- `./gradlew :app:compileDebugKotlin --rerun-tasks`：无新增警告（仍只有 `MainActivity.kt:1139` Slider、`LinkSession.kt:652` opt-in、`NotifHaptics.kt:58` vibrate 三条既有警告）。
+- `./gradlew :app:testDebugUnitTest --tests com.duallink.app.clip.ClipGuardTest`：`tests="12" failures="0" errors="0"`。
+- 双机真机回归（PJZ110 + Note 12 Turbo，均覆盖安装）：模块列表出现「剪贴板同步 v1.0.0｜内置｜clip_sync」；详情页「使用说明 · 查看」入口可进说明页，返回键只退一层；关掉「启用模块」后设置项保留并提示「模块已停用」、`module_disabled` 含 `clip_sync`。
+- 磁贴随开关切换：开 `state=ACTIVE` 副标题「点一下发送本机剪贴板」，关 `state=INACTIVE` 副标题「模块已关闭」。
+- 首轮回归发现「关掉模块后常驻通知仍留『发送剪贴板』按钮」，已在 `LinkService.goForeground` 补判 `ModuleRegistry.isEnabled`；复测两台均随开关显隐。
+
+### 边界
+
+- 仍是 P2 手动触发语义：不做后台自动捕获、不引入 Shizuku、不改默认输入法。
+- 未提交、未推送，等用户 commit。
+
+## 缺陷修复 #20：透明抓取页吃触摸、读剪贴板过早判失败（2026-12-15，未提交）
+
+#19 之后暴露两个回归：页面滑动「划了没反应，得划两三次」；按磁贴/通知按钮「识别不了剪贴板」。
+
+### 根因（真机日志取证，不是推测）
+
+- 读剪贴板过早：`am start` 拉起 `ClipGrabActivity` 后，`14:11:32.520` 首帧画出、`14:11:32.588` 就收到 `onWindowFocusChanged(true)` 并读剪贴板、`14:11:32.596` 结束——中间只有 76ms。`onWindowFocusChanged(true)` 早于系统侧 `focusedWindow` 真正切到本窗口，那一刻 `getPrimaryClip()` 仍是静默 null，旧实现「读一次就判失败」，于是绝大多数点击都提示「剪贴板为空或不可读」。
+- 吃触摸：该页是全屏（`fillxfill`）且默认可触摸的窗口，存活期间所有滑动/点击都落在它身上，用户表现为一次手势无效。窗口期越长越明显，而默认 Activity 切换还带 `FROM_STYLE` 全屏过渡动画，进一步拉长了这段打断。
+
+### 改动
+
+- `clip/ClipGrabActivity.kt`：
+  - 窗口加 `FLAG_NOT_TOUCHABLE`：透明页只为拿焦点，触摸必须穿透到下层应用。实测该 flag 不影响获焦——探测期间 `dumpsys input` 的 `FocusedWindows` 与 `dumpsys window` 的 `mCurrentFocus` 都是 `ClipGrabActivity`。
+  - `windowAnimations = 0` 关掉 Activity 切换动画；背景强制 `ColorDrawable(TRANSPARENT)`。
+  - 读取改为「焦点到了就探、读不到再等 120ms 重探」，最多 6 次（首探 250ms 起，约 850ms 上限）；另加 1.6s 硬超时，任何路径都不许这页长留。
+  - 只有「记录到内容」才结束；`finished` 闸门保证不会重复发送。
+- `clip/ClipSync.kt`：`Outcome` 增加 `retryable`——只有「此刻读不到」可重试，模块停用 / 链路断开 / 内容被拦为终态；空剪贴板、空文本标记可重试，日志补 `hasPrimaryClip`。实测该字段同样受 focus 门限制（剪贴板明明有内容仍返回 false），因此注释写明它不能作为提前结束的依据。
+
+### 验证
+
+- `./gradlew :app:assembleDebug`：`BUILD SUCCESSFUL`；`ClipGuardTest` 12 项通过。
+- 窗口属性取证：`mAttrs` 含 `fl=NOT_TOUCHABLE`、`wanim=0`、`fmt=TRANSPARENT`。
+- 重试链路取证（Note 12 Turbo）：`14:43:54.215`、`14:43:54.336` 两次「剪贴板读取被拒」，`14:43:54.458` 即「→ 已发送剪贴板 7 字」——正是旧实现会失败的时刻。
+- 双机端到端（PJZ110 + Note 12 Turbo）：复制文本 → 磁贴发送 → 对端弹出「收到对端剪贴板（N 字）」且正文一致，双向各一轮均成功；两台主页、详情页、说明页均一次滑动即滚动，无「滑几次才动」；crash 日志为空。
+
+### 边界
+
+- 焦点仍在透明页那一瞬间开始滑动手势，仍可能被系统取消一次（输入焦点切换的固有行为），但已不再吞掉整段手势。
+- 剪贴板本身为空时，会在约 850ms 后提示「剪贴板为空或不可读」，不再秒退。
+- 未提交、未推送。
+
+## 功能追加 #21：剪贴板接收端改为「收到即自动写入」（2026-12-15，未提交）
+
+用户确认选择「直接自动写入」：对端片段到达后直接写进本机剪贴板，不再挂确认通知等点按。
+明确不放开的两条：凭据过滤命中、时间戳过期 —— 这两类仍然拒收、不写入，只挂一条「未写入」提示。
+
+### 改动
+
+- `clip/ClipPolicy.kt`（新增）：把「过滤 → 时效 → 两种写入模式分岔」抽成纯函数 `ClipPolicy.decide`，返回 `Write` / `Stage` / `Reject` 三态。抽出来的目的是让这段判断脱离 Context 与 NotificationManager，能在 JVM 单测里钉死每种走向；同时保证闸门顺序固定 —— 凭据与时效都在分岔之前，自动模式不存在「跳过检查」的分支。
+- `clip/ClipSync.kt`：
+  - `onIncoming` 改为调用 `ClipPolicy.decide` 后按三态产生副作用：`Write` → `writeClipboard`；`Stage` → 原 `pending` + 确认通知；`Reject` → 日志 + 拒收提示。
+  - 新增 `writeClipboard(ctx, text)`：`ClipboardManager.setPrimaryClip` 包 `runCatching`，失败返回 false 并记原因，由调用方决定提示方式。
+  - 自动写入成功时若内存里还留着旧的 `pending`，顺手 `clearPending`：兜住「关掉再打开自动写入」的残留通知，否则它还能把上一段内容再写一次、盖掉刚写入的这段。
+  - 新增独立拒收渠道 `CH_ID_REJECT` + 通知 `NOTIF_ID_REJECT=2002`，`notifyRejected(ctx, reason)` 只做告知：不带 contentIntent、不写 `pending`，拒收内容在通知栏不留任何「再点一下就能写进去」的入口。
+  - 顶部注释、`pending` 注释、通知渠道描述、日志文案同步改为「默认收到即写」口径。
+- `module/builtin/ClipModule.kt`：
+  - 新增设置项 `KEY_AUTO_APPLY="auto_apply"`「收到对端剪贴板立即写入」，`SWITCH`，`defaultValue="true"`，声明式渲染自动出现在模块详情页，无需改 UI。
+  - 新增 `autoApplyEnabled(ctx)`；`onSettingChanged` 不需要为新开关做刷新（下一帧读取时生效），已在注释里写明。
+  - 说明页重写：summary 改为「接收端默认收到即写、不再需要点确认」；步骤 4 改为「直接写进剪贴板，不弹确认通知」、步骤 5 说明关掉开关的退路；新增「接收端怎么写进去」一节，写明无感知覆盖风险与关闭方式；安全与隐私补「自动模式同样受凭据/时效约束，命中只挂未写入提示」。TTL 设置项 summary 同步改为「不再写入 + 挂未写入提示」。
+- `link/LinkService.kt`：`ACTION_APPLY_CLIP` 注释改为「仅通知确认模式使用，默认自动写入不走这里」。
+- `link/LinkHub.kt`：`/clip/text` 迁移处的旧注释（「收到只挂待确认通知」）同步为新语义。
+- `clip/ClipPolicyTest.kt`（新增，11 例）：覆盖自动写入、通知确认暂存、凭据命中在自动模式仍拒收、关闭凭据过滤后放行、空内容/关闭过滤仍拒收、过期帧拒收且原因含有效期、`ts == now - ttl` 边界可写入、未来时间戳拒收、确认模式同样拒收过期帧、超长两种模式都拒收。
+
+### 验证
+
+- `./gradlew :app:assembleDebug`：`BUILD SUCCESSFUL in 2s`（`compileDebugKotlin` 已随单测任务编译通过）。
+- `./gradlew :app:testDebugUnitTest --tests "com.duallink.app.clip.*"`：`ClipGuardTest tests=12 failures=0 errors=0`、`ClipPolicyTest tests=11 failures=0 errors=0`。
+
+### 边界
+
+- 自动写入是无感知的：对端一发就会覆盖本机当前剪贴板，不给任何提示（成功与否只进日志页）。这是用户选定方案的既定代价，退路是关掉该开关。
+- 通知权限被拒时拒收提示发不出去，只剩日志一行；自动写入本身不依赖通知权限，仍会正常写入。
+- 剪贴板「读取」侧的门限没有变：发送仍必须由磁贴/通知按钮拉起焦点，本条目不涉及后台自动捕获。
+- 未接真机回归（双机端到端待用户执行），未提交、未推送。
+
+## 功能追加 #22：发送剪贴板入口读完即退回原应用（2026-12-15，未提交）
+
+用户反馈「点复制剪贴板按钮会跳到 DualLink 软件」。根因不是透明页有界面，而是它当时和主界面
+挤在同一个任务里：默认 taskAffinity 是包名，新加的 NEW_TASK 只是「把整个 DualLink 任务搬到前台」，
+透明页 finish 之后露出来的是它下面的 MainActivity。改成独占任务后，透明页结束即销毁任务，
+系统直接退回用户触发前的那个应用。
+
+### 改动
+
+- `AndroidManifest.xml`：`ClipGrabActivity` 增加 `android:taskAffinity="com.duallink.app.clipgrab"`，
+  与主界面的默认亲和性（包名）分开；`excludeFromRecents` / `noHistory` / 半透明主题保持不变。
+- `clip/ClipEntrances.kt`：新增 `grabIntent(ctx)` 与 `grabPendingIntent(ctx, requestCode)`，
+  统一 `NEW_TASK | NO_ANIMATION | EXCLUDE_FROM_RECENTS` 三个 flag。此前磁贴与通知按钮各自拼 Intent，
+  flag 一旦走偏就是「一边正常、一边跳界面」，现在只剩一份。
+- `clip/ClipTileService.kt`：`onClick` 改走 `ClipEntrances.grabIntent` / `grabPendingIntent`（请求码 1），
+  删掉本地重复的 PendingIntent 构造与不再使用的 `PendingIntent` / `Intent` 导入。
+- `link/LinkService.kt`：常驻通知「发送剪贴板」按钮改走 `ClipEntrances.grabPendingIntent`（请求码 2），
+  两个入口用不同请求码，避免 PendingIntent 按「同 component + 同请求码」被判成同一个对象互相覆盖；
+  新增 `REQUEST_CODE_CLIP`，`ClipGrabActivity` 导入改为 `ClipEntrances`。
+- `clip/ClipGrabActivity.kt`：收尾 `finish()` → `finishAndRemoveTask()`。任务里只有这一页，
+  连任务一起撤掉才不会留空任务与任务快照（个别 ROM 上就是「残影」）。
+
+### 验证
+
+- `./gradlew :app:assembleDebug`：`BUILD SUCCESSFUL`。
+- 新包内容核对（直接读 APK）：`AndroidManifest.xml` 内含 `com.duallink.app.clipgrab`；
+  dex 内 `finishAndRemoveTask` 命中 1 处、`grabIntent` 3 处、`grabPendingIntent` 2 处。
+- 真机取证（备份机 2edfbb59 / PJZ110，主力机 192.168.1.145:34205 / byron，均为覆盖安装后实测）：
+  - 主界面任务与透明页任务 taskId 不同（609 vs 616；7428 vs 7450），
+    透明页任务段 `A=…:com.duallink.app.clipgrab`、`translucent=true sz=1`。
+  - 拉起前栈顶是 `com.android.settings`；拉起瞬间栈顶是 `ClipGrabActivity`；
+    约 2 秒后栈顶回到 `com.android.settings`，不是 `com.duallink.app/.MainActivity`，透明页任务已消失。
+  - `dumpsys activity recents` 中无 ClipGrab 任务命中，最近任务里只有 DualLink 主任务。
+
+### 边界
+
+- 任务切换本身仍是系统行为：极慢的 ROM 上可能看到一帧从系统设置到透明页的过渡，
+  已用 `NO_ANIMATION` + 窗口 `windowAnimations=0` 压到最小，但做不到零帧。
+- 发送结果仍用 Toast 反馈（`ClipSync.Outcome.message`），Toast 是系统窗口，不会把应用带到前台。
+- 用户点按钮时 DualLink 主界面本来就在前台，退回的自然是主界面，这种情况不视为异常。
+- versionName / versionCode 未变（1.1-beta8 / 9），靠 lastUpdateTime 区分是否为新包。
+- 未提交、未推送。
+
+
+## 2026-12-15 剪贴板接收端跨 ROM 兜底：回读校验 + 透明页补写 + 通知降级
+
+### 背景
+
+上一轮排查确认：对端发送成功、帧也送达，但接收端在 ColorOS 17（备份机 PJZ110）后台被系统静默拦下写入
+（`AppOpsServiceExtImpl: eval write clipboard code foreground: uid=10371; foreground= false`、
+`ClipboardService: clipboardAccessAllowed: op=30 result=false`）。旧 `writeClipboard()` 只看
+`setPrimaryClip` 是否抛异常，拦截时不抛异常，于是误报「已自动写入」。剪贴板内容实际仍是旧文本。
+
+### 改动
+
+- `clip/ClipSync.kt`
+  - `writeAndVerify()`：写入后回读比对，只有内容一致才返回 `VERIFIED`；服务缺失返回 `UNAVAILABLE`；
+    其余 `UNVERIFIED`。成功日志改为「已确认写入本机剪贴板 N 字（直接写入，回读一致）」。
+  - `writeObserved()`：直接写入的强化版，额外挂 `OnPrimaryClipChangedListener` 观察 350ms。
+    收到系统变更回调即判定写入被系统接收（后台回读受限时不再把写成功误判成失败）。
+  - `onIncoming()`：`Write` 分支先 `writeObserved()`；`VERIFIED` 才记成功并清 pending，
+    `UNVERIFIED` 转 `fallbackToFocusPage()`，`UNAVAILABLE` 走拒收提示。
+  - `fallbackToFocusPage()`：置 pending 后拉起 `ClipApplyActivity`（`userTap=false`，静默），
+    并挂 3s 看门狗；透明页没回来就 `degradeToNotice()`。
+  - `applyPendingInForeground()` / `onApplyFinished()`：透明页在前台写入，TTL 与凭据口径再校验一次；
+    成功后撤通知，失败按是否用户点击区分反馈。
+  - 降级通知文案中性化：标题「对端剪贴板已到达，未确认写入（N 字）」，
+    正文「后台写入没能确认（系统可能拦下了）。粘贴不到就点「写入本机剪贴板」」——
+    后台读不到剪贴板不等于没写进去，不能把成功误报成失败。
+- `clip/ClipApplyActivity.kt`（新增）：透明、不可触摸、无动画的前台写入页，
+  拿焦点后写入并回读，最多重试 6 次、硬超时 1600ms，结束 `finishAndRemoveTask()`。
+- `clip/ClipEntrances.kt`：新增 `applyIntent()/applyPendingIntent()`，`REQUEST_CODE_APPLY=3`。
+- `AndroidManifest.xml`：注册 `.clip.ClipApplyActivity`（`exported=false`、`noHistory`、
+  `excludeFromRecents`、独立 `taskAffinity=com.duallink.app.clipapply`、透明主题）。
+- `clip/ClipModule.kt`、`link/LinkService.kt`：说明页与注释同步去掉「写侧不需要焦点」的旧假设。
+- 凭据过滤与 TTL 校验口径未放宽（`ClipPolicy` 分岔逻辑未动）。
+
+### 验证
+
+- `./gradlew assembleDebug`：`BUILD SUCCESSFUL`。
+- 双机覆盖安装同一 `app-debug.apk`：`2edfbb59`（PJZ110 / ColorOS 17）、`9e1d07a6`（2605EPN8EC / HyperOS 4.0）。
+- 场景一 主力机 → 备份机（ColorOS）后台接收：直接写入回读不一致 → 透明页自动拉起被
+  `Background activity launch blocked!` + `BAL_BLOCK result code=102` 拦下 → 降级通知；
+  手动点通知后透明页抢到焦点，日志「已把对端剪贴板（19 字）写入本机剪贴板（回读一致）」、
+  「← 透明页补写成功」，备份机粘贴读回 `DLCLICK-VERIFY-2001`，与发送端一致。
+- 场景二 备份机 → 主力机（HyperOS）后台接收：剪贴板粘贴读回 `DLREV2-2030`，与发送端一致；
+  日志如实记「未收到剪贴板变更回调、回读也不一致，本次写入未确认」，未再误报成功。
+- 判定口径一律以「粘贴读回文本 == 发送文本」为准，日志与通知不作为成功依据。
+
+### 边界
+
+- Android 14+ / ColorOS 的后台 Activity 启动限制（BAL）是系统行为，应用侧无法绕过；
+  后台自动拉起透明页在 ColorOS 上必然被拦，该机器只能走「点击通知写入」。
+- HyperOS 后台写剪贴板实际成功，但系统既不派发变更回调也不允许回读，应用侧无法区分
+  「写成功但读不到」与「被拦没写」，因此统一按「未确认」处理并挂中性提示，
+  宁可多一条提示，也不能误报成功。
+- 后续可优化方向：申请「显示在其他应用上层」权限，使进程被判为可见，
+  后台读取/写入成功率可能一并提升（需先确认权限声明与用户授权流程）。
+- versionName / versionCode 未变（1.1-beta8 / 9），靠 lastUpdateTime 区分新旧包。
+- 未提交、未推送。
+
+
+## 2026-12-15 剪贴板「显示在其他应用上层」兼容方案：后台可见性 + 小米系第二道门引导
+
+### 背景
+
+上一轮跨 ROM 三段式兜底实测暴露出判定准确性缺口：HyperOS 4 上后台写入实际成功，但应用侧既收不到剪贴板变更回调、回读也拿不到内容（回读=0 字），只能判为「未确认」；
+ColorOS 17 上则连写入都被 AppOps 静默拦下。两条系统门（`op=30` 写、`op=29` 读）的判定依据是「调用进程有没有可见窗口」，
+后台进程天然过不去，于是判定结果与实际写入无法对齐。本轮改用「显示在其他应用上层」提升进程可见性，让后台回读有机会通过。
+
+### 改动
+
+- `AndroidManifest.xml`：声明 `android.permission.SYSTEM_ALERT_WINDOW`，注释写明用途（仅提升后台可见性，不授权仍走三段式兜底）。
+- `rom/OverlayAccess.kt`（新增）：`isGranted()`（`Settings.canDrawOverlays`）、`settingsIntent()`（带包名的悬浮窗授权页，解析不到回退应用详情页）、
+  `settingsPendingIntent()`、`openSettings()`、统一日志文案 `label()`；另加 `isMiuiFamily()`、`backgroundStartIntent()` /
+  `backgroundStartPendingIntent()`（`miui.intent.action.APP_PERM_EDITOR` 权限编辑页）、`romHint()`。
+- `clip/ClipSync.kt`：`writeObserved()` 按授权状态分档等待——未授权 350ms，已授权 600ms 且未收到变更回调时再多等 250ms 复比一次；
+  判定口径不变，仍以「回读一致」或「收到系统剪贴板变更回调」为 `VERIFIED`，其余一律 `UNVERIFIED` 并进兜底。
+  回读抽为 `readClipBack()`；`onIncoming()` 与降级日志统一带 `OverlayAccess.label()`。
+  `notifyPending()` 引导分流：未授权 → 「开启后台可见」按钮跳悬浮窗设置页；已授权但仍失败且是小米系 ROM → 「允许后台弹出界面」按钮跳 MIUI 权限编辑页。
+- `module/builtin/ClipModule.kt`：说明页「后台可见与判定准确性」补充小米系第二道门（后台弹出界面）的要求与入口。
+- 未新增第三方 SDK，未改 `libs.versions.toml`/根 `build.gradle.kts`/`settings.gradle.kts`/wrapper；凭据过滤与 TTL 逻辑未动。
+
+### 验证
+
+- `./gradlew assembleDebug`：`BUILD SUCCESSFUL`（EXIT=0）。
+- 双机覆盖安装同一 `app-debug.apk`（14156817 bytes，2026-12-15 20:33:44）：`2edfbb59`（PJZ110 / ColorOS 17）、`192.168.1.241:42427`（2605EPN8EC / HyperOS 4.0），两机 `SYSTEM_ALERT_WINDOW: allow`。
+- 场景一 主力机 → 备用机（ColorOS）后台接收：直接写入仍判「未确认（回读=0 字，后台可见：已授权）」，透明页自动补写成功 → 「回读一致」，
+  粘贴读回内容与发送端一致（`DLOVERLAY-AAAA` 经双向传递后在主力机剪贴板读回一致）。
+- 场景二 备用机 → 主力机（HyperOS）后台接收：直接写入判「未确认（回读=0 字，后台可见：已授权）」，透明页补写成功 → 「回读一致」；主力机粘贴读回 `DLOVERLAY-AAAA`，与发送端一致。判定与实际写入一致。
+- 未授权回退验证（备用机 `appops set SYSTEM_ALERT_WINDOW deny`）：日志显示「后台受限：未授权」，直接写入未确认 → 透明页补写超时 → 降级「点击写入」通知，未把未确认记成成功；通知 `actions=2`（写入本机剪贴板 + 开启后台可见）。验证后已恢复 `allow`。
+- 边界：`ClipApplyActivity` 为 `exported=false`，`adb shell am start` 会被拒（Permission Denial），通知点击写入路径沿用上一轮实测结论，本轮未改动该路径。
+
+### 边界与未做
+
+- 「显示在其他应用上层」在实测两机上都没有让后台**直接**写入/回读通过，收益是让透明页补写路径在 HyperOS 上稳定可拉起（配合 ROM「后台弹出界面」开关放开），
+  以及日志能区分「后台受限 / 后台可见」两种失败口径；ColorOS 后台自动弹页仍受 BAL 限制，需先放开 ROM 侧限制后才能自动补写。
+- 小米系 ROM 的「后台弹出界面」仍需用户在系统里手动允许，应用只提供跳转入口，不做静默修改（`appops` 改写不在应用职责内）。
+- 本次改动未提交、未推送。
+
+## v1.1-beta9（versionCode 10）
+
+音乐控制接上澎湃 OS 超级岛与 ColorOS 胶囊：用「标准媒体通知」镜像对端播放状态，不走厂商私有通道、不申请任何厂商授权。
+
+### 为什么是这条路线
+
+- 澎湃 OS：官方文档「媒体通知接入」明确写「接入媒体通知能力后，将自动上岛」，要求标准 `MediaSession` + `Notification.MediaStyle`；普通焦点通知/岛通知的 `miui.focus.param` 需要运营业务场景与权限开通，本项目不发该私有字段。
+- ColorOS：官方流体云 UPK / `MediaUnit` 需要 OPPO 企业开发者认证、授权码与权限审核（7 个工作日），本轮明确放弃申请；改走系统对标准媒体通知的识别，表现为控制中心媒体卡与状态栏胶囊，不向 `oml`/`card-config.json` 写入任何内容。
+- 未新增第三方依赖，未改 `gradle/libs.versions.toml`、根 `build.gradle.kts`、`settings.gradle.kts`、wrapper。
+
+### 改动
+
+- 新增 `media/MediaMirror.kt`：把对端 `MediaState` 镜像成本机 `MediaSession`（tag `DualLinkMirror`）+ `Notification.MediaStyle` 通知（渠道 `media_mirror`「对端播放控制」，`category=transport`，固定 id `0x4D50`）。
+  - 会话 `Callback` 的 `onPlay/onPause/onStop/onSkipToNext/onSkipToPrevious` 统一回调宿主的 `sendMediaCmd`，即岛上按钮与通知按钮都走既有 `/media/cmd` 链路。
+  - 进度按 `receivedAt` 推进，暂停态取对端采样值，避免岛上进度条回跳。
+  - 仅在对端确有播放会话时发通知；断链、对端无会话、`release()` 时撤通知并把 `MediaSession` 置非 active（保留对象，避免 ColorOS 媒体卡闪烁）。
+  - 类注释写明不做营销/推荐用途，符合小米「必须真实播放场景才可发媒体通知」的使用规范。
+- 新增 `res/drawable/ic_play.xml`（此前只有 pause/next/previous）。
+- `link/LinkHub.kt`：`init` 里 `MediaMirror.install(...)` 注入指令回调；`routeMediaState` 收到对端状态后 `MediaMirror.sync(...)`；`setState` 由 CONNECTED 掉线时 `MediaMirror.clear(...)`，避免岛上挂着冻结状态且按钮发不出去。
+- `AndroidManifest.xml`：注册 `.media.MediaMirrorReceiver`，`exported=false`，只接本应用 `PendingIntent` 的显式广播（防第三方伪造上一首/暂停）。
+- `media/MediaBridge.kt`：`rank()` 过滤 `packageName == 本应用` 的会话。
+
+### 两个实测修出来的坑
+
+- **会话回环**：镜像用本应用包名建会话，`getActiveSessions()` 会把它当成本机播放器列进来，`snapshot()` 于是把对端那首歌回推给对端，两端互相镜像成环。实测表现是 PLAY/PAUSE 每秒抖动、岛上歌名来回跳。已按包名在 `rank()` 整条滤掉，并在 `MediaMirror.sync` 加一层「对端报的播放源是本应用就直接吞掉」的防御。
+- **Looper 崩溃**：`/media/state` 帧在读循环线程分发，那里没有 Looper，直接 `new MediaSession(...)` 会因 `new Handler(looper)` 抛 NPE（`Attempt to read from field 'android.os.MessageQueue android.os.Looper.mQueue' on a null object reference`），把整条链路打断成 16s 重连循环。已把创建/更新/撤销全部 post 到主线程，`MediaSession` 的 callback handler 也显式传主线程 Handler。
+
+### 验证
+
+- `./gradlew assembleDebug`：`BUILD SUCCESSFUL`（EXIT=0）。
+- 双机覆盖安装同一 `app-debug.apk`：`9e1d07a6`（2605EPN8EC / HyperOS 4.0，`persist.sys.feature.island=1`、`notification_focus_protocol=3`）、`2edfbb59`（PJZ110 / ColorOS 17）。
+- 链路：两端启动后正常握手，心跳 RTT 81~111ms，无 NPE、无重连循环（修复前为 16s 一次的断开重连）。
+- 会话与通知：两端 `dumpsys media_session` 均有 `DualLinkMirror com.duallink.app/DualLinkMirror/…`；通知 `channel=media_mirror`、`category=transport`、`actions=3`。
+- 状态同步：对端网易云 PLAYING(position 77138) 时，本端镜像 PLAYING(position 77004)，差值即链路延迟；对端暂停到 165401 时本端同步 165401；恢复播放对端回到 PLAYING。日志不再出现 PAUSE/PLAY 抖动。
+- 上岛：播放态下两端桌面截图，HyperOS 状态栏中央出现播放胶囊、ColorOS 中央出现带播放控制与音波的流体云胶囊（暂停态不上岛，符合系统行为）。
+- 端到端控制：本机对镜像会话派发 `pause` → 对端播放器真的暂停（position 推进到 165401），再派发 `play` → 对端恢复播放，等价于点岛上的按钮（同一条 `Callback` 路径）。
+
+### 边界与未做
+
+- 岛上只展示「对端正在放什么、并能上一首/暂停/下一首」，不做歌词、不做进度拖动（媒体通知本身不提供 seek 动作）。
+- 本机自己也在播放时，会出现「本机媒体卡 + 镜像媒体卡」两张，暂未做互斥开关。
+- ColorOS 侧胶囊当前由系统按标准媒体通知渲染，未做展开态的自定义文案，也未申请流体云模板。
+- 未提交、未推送。
+
+## 未发布（#25 音量相对 ±1 档）
+
+音乐面板加「−1 / +1」按档调节：调的是对端系统的媒体音量档位，等价于在对端按一下音量键（耳机线控同一条系统路径），每次正好一格。
+
+### 为什么另开动作而不是复用 SET_VOLUME
+
+百分比是跨机型唯一有意义的单位，但落到档位必须四舍五入，两端档位数还不同：15 档机上 `100/15` 取整成 6%，连按 15 次也到不了顶；160 个内部索引的平板上「一格」约 0.6%，用百分比根本表达不出来。所以「相对一格」不能由 UI 算 `当前百分比 + 100/max` 后发绝对命令，必须让对端自己走 `AudioManager.adjustStreamVolume(STREAM_MUSIC, ADJUST_RAISE/ADJUST_LOWER, 0)`。
+
+### 改动
+
+- `core-proto/.../MediaPayload.kt`：`MediaAction` 新增 `VOL_UP`、`VOL_DOWN`；`MediaCmd.value` 语义按动作区分（`SET_VOLUME` 是百分比，`VOL_UP/VOL_DOWN` 是档数）；新增 `isVolume`（三个音量动作都命中，替代到处写 `== SET_VOLUME`）与 `isStep`（是否按档）。
+- `media/MediaBridge.kt`：
+  - 新增 `adjustVolumeSteps(ctx, steps)`：正数上调、负数下调，逐个 `adjustStreamVolume(..., 0)`（**不带** `FLAG_SHOW_UI`，不在对端屏幕弹音量条）；档数夹在 `MAX_VOLUME_STEPS = 5`；0 档直接返回 false；已在顶/底时系统不报错、音量不变，仍返回 true（与按到头的音量键手感一致，UI 以回推的 `vol` 为准）。
+  - `exec()` 的拦截条件从 `== SET_VOLUME` 改为 `isVolume`；`when (action)` 补上两个新分支，保持穷尽。
+- `link/LinkHub.kt`：
+  - `handleIncomingMediaCmd` 按动作三分流：`SET_VOLUME → setVolumePercent`，`VOL_UP/VOL_DOWN → adjustVolumeSteps`（档数 ≤0 或未带时按 1 档，方向只由动作决定，不信报文里的正负号），其余 `exec`。
+  - `sendMediaCmd` 对 `isStep` 的 `value` 做一次归一（≤0 → 1），避免让对端猜缺省值；日志区分「对端 x%」与「对端 VOL_UP n 档」。
+- `MainActivity.kt`：音量标题行右侧加「−1 / +1」两个 `FilledTonalButton`，与滑块共用同一个 `canSetVolume`（已连接且方向允许才可点）。
+- 未新增依赖，未改只读文件，未改 `versionCode/versionName`。
+
+### 向后兼容
+
+旧版本（v1.1-beta9）对端收到 `VOL_UP/VOL_DOWN` 时，`MediaCmd.fromJson` 会抛 `未知媒体动作`，被 `routeMediaCmd` 的 `runCatching` 接住并记一条「媒体指令解析失败」，**不会断链、不会崩**，表现为旧端点了没反应。反向（旧端 → 新端）不受影响。
+
+### 验证
+
+- `./gradlew assembleDebug`：`BUILD SUCCESSFUL`（EXIT=0）。
+- 双机覆盖安装同一 `app-debug.apk`：`9e1d07a6`（2605EPN8EC / HyperOS，本机 SECONDARY）与 `2edfbb59`（MediaPad C5），链路已连接、方向「双向」。
+- 按档调节（实测对端 `STREAM_MUSIC` 内部索引 0..160）：对端 0% 时连点 `+1` 两次 → `dumpsys` 音量 0 → 10 → 20；连点 `−1` 两次 → 20 → 10 → 0，日志两端对齐（`→ 发出音量指令：对端 VOL_UP 1 档` / `媒体音量相对 -1 档：20 → 10/160`）。
+- 边界：已在最低档（0）再点 `−1`，音量保持 0，日志 `0 → 0/160`，`ok=true`，无异常。
+- 回推：`+1` 后本机标题与滑块同步刷新为「对端音量 6%」（10/160 四舍五入），说明 `/media/state` 回推链路正常。
+- 未提交、未推送。
+
+## 未发布（#20 防丢方案：断连报警内置模块）
+
+RSSI 防丢在 M0 已判死：经典蓝牙 RFCOMM 连接态拿不到对端 RSSI，`readRemoteRssi()` 只对 LE 有效，BLE 扫描在息屏/后台又被厂商限流。所以本轮不写测距代码，也不定义 `/prox/rssi`，而是把「防丢」落成一条可观测的三态判定——已连接 / 冷静期内重连 / 冷静期结束仍未重连→报警。按用户要求，开关与全部设置都放进模块自身，宿主只渲染。
+
+### 改动
+
+- 新增 `module/builtin/LostModule.kt`（内置模块 `builtin_lost`「防丢报警」）：
+  - 实现 `DualLinkModule` + `LinkEventAwareModule` + `ModuleSettingAware` + `ModuleSwitchAware`，不画 UI、不发帧、不定义帧路由（除 `ping` 自检），因为防丢是单机自省功能，对端既不需要知道也不需要能让你别报警。
+  - 声明七个设置：`断连报警`（总开关）、`冷静期`（0/10/20/30/60 秒，默认 20）、`报警次数`（1/3/5，默认 3，间隔 15 秒）、`提醒方式`（见下文「提醒模式」）、`响铃时长（每次）`（3/6/10 秒，默认 6）、`震动强度`（轻/标准/强，默认标准）、`只在息屏时报警`（默认开）。
+  - 判定顺序：模块是否停用 → 总开关 → 本机蓝牙是否被关（关了判为用户主动，不报）→ 仅息屏模式下屏幕是否亮着 → 报警。每条拦截都写日志原因，避免「没响」却查不出为什么。
+  - 装载令牌 `loadToken` 自增 + 清空 Handler 队列双保险：`close()` 与断连广播常在同一主线程消息里连着发生，只靠 `removeCallbacks` 会漏掉已入队的那一条。
+  - 配置兜底：冷静期/次数解析失败退回默认档并夹在 `0..300` / `1..10`，不让脏值把冷静期静默变成 0 秒（那等于误报爆发）。
+- `module/builtin/LostAlarm.kt`（新增）：独立渠道 `duallink_lost_alert`，`TYPE_ALARM` 铃声 6 秒 + 三段式强震 + 固定 tag 通知；`silence()` 幂等，重连/停用/关总开关三条路径都会调。
+- `notif/NotifHaptics.kt`：新增 `vibratePattern(ctx, timings, repeat)`，Android 13+ 用 `VibrationAttributes.USAGE_ALARM`，低版本退 `AudioAttributes.USAGE_ALARM`。
+- `module/DualLinkModule.kt`：`LinkEventAwareModule` 新增 `onLinkDisconnected(host, expectedByUser)`，默认实现转发到旧签名——老模块（电量看板）行为完全不变，只有关心断开原因的模块才重写。
+- `module/ModuleRegistry.kt`：`broadcastLinkState(connected, expectedByUser = false)` 转发带因断开；`BUILTIN_FACTORIES` 追加 `{ LostModule }`。
+- `link/LinkHub.kt`：新增 `userStopRequested` 标记 + `markUserStop()` / `clearUserStop()`；`setState` 广播时把「本次断开是否用户主动」带出去，**用完立刻清**——残留下来的话下一次真正的意外断线会被误判成人主动，报警就永远不响。`resetPeerBinding()` 也打标记（解绑是主动行为）。
+- `link/LinkService.kt`：`ACTION_DISCONNECT` 先 `markUserStop()` 再 `close()`（`close()` 同步走 `setState(IDLE)`，标记晚一步就白打）；`ACTION_CONNECT` / `ACTION_LISTEN` 清标记。
+- 未新增依赖，未改只读文件，未改 `AndroidManifest.xml`（报警复用已有通知权限与震动权限），未改 `versionCode/versionName`。
+
+### 为什么主动断开要单独区分
+
+链路层只认「连上/断开」这个结果，分不清是人自己掐的还是手机被拿走走远了。若不区分，每次手动断开都响一次，用户第一件事就是把功能关掉——功能等于白做。
+
+### 验证
+
+- `./gradlew assembleDebug`：`BUILD SUCCESSFUL`（EXIT=0），只有 `NotifHaptics` 既有的 `vibrate(VibrationEffect, AudioAttributes)` deprecation 警告，非本轮引入。
+- 双机覆盖安装（`9e1d07a6` HyperOS、`2edfbb59` ColorOS 17）均 `Success`；模块列表出现「防丢报警 v1.0.0 ｜ 内置 ｜ builtin_lost」。
+- 详情页确认 7 项设置全部由宿主按声明渲染（断连报警 / 冷静期 / 报警次数 / 通知 / 声音 / 震动 / 只在息屏），未声明自定义界面。
+- 自检帧实测：`防丢报警自检：断开报警=开，冷静期=20 秒，报警=3 次，通知=开，声音=开，震动=开，仅息屏=是；通知权限=已授予`。
+- 主动断开实测：日志为 `防丢报警：这次断开由用户主动发起，不报警`，未响铃、未震动——`markUserStop → LinkHub → broadcastLinkState(expectedByUser) → LostModule` 整条链路通。
+- 顺带确认无副作用：`LISTENING → IDLE`（停止监听）不触发断开广播，不会误报。
+- 未做：已连接状态下「意外断连 + 息屏」的正路径真机实测（本轮两端停在监听态，没再拉通链路）；未提交、未推送。
+
+### 补充：提醒方式合并为单一档位
+
+用户反馈「想要震动 / 消息 / 响铃这类提醒模式设置」。原实现是三个独立开关（通知 / 声音 / 震动），能组合出 8 种，但其中大半是没人要的组合，且用户要的是「这个场合该怎么被叫住」，不是自己拼开关。改为一个 CHOICE 加两个细节档：
+
+- `提醒方式`（`lost_mode`）：`响铃 + 震动 + 通知`（默认）/ `响铃 + 震动（不弹通知）` / `仅响铃` / `仅震动` / `仅通知`。
+- `响铃时长（每次）`（`lost_ring_seconds`）：`3秒` / `6秒`（默认）/ `10秒`。原实现写死 6 秒。
+- `震动强度`（`lost_shake`）：`轻`（400ms×2）/ `标准`（700ms×3，默认）/ `强`（1000ms×3）。
+
+实现要点：
+
+- `notifyEnabled` / `soundEnabled` / `vibrateEnabled` 不再各读一个开关，改为由 `remindMode()` 派生：界面上只有一处选择，代码里也只有一处判定，不会出现「界面显示仅震动、旧开关残留还在响铃」的分裂。
+- 旧键 `lost_notify` / `lost_sound` / `lost_vibrate` 不再读取（已落盘的值留在盘上成为死键，不影响行为）；升级后的默认档是「响铃 + 震动 + 通知」，与旧默认行为一致。
+- `remindMode()` 的脏值兜底退回默认档而不是「全关」：防丢报警静默失败等于这个模块不存在。同理 `ringSeconds()` 兜 `1..30`，不允许 0 秒静音。
+- `onSettingChanged(SETTING_MODE)`：报警正在响时改提醒方式，直接 `silence()` + `cancelPending()` + 重置轮次，不在设置回调里重放——报警节奏归 `fireOnce` 管，设置回调只负责别让旧声音留着。
+- `LostAlarm.present(...)` 新增 `ringSeconds` / `vibrateTimings` 两个带默认值的参数，`playAlarmSound(ctx, seconds)` 按时长停表，震动节奏由模块给（开会用的轻震和厚包用的强震不该共用一套时间表）。
+- 未改 `AndroidManifest.xml`、未新增权限、未改版本号。
+
+验证：`./gradlew assembleDebug` 通过，双机（`9e1d07a6` / `2edfbb59`）覆盖安装均 `Success`；详情页确认渲染出「提醒方式（5 档）/ 响铃时长（3·6·10 秒）/ 震动强度（轻/标准/强）」三项；实测点「仅震动」落盘为 `module_setting/builtin_lost/lost_mode = 仅震动`，点回默认档落盘为 `响铃 + 震动 + 通知`，CHOICE 写入路径通。
+
+
+## 缺陷修复：二级页（模块详情/说明/白名单/引导）慢速轻扫不滚动（2026-12-16，未提交）
+
+#19 的 UI 改造给二级页套了 `ExpandablePage` 容器，容器根节点用一段 `pointerInput` 无条件 `consume()` 所有指针事件，目的是动画期间不让触摸穿到下层页。副作用是**展开完成后它依然在吃事件**：父节点在 Main pass 的消费抢在页内 `verticalScroll` 完成 touch slop 判定之前，慢速滑动时首帧位移追不上 slop，拖拽当场被判成已消费并取消 —— 表现就是二级页上轻轻一扫纹丝不动，非得甩一下才滚得动。
+
+### 根因（真机手势取证）
+
+同一位置、同一距离（300px），只改速度：
+
+| 手势 | 修复前 | 修复后 |
+| --- | --- | --- |
+| 300px / 500ms（慢扫） | 位移 0（连测两次都不动） | 313 / 308 / 307 |
+| 300px / 100ms（快甩） | 位移生效 | 生效 |
+
+对照：同机型主页（不套 `ExpandablePage`）300px / 500ms 位移 302，一次即动 —— 排除输入注入与设备本身，锁定容器。
+
+`gfxinfo framestats` 逐帧统计无掉帧（最大帧 12.8ms，120 帧里没有 >16.6ms 的帧），说明这是手势被吞，不是渲染卡。
+
+### 改动
+
+`MainActivity.kt` `ExpandablePage`：`consume()` 加条件 —— 只在 `progress.value < 0.999f`（容器尚未铺满，即展开/回缩动画期间）吃事件；铺满后一律放手，交给页内滚动与点击。动画终值由 `Animatable.animateTo(target = 1f)` 精确落在 1f，拦截不会残留。
+
+### 验证
+
+- `./gradlew assembleDebug`：`BUILD SUCCESSFUL in 10s`；双机覆盖安装均 `Success`。
+- 两台（PJZ110 / Note 12 Turbo）模块详情页：慢扫 300px 三次位移 313 / 308 / 307；上下双向 200px / 600ms 位移 191 / 190，跟手；返回与点击正常。
+- 全局排查 `.consume()` 仅此一处；模块说明、通知白名单、启动引导共用同一容器，一并修复。
+
+### 边界
+
+- 容器铺满后不再兜底吃触摸：底部 80dp 悬浮胶囊空白区理论上可能把点击透给下层页（内容区整屏覆盖不受影响），实测未见误触，若后续出现再单点处理。
+- 本次只改宿主容器，未动任何模块与 `AndroidManifest.xml`。
+- 未提交、未推送。

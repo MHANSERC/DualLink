@@ -22,6 +22,13 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- 申请「忽略电池优化」（标准 Doze 白名单，所有 ROM 通用） -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- 「显示在其他应用上层」（悬浮窗）：剪贴板后台写入的可选增强。
+         部分 ROM（ColorOS 17 / HyperOS 4 实测）把 OP_WRITE_CLIPBOARD 与 OP_READ_CLIPBOARD
+         做成「进程有没有可见窗口」的 AppOps 门，后台写入会被静默拦下、写完也读不回来，
+         导致应用侧只能判「未确认」而无法判定真实结果。
+         授权后进程带上可见身份，后台写入与回读才有机会通过，判定才与真实写入一致。
+         这是 appop 类权限（非运行时危险权限、不弹系统授权框），不授权时链路照走三段式兜底。 -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- 音乐音量控制（§5.8 v2）：调的是本机媒体流音量，需要这个普通权限。
          它不弹授权框、也不是危险权限，但缺了 setStreamVolume 会直接抛 SecurityException。 -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
@@ -108,6 +115,13 @@
             </intent-filter>
         </receiver>
 
+        <!-- 媒体镜像通知按钮（v1.1-beta9 灵动岛）：只管本应用自己发出的显式广播，
+             由 PendingIntent 送达；exported=false 保证第三方无法伪造「上一首 / 暂停」指令 -->
+        <receiver
+            android:name=".media.MediaMirrorReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
         <!-- 通知监听器：系统托管，需用户在「通知使用权」里手动开启 -->
         <service
             android:name=".notif.NotifListenerService"
@@ -118,6 +132,63 @@
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+        <!-- P2 剪贴板同步入口①：QS 磁贴「同步剪贴板」。
+             系统绑定服务，permission 由系统侧持有；磁贴自己读不到剪贴板（无焦点窗口），
+             点击只负责拉起下面的透明页。 -->
+        <service
+            android:name=".clip.ClipTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_content_copy"
+            android:label="同步剪贴板"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- P2 的无 UI 抓取页：拿焦点 → 读剪贴板 → 发 /clip/text → 立即结束。
+             无界面所以不新建 style，直接挂系统半透明主题；不驻留最近任务、不进历史栈。
+             数据流向固定为「本机剪贴板 → 已配对对端」，不返回任何结果给调用方，
+             exported=true 只是让磁贴 / 通知 action / adb 都能拉起它。
+
+             taskAffinity 必须与主界面分开：默认亲和性是包名，会和 MainActivity 挤在同一个任务里。
+             那种情况下 NEW_TASK 拉起等于「把整个 DualLink 任务搬到前台」，透明页 finish 之后
+             露出来的是它下面的 MainActivity —— 用户体验就是「点了复制剪贴板，跳进 DualLink」。
+             给它一个独立亲和性后，透明页自己独占一个任务，结束即销毁，系统自动回到触发前的应用。 -->
+        <activity
+            android:name=".clip.ClipGrabActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:taskAffinity="com.duallink.app.clipgrab"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- 接收侧的写入透明页：后台直接写剪贴板被 AppOps 拦住时拉起，抢焦点后补写并回读校验。
+             它对用户完全不可见（窗口 FLAG_NOT_TOUCHABLE + 透明背景 + 零动画），写完立刻 finishAndRemoveTask。
+             亲和性另起一个（不能与 ClipGrabActivity 共用）：两个透明页分别服务「发送」和「写入」，
+             混在同一任务里会让后拉起的那个顶掉前一个，finish 时机也会互相牵连。
+             exported=false：只允许本 App 自己拉起，不需要任何外部入口。 -->
+        <activity
+            android:name=".clip.ClipApplyActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:taskAffinity="com.duallink.app.clipapply"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- 镜像通知点开后的「会话历史」页：逐条列出该会话累积的消息（长按复制单条）。
+             系统通知卡最多铺五六行，用户要「点开后一条一条往下看」，只能自己开一页。
+             亲和性独立 + 不进最近任务：看完按返回就回到点通知前的应用（不跳来源 App，
+             也不把 DualLink 主界面搬出来）。不加 noHistory：切走再回来要保住翻到的位置。
+             exported=false：只有本 App 自己的通知 contentIntent 能拉起。 -->
+        <activity
+            android:name=".notif.MirrorHistoryActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:taskAffinity="com.duallink.app.mirrorhistory"
+            android:theme="@style/Theme.DualLink" />
+
     </application>
 
 </manifest>
