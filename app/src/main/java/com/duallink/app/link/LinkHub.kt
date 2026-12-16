@@ -75,6 +75,27 @@ object LinkHub {
     @Volatile
     var session: LinkSession? = null
 
+    /**
+     * 用户是否刚发起过「断开」命令（#20 防丢报警）。
+     *
+     * 链路层只认「连上 / 断开」这个结果，分不清是人自己掐的、还是手机被拿走走远了；
+     * 而防丢报警恰恰只能对后者响。命令入口在用户点断开/连接时打标记，
+     * [setState] 广播时带走、并在用掉后立刻清掉——它描述的只是「这一次断开」，
+     * 残留下来就会把下一次真正的意外断线误判成人主动操作，让报警永远不响。
+     */
+    @Volatile
+    private var userStopRequested: Boolean = false
+
+    /** 用户点了「断开」：随后观察到的这次断开算预期内，不触发防丢报警。 */
+    fun markUserStop() {
+        userStopRequested = true
+    }
+
+    /** 用户点了「连接 / 监听」：撤掉上一次的主动断开标记。 */
+    fun clearUserStop() {
+        userStopRequested = false
+    }
+
     @Volatile
     var state: LinkState = LinkState.IDLE
         private set
@@ -183,7 +204,14 @@ object LinkHub {
         // 但宿主不认识任何具体模块，只按 LinkEventAwareModule 接口广播。
         // 放在 state 已落定之后广播：模块回调里发帧才不会被 send() 的「未连接丢弃」挡掉。
         if ((s == LinkState.CONNECTED) != (prev == LinkState.CONNECTED)) {
-            ModuleRegistry.broadcastLinkState(s == LinkState.CONNECTED)
+            // #20：断开要带上「是不是用户自己点的」。主动断开不该触发防丢报警，
+            // 否则每次手动断开都响一次，等于逼用户把这个功能关掉。
+            val expectedByUser = s != LinkState.CONNECTED && userStopRequested
+            ModuleRegistry.broadcastLinkState(s == LinkState.CONNECTED, expectedByUser)
+            // 标记只用一次：它描述的是「这一次断开」。无论这次是不是主动断开，用完即清——
+            // 连着清是为了处理「已经断开时又点了一次断开」的残留，否则那枚标记会一直挂着，
+            // 把未来某次真正的意外断线误判成用户主动。
+            userStopRequested = false
         }
     }
 
@@ -266,6 +294,8 @@ object LinkHub {
         ctx.resetPeerBinding()
         peerDeviceId = ""
         log("已解除对端绑定，下一台连接的设备会重新被信任")
+        // #20：解绑是用户主动行为，随后的断开不该被防丢模块当成「人机分离」报警
+        markUserStop()
         val s = session ?: return
         if (s.isServer) s.dropPeer("已解除对端绑定") else s.close()
     }

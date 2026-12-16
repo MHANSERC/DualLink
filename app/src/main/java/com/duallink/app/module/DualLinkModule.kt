@@ -140,6 +140,21 @@ interface LinkEventAwareModule {
     fun onLinkConnected(host: ModuleHost) = Unit
 
     fun onLinkDisconnected(host: ModuleHost) = Unit
+
+    /**
+     * 断开的**带因版本**（#20 防丢报警）。
+     *
+     * 为什么要多一个参数：单看「断了」这一个事实，模块没法区分
+     * 「人自己掐断的」和「手机被拿走 / 走远了」。前者是本机命令触发的（用户点了断开、
+     * 或用户主动关了蓝牙），对被拿走的手机来说并不存在风险，报警就是纯骚扰；
+     * 后者才是防丢要抓的场景。
+     *
+     * 默认实现直接转发到 [onLinkDisconnected]：老模块（电量看板等）行为不变，
+     * 只有真正关心断开原因的模块（防丢）才重写它。
+     *
+     * @param expectedByUser true 表示这次断开是本机用户主动发起的（点了「断开」命令）
+     */
+    fun onLinkDisconnected(host: ModuleHost, expectedByUser: Boolean) = onLinkDisconnected(host)
 }
 
 /**

@@ -212,17 +212,28 @@ class LinkService : Service() {
         goForeground(statusText())
 
         when (intent?.action) {
-            ACTION_LISTEN -> LinkHub.session?.listen()
+            ACTION_LISTEN -> {
+                // #20：重新开始监听/连接，撤掉上一次的主动断开标记
+                LinkHub.clearUserStop()
+                LinkHub.session?.listen()
+            }
             ACTION_CONNECT -> {
                 val mac = intent.getStringExtra(EXTRA_MAC)
                 val dev = mac?.let { findBonded(it) }
                 if (dev != null) {
                     lastPeerMac = dev.address
+                    LinkHub.clearUserStop()
                     LinkHub.session?.connect(dev)
                 }
                 else LinkHub.log("连接失败：找不到已配对设备 $mac")
             }
-            ACTION_DISCONNECT -> LinkHub.session?.close()
+            ACTION_DISCONNECT -> {
+                // #20：先打「用户主动断开」标记，再关会话。
+                // close() 会同步走 setState(IDLE)，标记必须先就位，否则广播时读到的是旧值，
+                // 防丢模块就会把这次手动断开当成意外断线报警。
+                LinkHub.markUserStop()
+                LinkHub.session?.close()
+            }
         ACTION_APPLY_CLIP -> ClipSync.applyPending(this)
             ACTION_DEBUG_INJECT -> {
                 // 只给 #36 真机验收用：release 构建忽略，避免线上留下攻击入口。

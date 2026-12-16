@@ -1435,3 +1435,90 @@ ColorOS 17 上则连写入都被 AppOps 静默拦下。两条系统门（`op=30`
 - 边界：已在最低档（0）再点 `−1`，音量保持 0，日志 `0 → 0/160`，`ok=true`，无异常。
 - 回推：`+1` 后本机标题与滑块同步刷新为「对端音量 6%」（10/160 四舍五入），说明 `/media/state` 回推链路正常。
 - 未提交、未推送。
+
+## 未发布（#20 防丢方案：断连报警内置模块）
+
+RSSI 防丢在 M0 已判死：经典蓝牙 RFCOMM 连接态拿不到对端 RSSI，`readRemoteRssi()` 只对 LE 有效，BLE 扫描在息屏/后台又被厂商限流。所以本轮不写测距代码，也不定义 `/prox/rssi`，而是把「防丢」落成一条可观测的三态判定——已连接 / 冷静期内重连 / 冷静期结束仍未重连→报警。按用户要求，开关与全部设置都放进模块自身，宿主只渲染。
+
+### 改动
+
+- 新增 `module/builtin/LostModule.kt`（内置模块 `builtin_lost`「防丢报警」）：
+  - 实现 `DualLinkModule` + `LinkEventAwareModule` + `ModuleSettingAware` + `ModuleSwitchAware`，不画 UI、不发帧、不定义帧路由（除 `ping` 自检），因为防丢是单机自省功能，对端既不需要知道也不需要能让你别报警。
+  - 声明七个设置：`断连报警`（总开关）、`冷静期`（0/10/20/30/60 秒，默认 20）、`报警次数`（1/3/5，默认 3，间隔 15 秒）、`提醒方式`（见下文「提醒模式」）、`响铃时长（每次）`（3/6/10 秒，默认 6）、`震动强度`（轻/标准/强，默认标准）、`只在息屏时报警`（默认开）。
+  - 判定顺序：模块是否停用 → 总开关 → 本机蓝牙是否被关（关了判为用户主动，不报）→ 仅息屏模式下屏幕是否亮着 → 报警。每条拦截都写日志原因，避免「没响」却查不出为什么。
+  - 装载令牌 `loadToken` 自增 + 清空 Handler 队列双保险：`close()` 与断连广播常在同一主线程消息里连着发生，只靠 `removeCallbacks` 会漏掉已入队的那一条。
+  - 配置兜底：冷静期/次数解析失败退回默认档并夹在 `0..300` / `1..10`，不让脏值把冷静期静默变成 0 秒（那等于误报爆发）。
+- `module/builtin/LostAlarm.kt`（新增）：独立渠道 `duallink_lost_alert`，`TYPE_ALARM` 铃声 6 秒 + 三段式强震 + 固定 tag 通知；`silence()` 幂等，重连/停用/关总开关三条路径都会调。
+- `notif/NotifHaptics.kt`：新增 `vibratePattern(ctx, timings, repeat)`，Android 13+ 用 `VibrationAttributes.USAGE_ALARM`，低版本退 `AudioAttributes.USAGE_ALARM`。
+- `module/DualLinkModule.kt`：`LinkEventAwareModule` 新增 `onLinkDisconnected(host, expectedByUser)`，默认实现转发到旧签名——老模块（电量看板）行为完全不变，只有关心断开原因的模块才重写。
+- `module/ModuleRegistry.kt`：`broadcastLinkState(connected, expectedByUser = false)` 转发带因断开；`BUILTIN_FACTORIES` 追加 `{ LostModule }`。
+- `link/LinkHub.kt`：新增 `userStopRequested` 标记 + `markUserStop()` / `clearUserStop()`；`setState` 广播时把「本次断开是否用户主动」带出去，**用完立刻清**——残留下来的话下一次真正的意外断线会被误判成人主动，报警就永远不响。`resetPeerBinding()` 也打标记（解绑是主动行为）。
+- `link/LinkService.kt`：`ACTION_DISCONNECT` 先 `markUserStop()` 再 `close()`（`close()` 同步走 `setState(IDLE)`，标记晚一步就白打）；`ACTION_CONNECT` / `ACTION_LISTEN` 清标记。
+- 未新增依赖，未改只读文件，未改 `AndroidManifest.xml`（报警复用已有通知权限与震动权限），未改 `versionCode/versionName`。
+
+### 为什么主动断开要单独区分
+
+链路层只认「连上/断开」这个结果，分不清是人自己掐的还是手机被拿走走远了。若不区分，每次手动断开都响一次，用户第一件事就是把功能关掉——功能等于白做。
+
+### 验证
+
+- `./gradlew assembleDebug`：`BUILD SUCCESSFUL`（EXIT=0），只有 `NotifHaptics` 既有的 `vibrate(VibrationEffect, AudioAttributes)` deprecation 警告，非本轮引入。
+- 双机覆盖安装（`9e1d07a6` HyperOS、`2edfbb59` ColorOS 17）均 `Success`；模块列表出现「防丢报警 v1.0.0 ｜ 内置 ｜ builtin_lost」。
+- 详情页确认 7 项设置全部由宿主按声明渲染（断连报警 / 冷静期 / 报警次数 / 通知 / 声音 / 震动 / 只在息屏），未声明自定义界面。
+- 自检帧实测：`防丢报警自检：断开报警=开，冷静期=20 秒，报警=3 次，通知=开，声音=开，震动=开，仅息屏=是；通知权限=已授予`。
+- 主动断开实测：日志为 `防丢报警：这次断开由用户主动发起，不报警`，未响铃、未震动——`markUserStop → LinkHub → broadcastLinkState(expectedByUser) → LostModule` 整条链路通。
+- 顺带确认无副作用：`LISTENING → IDLE`（停止监听）不触发断开广播，不会误报。
+- 未做：已连接状态下「意外断连 + 息屏」的正路径真机实测（本轮两端停在监听态，没再拉通链路）；未提交、未推送。
+
+### 补充：提醒方式合并为单一档位
+
+用户反馈「想要震动 / 消息 / 响铃这类提醒模式设置」。原实现是三个独立开关（通知 / 声音 / 震动），能组合出 8 种，但其中大半是没人要的组合，且用户要的是「这个场合该怎么被叫住」，不是自己拼开关。改为一个 CHOICE 加两个细节档：
+
+- `提醒方式`（`lost_mode`）：`响铃 + 震动 + 通知`（默认）/ `响铃 + 震动（不弹通知）` / `仅响铃` / `仅震动` / `仅通知`。
+- `响铃时长（每次）`（`lost_ring_seconds`）：`3秒` / `6秒`（默认）/ `10秒`。原实现写死 6 秒。
+- `震动强度`（`lost_shake`）：`轻`（400ms×2）/ `标准`（700ms×3，默认）/ `强`（1000ms×3）。
+
+实现要点：
+
+- `notifyEnabled` / `soundEnabled` / `vibrateEnabled` 不再各读一个开关，改为由 `remindMode()` 派生：界面上只有一处选择，代码里也只有一处判定，不会出现「界面显示仅震动、旧开关残留还在响铃」的分裂。
+- 旧键 `lost_notify` / `lost_sound` / `lost_vibrate` 不再读取（已落盘的值留在盘上成为死键，不影响行为）；升级后的默认档是「响铃 + 震动 + 通知」，与旧默认行为一致。
+- `remindMode()` 的脏值兜底退回默认档而不是「全关」：防丢报警静默失败等于这个模块不存在。同理 `ringSeconds()` 兜 `1..30`，不允许 0 秒静音。
+- `onSettingChanged(SETTING_MODE)`：报警正在响时改提醒方式，直接 `silence()` + `cancelPending()` + 重置轮次，不在设置回调里重放——报警节奏归 `fireOnce` 管，设置回调只负责别让旧声音留着。
+- `LostAlarm.present(...)` 新增 `ringSeconds` / `vibrateTimings` 两个带默认值的参数，`playAlarmSound(ctx, seconds)` 按时长停表，震动节奏由模块给（开会用的轻震和厚包用的强震不该共用一套时间表）。
+- 未改 `AndroidManifest.xml`、未新增权限、未改版本号。
+
+验证：`./gradlew assembleDebug` 通过，双机（`9e1d07a6` / `2edfbb59`）覆盖安装均 `Success`；详情页确认渲染出「提醒方式（5 档）/ 响铃时长（3·6·10 秒）/ 震动强度（轻/标准/强）」三项；实测点「仅震动」落盘为 `module_setting/builtin_lost/lost_mode = 仅震动`，点回默认档落盘为 `响铃 + 震动 + 通知`，CHOICE 写入路径通。
+
+
+## 缺陷修复：二级页（模块详情/说明/白名单/引导）慢速轻扫不滚动（2026-12-16，未提交）
+
+#19 的 UI 改造给二级页套了 `ExpandablePage` 容器，容器根节点用一段 `pointerInput` 无条件 `consume()` 所有指针事件，目的是动画期间不让触摸穿到下层页。副作用是**展开完成后它依然在吃事件**：父节点在 Main pass 的消费抢在页内 `verticalScroll` 完成 touch slop 判定之前，慢速滑动时首帧位移追不上 slop，拖拽当场被判成已消费并取消 —— 表现就是二级页上轻轻一扫纹丝不动，非得甩一下才滚得动。
+
+### 根因（真机手势取证）
+
+同一位置、同一距离（300px），只改速度：
+
+| 手势 | 修复前 | 修复后 |
+| --- | --- | --- |
+| 300px / 500ms（慢扫） | 位移 0（连测两次都不动） | 313 / 308 / 307 |
+| 300px / 100ms（快甩） | 位移生效 | 生效 |
+
+对照：同机型主页（不套 `ExpandablePage`）300px / 500ms 位移 302，一次即动 —— 排除输入注入与设备本身，锁定容器。
+
+`gfxinfo framestats` 逐帧统计无掉帧（最大帧 12.8ms，120 帧里没有 >16.6ms 的帧），说明这是手势被吞，不是渲染卡。
+
+### 改动
+
+`MainActivity.kt` `ExpandablePage`：`consume()` 加条件 —— 只在 `progress.value < 0.999f`（容器尚未铺满，即展开/回缩动画期间）吃事件；铺满后一律放手，交给页内滚动与点击。动画终值由 `Animatable.animateTo(target = 1f)` 精确落在 1f，拦截不会残留。
+
+### 验证
+
+- `./gradlew assembleDebug`：`BUILD SUCCESSFUL in 10s`；双机覆盖安装均 `Success`。
+- 两台（PJZ110 / Note 12 Turbo）模块详情页：慢扫 300px 三次位移 313 / 308 / 307；上下双向 200px / 600ms 位移 191 / 190，跟手；返回与点击正常。
+- 全局排查 `.consume()` 仅此一处；模块说明、通知白名单、启动引导共用同一容器，一并修复。
+
+### 边界
+
+- 容器铺满后不再兜底吃触摸：底部 80dp 悬浮胶囊空白区理论上可能把点击透给下层页（内容区整屏覆盖不受影响），实测未见误触，若后续出现再单点处理。
+- 本次只改宿主容器，未动任何模块与 `AndroidManifest.xml`。
+- 未提交、未推送。

@@ -71,6 +71,51 @@ object NotifHaptics {
         }
     }
 
+    /**
+     * 触发一段震动节奏（#20 防丢报警用）。
+     *
+     * 与 [vibrateOnce] 同一套 usage 约定，只是把 `createOneShot` 换成 `createWaveform`：
+     * 丢手机时手机多半在包里或隔着房间，一次短震摸不出来，需要三段式「震-停-震」。
+     *
+     * @param timings 交替表示「静默时长, 震动时长, 静默时长, …」，单位毫秒，首项通常为 0
+     * @param repeat 从 timings 的第几项开始循环；-1 表示只播一遍
+     */
+    fun vibratePattern(ctx: Context, timings: LongArray, repeat: Int = -1) {
+        if (timings.isEmpty()) return
+        try {
+            val vibrator = resolveVibrator(ctx) ?: run {
+                Log.w(TAG, "no vibrator on this device, skip haptics")
+                return
+            }
+            if (!vibrator.hasVibrator()) {
+                Log.w(TAG, "vibrator reported hasVibrator=false, skip haptics")
+                return
+            }
+            val effect = VibrationEffect.createWaveform(timings, repeat)
+            // usage 必须显式声明 NOTIFICATION/ALARM：默认按 TOUCH 处理会被系统触感开关吞掉
+            when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
+                    vibrator.vibrate(
+                        effect,
+                        VibrationAttributes.createForUsage(VibrationAttributes.USAGE_ALARM),
+                    )
+                }
+                else -> {
+                    vibrator.vibrate(
+                        effect,
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ALARM)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build(),
+                    )
+                }
+            }
+            Log.i(TAG, "vibrate pattern ok, steps=${timings.size}, repeat=$repeat")
+        } catch (e: Exception) {
+            Log.w(TAG, "vibrate pattern failed: ${e.javaClass.simpleName}: ${e.message}")
+        }
+    }
+
     private fun resolveVibrator(ctx: Context): Vibrator? {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             ctx.getSystemService(VibratorManager::class.java)?.defaultVibrator
