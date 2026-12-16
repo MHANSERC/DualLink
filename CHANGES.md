@@ -1402,3 +1402,36 @@ ColorOS 17 上则连写入都被 AppOps 静默拦下。两条系统门（`op=30`
 - 本机自己也在播放时，会出现「本机媒体卡 + 镜像媒体卡」两张，暂未做互斥开关。
 - ColorOS 侧胶囊当前由系统按标准媒体通知渲染，未做展开态的自定义文案，也未申请流体云模板。
 - 未提交、未推送。
+
+## 未发布（#25 音量相对 ±1 档）
+
+音乐面板加「−1 / +1」按档调节：调的是对端系统的媒体音量档位，等价于在对端按一下音量键（耳机线控同一条系统路径），每次正好一格。
+
+### 为什么另开动作而不是复用 SET_VOLUME
+
+百分比是跨机型唯一有意义的单位，但落到档位必须四舍五入，两端档位数还不同：15 档机上 `100/15` 取整成 6%，连按 15 次也到不了顶；160 个内部索引的平板上「一格」约 0.6%，用百分比根本表达不出来。所以「相对一格」不能由 UI 算 `当前百分比 + 100/max` 后发绝对命令，必须让对端自己走 `AudioManager.adjustStreamVolume(STREAM_MUSIC, ADJUST_RAISE/ADJUST_LOWER, 0)`。
+
+### 改动
+
+- `core-proto/.../MediaPayload.kt`：`MediaAction` 新增 `VOL_UP`、`VOL_DOWN`；`MediaCmd.value` 语义按动作区分（`SET_VOLUME` 是百分比，`VOL_UP/VOL_DOWN` 是档数）；新增 `isVolume`（三个音量动作都命中，替代到处写 `== SET_VOLUME`）与 `isStep`（是否按档）。
+- `media/MediaBridge.kt`：
+  - 新增 `adjustVolumeSteps(ctx, steps)`：正数上调、负数下调，逐个 `adjustStreamVolume(..., 0)`（**不带** `FLAG_SHOW_UI`，不在对端屏幕弹音量条）；档数夹在 `MAX_VOLUME_STEPS = 5`；0 档直接返回 false；已在顶/底时系统不报错、音量不变，仍返回 true（与按到头的音量键手感一致，UI 以回推的 `vol` 为准）。
+  - `exec()` 的拦截条件从 `== SET_VOLUME` 改为 `isVolume`；`when (action)` 补上两个新分支，保持穷尽。
+- `link/LinkHub.kt`：
+  - `handleIncomingMediaCmd` 按动作三分流：`SET_VOLUME → setVolumePercent`，`VOL_UP/VOL_DOWN → adjustVolumeSteps`（档数 ≤0 或未带时按 1 档，方向只由动作决定，不信报文里的正负号），其余 `exec`。
+  - `sendMediaCmd` 对 `isStep` 的 `value` 做一次归一（≤0 → 1），避免让对端猜缺省值；日志区分「对端 x%」与「对端 VOL_UP n 档」。
+- `MainActivity.kt`：音量标题行右侧加「−1 / +1」两个 `FilledTonalButton`，与滑块共用同一个 `canSetVolume`（已连接且方向允许才可点）。
+- 未新增依赖，未改只读文件，未改 `versionCode/versionName`。
+
+### 向后兼容
+
+旧版本（v1.1-beta9）对端收到 `VOL_UP/VOL_DOWN` 时，`MediaCmd.fromJson` 会抛 `未知媒体动作`，被 `routeMediaCmd` 的 `runCatching` 接住并记一条「媒体指令解析失败」，**不会断链、不会崩**，表现为旧端点了没反应。反向（旧端 → 新端）不受影响。
+
+### 验证
+
+- `./gradlew assembleDebug`：`BUILD SUCCESSFUL`（EXIT=0）。
+- 双机覆盖安装同一 `app-debug.apk`：`9e1d07a6`（2605EPN8EC / HyperOS，本机 SECONDARY）与 `2edfbb59`（MediaPad C5），链路已连接、方向「双向」。
+- 按档调节（实测对端 `STREAM_MUSIC` 内部索引 0..160）：对端 0% 时连点 `+1` 两次 → `dumpsys` 音量 0 → 10 → 20；连点 `−1` 两次 → 20 → 10 → 0，日志两端对齐（`→ 发出音量指令：对端 VOL_UP 1 档` / `媒体音量相对 -1 档：20 → 10/160`）。
+- 边界：已在最低档（0）再点 `−1`，音量保持 0，日志 `0 → 0/160`，`ok=true`，无异常。
+- 回推：`+1` 后本机标题与滑块同步刷新为「对端音量 6%」（10/160 四舍五入），说明 `/media/state` 回推链路正常。
+- 未提交、未推送。

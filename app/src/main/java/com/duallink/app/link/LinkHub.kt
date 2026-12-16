@@ -928,17 +928,24 @@ object LinkHub {
         }
         // 音量单独走系统音频流：它不需要有活动播放会话（没在放歌也能先调好音量），
         // 也不能走 transportControls —— 那上面没有「设某个绝对值」的接口。
-        val isVolume = cmd.action == MediaAction.SET_VOLUME
-        val ok = if (isVolume) {
-            MediaBridge.setVolumePercent(ctx, cmd.value)
-        } else {
-            MediaBridge.exec(cmd.action)
+        // 绝对音量（SET_VOLUME，百分比）与相对音量（VOL_UP/VOL_DOWN，档数）分两条路：
+        // 前者跨机型对齐百分比，后者等价于在对端按一下音量键。
+        val isVolume = cmd.action.isVolume
+        val ok = when (cmd.action) {
+            MediaAction.SET_VOLUME -> MediaBridge.setVolumePercent(ctx, cmd.value)
+            // 档数缺省/非法（≤0）按 1 档；方向由动作决定，不信报文里的正负号
+            MediaAction.VOL_UP -> MediaBridge.adjustVolumeSteps(ctx, if (cmd.value <= 0) 1 else cmd.value)
+            MediaAction.VOL_DOWN -> MediaBridge.adjustVolumeSteps(ctx, if (cmd.value <= 0) -1 else -cmd.value)
+            else -> MediaBridge.exec(cmd.action)
         }
         log(
             when {
-                ok && isVolume -> "← 执行远端指令 ${cmd.action}（${cmd.value}%）"
+                ok && cmd.action == MediaAction.SET_VOLUME -> "← 执行远端指令 ${cmd.action}（${cmd.value}%）"
+                ok && cmd.action.isStep -> "← 执行远端指令 ${cmd.action}（${kotlin.math.abs(cmd.value)} 档）"
                 ok -> "← 执行远端指令 ${cmd.action}"
-                isVolume -> "← 远端音量指令 ${cmd.value}% 无效：本机音频服务不可用或音量被固定"
+                cmd.action == MediaAction.SET_VOLUME ->
+                    "← 远端音量指令 ${cmd.value}% 无效：本机音频服务不可用或音量被固定"
+                isVolume -> "← 远端音量指令 ${cmd.action} 无效：本机音频服务不可用或音量被固定"
                 else -> "← 远端指令 ${cmd.action} 无效：本机没有正在播放的会话"
             }
         )
@@ -976,9 +983,11 @@ object LinkHub {
     }
 
     /**
-     * 本机去控制对端的播放（UI 上的 ⏮ ⏯ ⏭），或调对端音量（[MediaAction.SET_VOLUME] + [value]）。
+     * 本机去控制对端的播放（UI 上的 ⏮ ⏯ ⏭），或调对端音量
+     * （[MediaAction.SET_VOLUME] + 百分比，[MediaAction.VOL_UP] / [MediaAction.VOL_DOWN] + 档数）。
      *
-     * @param value 只有 SET_VOLUME 用：目标音量百分比 0..100
+     * @param value SET_VOLUME 用：目标音量百分比 0..100；
+     *              VOL_UP / VOL_DOWN 用：档数，缺省或 ≤0 一律按 1 档
      * @return false 表示没发出去（未连接 / 未开启 / 方向不允许），UI 应给出提示而不是静默失败
      */
     fun sendMediaCmd(ctx: Context, action: MediaAction, value: Int = -1): Boolean {
@@ -994,12 +1003,18 @@ object LinkHub {
             log("音乐控制未开启或方向不允许（本机不能控制对端）")
             return false
         }
+        // 相对音量的 value 是「档数」而非百分比：默认 -1 属于「不传」，这里归一为 1 档，
+        // 免得对端还要替我们猜一次缺省值
+        val arg = if (action.isStep) (if (value <= 0) 1 else value) else value
         session?.sendText(
             Paths.MEDIA_CMD,
-            MediaCmd(action, System.currentTimeMillis(), value).toJson()
+            MediaCmd(action, System.currentTimeMillis(), arg).toJson()
         )
-        if (action == MediaAction.SET_VOLUME) log("→ 发出音量指令：对端 $value%")
-        else log("→ 发出媒体指令 $action")
+        when {
+            action == MediaAction.SET_VOLUME -> log("→ 发出音量指令：对端 $arg%")
+            action.isStep -> log("→ 发出音量指令：对端 ${action.name} $arg 档")
+            else -> log("→ 发出媒体指令 $action")
+        }
         return true
     }
 

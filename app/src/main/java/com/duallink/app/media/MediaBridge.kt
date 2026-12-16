@@ -57,6 +57,14 @@ object MediaBridge {
     /** 最多在多少个候选会话上重试同一条指令。 */
     private const val MAX_CANDIDATES = 3
 
+    /**
+     * 单次相对音量最多走几档。
+     *
+     * 协议里档数是可带的参数，但一次报文跳十档没有任何体感意义（系统音量键长按也只是连续发单档），
+     * 更大的值更可能是两端版本口径不一致或报文被改，夹住比照做安全。
+     */
+    private const val MAX_VOLUME_STEPS = 5
+
     /** 状态变化回调（元数据或播放态变了才触发，位置变化不触发）。 */
     @Volatile
     var onStateChanged: ((MediaState) -> Unit)? = null
@@ -330,9 +338,9 @@ object MediaBridge {
      * PAUSE 一律无条件 `pause()`，不以任何状态判断为前提。
      */
     fun exec(action: MediaAction): Boolean {
-        // 音量不走 transportControls（它没有「设绝对音量」的接口）——见 setVolumePercent
-        if (action == MediaAction.SET_VOLUME) {
-            Log.w(TAG, "收到 SET_VOLUME 不能走 transportControls，应由 setVolumePercent 处理")
+        // 音量不走 transportControls（它没有「设绝对音量」的接口）——见 setVolumePercent / adjustVolumeSteps
+        if (action.isVolume) {
+            Log.w(TAG, "收到 $action 不能走 transportControls，应由音量专用入口处理")
             return false
         }
         val list = candidateList()
@@ -413,8 +421,9 @@ object MediaBridge {
                 MediaAction.NEXT -> tc.skipToNext()
                 MediaAction.PREV -> tc.skipToPrevious()
                 MediaAction.STOP -> tc.stop()
-                // 兜底分支：上面已把 TOGGLE 解析成 PAUSE/PLAY，不会走到这里
-                MediaAction.TOGGLE, MediaAction.SET_VOLUME -> return
+                // 兜底分支：上面已把 TOGGLE 解析成 PAUSE/PLAY，音量类动作被 isVolume 提前拦掉，都不会走到这里
+                MediaAction.TOGGLE, MediaAction.SET_VOLUME,
+                MediaAction.VOL_UP, MediaAction.VOL_DOWN -> return
             }
             Log.i(TAG, "执行 $action → $pkg（候选 ${index + 1}/$limit）")
         } catch (t: Throwable) {
@@ -548,6 +557,51 @@ object MediaBridge {
             false
         } catch (t: Throwable) {
             Log.w(TAG, "设置媒体音量失败：${t.javaClass.simpleName}: ${t.message}")
+            false
+        }
+    }
+
+    /**
+     * 把本机媒体音量**相对**调 [steps] 档（正数加、负数减）。是 #25「音量 ±1 档」的落点。
+     *
+     * ## 为什么不用 [setVolumePercent] 算「当前 + 一格」
+     *
+     * 百分比是跨机型唯一有意义的单位，但落到档位必须四舍五入：15 档机上 `100/15` 取整成 6%，
+     * 连按 15 次也到不了顶；反过来 25 档机上「一格」是 4%，用百分比表达会跳格或纹丝不动。
+     * 这里直接调 `adjustStreamVolume`，与用户按耳机线控音量键、按机身音量键是**同一条系统路径**，
+     * 因此每次都是正好一格，也不受播放器质量影响。
+     *
+     * ## 为什么不带 FLAG_SHOW_UI
+     *
+     * 带 UI 标志会让对端屏幕因远端调音亮起系统音量条；远端操作不该在别人屏幕上叠加系统弹窗。
+     *
+     * @param steps 正数上调、负数下调；绝对值超过 [MAX_VOLUME_STEPS] 会被夹住，0 直接返回 false
+     * @return false = 一档都没调成（无音频服务 / 音量被固定 / 缺 MODIFY_AUDIO_SETTINGS）。
+     *         已经在顶或底时系统不报错但音量不变，这里仍返回 true —— 与系统音量键按到头的手感一致，
+     *         对端 UI 以回推的 `vol` 为准即可。
+     */
+    fun adjustVolumeSteps(ctx: Context, steps: Int): Boolean {
+        val count = steps.coerceIn(-MAX_VOLUME_STEPS, MAX_VOLUME_STEPS)
+        if (count == 0) {
+            Log.w(TAG, "相对音量的档数为 0，忽略")
+            return false
+        }
+        val am = ctx.getSystemService(AudioManager::class.java) ?: return false
+        val direction = if (count > 0) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
+        return try {
+            val before = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            repeat(kotlin.math.abs(count)) {
+                am.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, 0)
+            }
+            val after = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            Log.i(TAG, "媒体音量相对 ${count} 档：$before → $after/$max")
+            true
+        } catch (e: SecurityException) {
+            Log.w(TAG, "相对调节媒体音量被拒（缺 MODIFY_AUDIO_SETTINGS 或音量被固定）：${e.message}")
+            false
+        } catch (t: Throwable) {
+            Log.w(TAG, "相对调节媒体音量失败：${t.javaClass.simpleName}: ${t.message}")
             false
         }
     }

@@ -1117,19 +1117,38 @@ fun MirrorScreen(
                 // 音量：调的是**对端手机的媒体音量**（系统音频流），不是播放器内部的音量条。
                 // 只在拖动结束时发命令 —— 拖动中每帧都发会把链路打满，而系统音量档位本来就很粗，
                 // 中间态没有意义。没有活动播放会话也能调（先把对端音量摆好再放歌是常见操作）。
-                Text(
-                    if (peerMediaState.vol < 0) "对端音量（对端尚未上报）"
-                    else "对端音量 ${peerMediaState.vol}%",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                val canSetVolume = linkState == LinkState.CONNECTED &&
+                    mayControlPeer(myRole, mediaOn, mP2s, mS2p)
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        if (peerMediaState.vol < 0) "对端音量（对端尚未上报）"
+                        else "对端音量 ${peerMediaState.vol}%",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    // ±1 档：和耳机线控走同一条系统音频流，每次正好一格。
+                    // 为什么滑块之外还要这一组 —— 滑块是百分比、落到档位要四舍五入，
+                    // 只想「轻一点」时拖滑块常常一下跳两格，按档微调才是音量键的手感。
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilledTonalButton(
+                            onClick = { LinkHub.sendMediaCmd(ctx, MediaAction.VOL_DOWN) },
+                            enabled = canSetVolume
+                        ) { Text("−1") }
+                        FilledTonalButton(
+                            onClick = { LinkHub.sendMediaCmd(ctx, MediaAction.VOL_UP) },
+                            enabled = canSetVolume
+                        ) { Text("+1") }
+                    }
+                }
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val canSetVolume = linkState == LinkState.CONNECTED &&
-                        mayControlPeer(myRole, mediaOn, mP2s, mS2p)
                     Icon(
                         painter = painterResource(R.drawable.ic_volume_down),
                         contentDescription = null,
