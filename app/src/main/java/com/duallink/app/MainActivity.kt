@@ -182,8 +182,13 @@ import com.duallink.app.ui.components.SegmentedChoiceRow
 import com.duallink.app.ui.components.StatusTag
 import com.duallink.app.ui.components.TagTone
 import com.duallink.app.ui.StartPermissionScreen
+import com.duallink.app.ui.theme.ArtState
 import com.duallink.app.ui.theme.DualLinkTheme
+import com.duallink.app.ui.theme.EnergyMark
+import com.duallink.app.ui.theme.LocalArt
+import com.duallink.app.ui.theme.LocalEnergy
 import com.duallink.app.ui.theme.Spacing
+import com.duallink.app.ui.theme.energyAmbient
 import com.duallink.proto.MediaAction
 import com.duallink.proto.MediaState
 import kotlinx.coroutines.delay
@@ -232,6 +237,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         LinkHub.init(this)
+        // 美术模块的开关在盘上（模块注册表 + Prefs），这里读一次变成可观察状态，
+        // 之后用户在模块页拨开关会经 ArtModule 回调实时推过来。必须排在 LinkHub.init 之后：
+        // 注册表里的内置模块是那时才登记的。
+        ArtState.load(this)
         handleDebugInject(intent)
         setContent {
             DualLinkTheme {
@@ -272,6 +281,8 @@ class MainActivity : ComponentActivity() {
                             Modifier
                                 .fillMaxSize()
                                 .background(MaterialTheme.colorScheme.background)
+                                // 美术模块开启时在底色上叠一层极淡的环境光；关闭时这个修饰符什么都不做
+                                .energyAmbient()
                         ) {
                             if (!started) {
                                 StartPermissionScreen(
@@ -632,7 +643,16 @@ fun MirrorScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("DualLink · M0", style = MaterialTheme.typography.titleLarge)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Spacing.iconText)
+            ) {
+                // 美术模块开启时在标题前放一枚 energy 标记：两片半透明面交叠，交汇处点亮出第三色
+                if (LocalArt.current.enabled) {
+                    EnergyMark()
+                }
+                Text("DualLink · M0", style = MaterialTheme.typography.titleLarge)
+            }
             // 顶部状态胶囊（方案 §6.3「App 名 + 连接状态胶囊」）：energy 只点亮这一处
             LinkStatusPill(state = linkState, label = stateText(linkState))
         }
@@ -1625,11 +1645,22 @@ private fun FloatingPillNavBar(
 
     // 胶囊底不用 Surface：它会把内容裁到胶囊轮廓里，滑块冲过边缘时会被切掉一半。
     // 阴影的 clip 也要关掉，滑块才能完整地弹到胶囊外面
+    val art = LocalArt.current
+    val energy = LocalEnergy.current
     val capsuleShape = RoundedCornerShape(percent = 50)
     Box(
         modifier = modifier
             .shadow(elevation = 6.dp, shape = capsuleShape, clip = false)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh, capsuleShape)
+            .background(
+                // 美术模块开启：胶囊改成半透明层。底栏是浮在滚动内容上面的，
+                // 透明度收得很高——内容从底下透出来会跟底栏自己的图标文字打架
+                if (art.enabled) {
+                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                },
+                capsuleShape,
+            )
     ) {
         Box(
             modifier = Modifier
@@ -1716,6 +1747,14 @@ private fun FloatingPillNavBar(
                         .graphicsLayer { scaleX = indicatorScale; scaleY = indicatorScale }
                         .clip(RoundedCornerShape(percent = 50))
                         .background(MaterialTheme.colorScheme.secondaryContainer)
+                        // 美术模块开启：选中底上再叠一层极淡的 energy 色，滑块像把底色「点亮」了一格
+                        .then(
+                            if (art.enabled && art.glow) {
+                                Modifier.background(energy.primary.copy(alpha = 0.16f))
+                            } else {
+                                Modifier
+                            }
+                        )
                 )
             }
             Row {

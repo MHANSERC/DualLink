@@ -9,6 +9,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -34,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -44,6 +46,8 @@ import androidx.compose.ui.unit.dp
 import com.duallink.app.R
 import com.duallink.app.model.Role
 import com.duallink.app.ui.theme.DualLinkTheme
+import com.duallink.app.ui.theme.LocalArt
+import com.duallink.app.ui.theme.LocalEnergy
 
 /**
  * energy 主按钮：primary → tertiary 渐变容器。
@@ -51,6 +55,10 @@ import com.duallink.app.ui.theme.DualLinkTheme
  * 全屏只允许两处（「连接」与「播放/暂停」），对应设计参考里「能量只在真正有用时出现」；
  * 两色交汇处自然出第三色，就是文中说的「1 + 1 = 3」。
  * 禁用态退回 M3 标准禁用外观（onSurface 12% 容器 + 38% 文字），不保留渐变。
+ *
+ * 美术模块开启且「能量发光」打开时，按钮外沿再加一圈发光描边与一层同色投影：
+ * 描边走「主能量色 → 交汇第三色 → 第二能量色」，发光只落在按钮外沿，
+ * 容器与文字仍是原来的角色色，对比度不受影响。
  */
 @Composable
 private fun EnergyButton(
@@ -62,6 +70,9 @@ private fun EnergyButton(
     content: @Composable RowScope.() -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val art = LocalArt.current
+    val energy = LocalEnergy.current
+    val glowing = art.enabled && art.glow && enabled
     val container: Brush = if (enabled) {
         Brush.linearGradient(listOf(scheme.primary, scheme.tertiary))
     } else {
@@ -78,7 +89,22 @@ private fun EnergyButton(
             disabledContentColor = scheme.onSurface.copy(alpha = 0.38f),
         ),
         contentPadding = contentPadding,
-        modifier = modifier.background(container, shape),
+        modifier = modifier
+            .then(
+                if (glowing) {
+                    Modifier.shadow(
+                        elevation = 10.dp,
+                        shape = shape,
+                        clip = false,
+                        ambientColor = energy.primary,
+                        spotColor = energy.primary,
+                    )
+                } else {
+                    Modifier
+                }
+            )
+            .background(container, shape)
+            .then(if (glowing) Modifier.border(1.5.dp, energy.rimBrush(), shape) else Modifier),
         content = content,
     )
 }
