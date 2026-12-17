@@ -1,6 +1,12 @@
 package com.duallink.app.ui.theme
 
 import android.content.res.Configuration
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,22 +20,35 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.random.Random
 
 /**
  * energy 色板：从当前配色里派生出的三个「发光色」。
@@ -166,6 +185,214 @@ fun Modifier.energyAmbient(): Modifier {
 }
 
 /**
+ * 能量律动边框：贴着形状边线向内晕开的一圈柔光。
+ *
+ * 指导里 energy 是把看不见的运算变成看得见的存在：充电是在进能量，播放是在出能量，
+ * 两者都是「此刻正在进行」，所以共用同一套律动，而不是各画各的。
+ * 光只贴着边线——最亮在边线上，往里很快淡到没有，内容区中间不发光。
+ * 律动是随机小面积起伏，不是整圈一闪一闪：边线上隔一段就有小块的光此起彼伏，
+ * 每一团都是慢慢鼓起来、慢慢落下去，像呼吸一样；底下垫一层很淡的底光，边线始终看得见。
+ *
+ * - [active] 为 false、美术模块关闭或「能量发光」关掉时原样返回，不留任何绘制；
+ * - 动画值只在绘制阶段读（drawWithContent），每帧不触发重组；
+ * - 预渲染的隐藏页不该空转动画：调用方要把「页面此刻看得见」并进 [active] 再传进来。
+ *
+ * @param shape 边线形状，必须与元素本身的形状一致，否则光会画到元素外面去
+ * @param strength 亮度倍数；同一屏里有多处律动时，用它分主次
+ * @param weight 按边线上该点的横向位置给亮度加权（0 左缘 ~ 1 右缘）：
+ *   想让某一侧起伏更足，就给那一侧更大的值
+ */
+@Composable
+fun Modifier.energyBorder(
+    active: Boolean,
+    shape: Shape,
+    strength: Float = 1f,
+    weight: (Float) -> Float = { 1f },
+): Modifier {
+    val art = LocalArt.current
+    if (!active || !art.enabled || !art.glow) return this
+    // 柔光用同色相的鲜亮中明度色：发光色本身偏浅，铺开后只剩一片灰白，出不来参考图里那种通透的蓝
+    val glowColor = MaterialTheme.colorScheme.primary.vivid(lightness = 0.62f, saturationBoost = 1.7f)
+    // 每个元素实例一组固定的随机初相：光团先出现在哪各不相同，重组时不会换一套
+    val seeds = remember { FloatArray(3) { Random.nextFloat() } }
+    val edge = remember { EdgeCache() }
+    // 所有光斑共用一张柔光贴图：圆心最亮，往外按固定的曲线淡到没有
+    val glowRadius = with(LocalDensity.current) { GlowRadius.toPx() }
+    val glowBrush = remember(glowColor, glowRadius) {
+        Brush.radialGradient(
+            colorStops = arrayOf(
+                0f to glowColor,
+                0.25f to glowColor.copy(alpha = 0.72f),
+                0.5f to glowColor.copy(alpha = 0.38f),
+                0.75f to glowColor.copy(alpha = 0.12f),
+                1f to Color.Transparent,
+            ),
+            center = Offset.Zero,
+            radius = glowRadius,
+        )
+    }
+    // 相位匀速走完一圈后从头再来；每个色标的起伏快慢都是整数倍，循环处接得上
+    val phase by rememberInfiniteTransition(label = "energy-pulse").animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = FlickerCycleMillis, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "energy-pulse-phase",
+    )
+    return this.drawWithContent {
+        drawContent()
+        val outline = shape.createOutline(size, layoutDirection, this)
+        // 光斑圆心落在边线上、外侧那一半裁掉：只留贴着边线往里晕开的那一半
+        clipPath(outline.toPath()) {
+            edge.of(size, outline)
+            for (j in 0 until FlickerStops) {
+                val along = j.toFloat() / FlickerStops
+                // 三路波叠出每一处的亮度：两路反向的慢波决定「哪一处会亮」，
+                // 一路稍快的细波让各处快慢不那么整齐
+                val waveA = sin(TwoPi * (WaveACount * along - WaveASpeed * phase) + seeds[0])
+                val waveB = sin(TwoPi * (WaveBCount * along + WaveBSpeed * phase) + seeds[1])
+                val waveC = sin(TwoPi * (WaveCCount * along - WaveCSpeed * phase) + seeds[2])
+                val noise = 0.5f + 0.5f * (0.5f * waveA + 0.3f * waveB + 0.2f * waveC)
+                // 亮度在噪声的 0.45~0.9 之间平滑过渡：出现和消失都是慢慢鼓起来、慢慢落下去
+                val patch = smoothstep(0.45f, 0.9f, noise)
+                val level = weight(edge.across[j]) * (FlickerBase + (1f - FlickerBase) * patch)
+                if (level < 0.01f) continue
+                // 每一处是一颗圆心在边线上的柔光球：往哪个方向都是平滑淡出，没有棱线
+                val point = edge.points[j]
+                translate(left = point.x, top = point.y) {
+                    drawCircle(
+                        brush = glowBrush,
+                        radius = glowRadius,
+                        center = Offset.Zero,
+                        alpha = (BlobAlpha * level * strength).coerceAtMost(1f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 单颗光斑的半径：圆心在边线上，所以往里晕进去的深度就是它。 */
+private val GlowRadius = 22.dp
+
+/** 单颗光斑圆心处的透明度。相邻几颗叠在一起，边线上累计约六七成亮度。 */
+private const val BlobAlpha = 0.5f
+
+/** 形状轮廓转成路径，用来把发光裁在形状以内。 */
+private fun Outline.toPath(): Path = when (this) {
+    is Outline.Rounded -> Path().apply { addRoundRect(roundRect) }
+    is Outline.Rectangle -> Path().apply { addRect(rect) }
+    is Outline.Generic -> path
+}
+
+/** 沿边线分多少段各自起伏。 */
+private const val FlickerStops = 96
+
+/** 相位走完一圈的时间；波的快慢都是整数倍，所以循环处接得上。 */
+private const val FlickerCycleMillis = 6000
+
+/** 底光占满亮度的比例：没有哪一块亮起来时，边线也留一层很淡的光。 */
+private const val FlickerBase = 0.2f
+
+/** 一整圈（弧度）。 */
+private const val TwoPi = 6.2831855f
+
+// 三路波：A、B 反向慢行，决定光团出现在哪；C 稍快，让各处快慢不那么整齐。
+// 波数与快慢都是整数，绕一圈回到起点时接得上。
+private const val WaveACount = 3f
+private const val WaveASpeed = 1f
+private const val WaveBCount = 5f
+private const val WaveBSpeed = 1f
+private const val WaveCCount = 2f
+private const val WaveCSpeed = 2f
+
+/**
+ * 边线采样点：沿边线等弧长取一圈光斑圆心，并记下每个圆心横向落在哪。
+ *
+ * 按弧长取点，光斑在四条边上才一样大。结果按尺寸缓存，尺寸不变就不再算。
+ */
+private class EdgeCache {
+    private var key: Size? = null
+
+    /** 沿边线等弧长分布的一圈光斑圆心。 */
+    var points = Array(0) { Offset.Zero }
+        private set
+
+    /** 每个圆心横向落在哪，0 左缘 ~ 1 右缘。 */
+    var across = FloatArray(0)
+        private set
+
+    fun of(size: Size, outline: Outline): EdgeCache {
+        if (key != size || points.size != FlickerStops) {
+            key = size
+            // 非圆角形状按外接矩形取点：光反正裁在形状以内，位置差不了多少
+            val rect = (outline as? Outline.Rounded)?.roundRect
+                ?: RoundRect(0f, 0f, size.width, size.height, CornerRadius.Zero)
+            points = Array(FlickerStops) { j -> roundedRectPoint(rect, j.toFloat() / FlickerStops) }
+            across = FloatArray(FlickerStops) { j -> (points[j].x / size.width).coerceIn(0f, 1f) }
+        }
+        return this
+    }
+}
+
+/** 圆角矩形边线上弧长占比 [along] 处的点：从右缘正中出发，顺时针走。 */
+private fun roundedRectPoint(rect: RoundRect, along: Float): Offset {
+    val tl = rect.topLeftCornerRadius.x
+    val tr = rect.topRightCornerRadius.x
+    val br = rect.bottomRightCornerRadius.x
+    val bl = rect.bottomLeftCornerRadius.x
+    val quarter = TwoPi / 4f
+    val rightLen = (rect.height - tr - br).coerceAtLeast(0f)
+    val bottomLen = (rect.width - bl - br).coerceAtLeast(0f)
+    val leftLen = (rect.height - tl - bl).coerceAtLeast(0f)
+    val topLen = (rect.width - tl - tr).coerceAtLeast(0f)
+    val arcBr = quarter * br
+    val arcBl = quarter * bl
+    val arcTl = quarter * tl
+    val arcTr = quarter * tr
+    var rest = along * (rightLen + bottomLen + leftLen + topLen + arcBr + arcBl + arcTl + arcTr)
+
+    val rightHalf = rightLen / 2f
+    if (rest <= rightHalf) return Offset(rect.right, rect.top + rect.height / 2f + rest)
+    rest -= rightHalf
+    if (arcBr > 0f && rest <= arcBr) {
+        val a = rest / br
+        return Offset(rect.right - br + br * cos(a), rect.bottom - br + br * sin(a))
+    }
+    rest -= arcBr
+    if (rest <= bottomLen) return Offset(rect.right - br - rest, rect.bottom)
+    rest -= bottomLen
+    if (arcBl > 0f && rest <= arcBl) {
+        val a = rest / bl
+        return Offset(rect.left + bl - bl * sin(a), rect.bottom - bl + bl * cos(a))
+    }
+    rest -= arcBl
+    if (rest <= leftLen) return Offset(rect.left, rect.bottom - bl - rest)
+    rest -= leftLen
+    if (arcTl > 0f && rest <= arcTl) {
+        val a = rest / tl
+        return Offset(rect.left + tl - tl * cos(a), rect.top + tl - tl * sin(a))
+    }
+    rest -= arcTl
+    if (rest <= topLen) return Offset(rect.left + tl + rest, rect.top)
+    rest -= topLen
+    if (arcTr > 0f && rest <= arcTr) {
+        val a = rest / tr
+        return Offset(rect.right - tr + tr * sin(a), rect.top + tr - tr * cos(a))
+    }
+    rest -= arcTr
+    return Offset(rect.right, rect.top + tr + rest)
+}
+
+/** 把噪声的中间段压平、两头拉顺：只有越过 [from] 的那一截才逐渐亮起来。 */
+private fun smoothstep(from: Float, to: Float, x: Float): Float {
+    val t = ((x - from) / (to - from)).coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
+}
+
+/**
  * energy 标记：两片几何面交叠，交汇处用加色混合点亮出第三种颜色。
  *
  * 指导里图标的原则是「形状先于颜色」与「叠层出第三色」：轮廓要一眼认得出，
@@ -205,9 +432,9 @@ fun EnergyMark(
 }
 
 /** 取同色相的鲜亮中明度色：标记的底面用它，交汇处相加后才不会削成白色。 */
-private fun Color.vivid(lightness: Float = 0.56f): Color {
+private fun Color.vivid(lightness: Float = 0.56f, saturationBoost: Float = 1.35f): Color {
     val hsl = toHslValues()
-    return Color.hsl(hsl[0], (hsl[1] * 1.35f).coerceIn(0f, 1f), lightness)
+    return Color.hsl(hsl[0], (hsl[1] * saturationBoost).coerceIn(0f, 1f), lightness)
 }
 
 /** 预览用：一排色块把 hue-shift 的结果摆出来看。 */

@@ -48,6 +48,7 @@ import com.duallink.app.model.Role
 import com.duallink.app.ui.theme.DualLinkTheme
 import com.duallink.app.ui.theme.LocalArt
 import com.duallink.app.ui.theme.LocalEnergy
+import com.duallink.app.ui.theme.energyBorder
 
 /**
  * energy 主按钮：primary → tertiary 渐变容器。
@@ -59,6 +60,9 @@ import com.duallink.app.ui.theme.LocalEnergy
  * 美术模块开启且「能量发光」打开时，按钮外沿再加一圈发光描边与一层同色投影：
  * 描边走「主能量色 → 交汇第三色 → 第二能量色」，发光只落在按钮外沿，
  * 容器与文字仍是原来的角色色，对比度不受影响。
+ *
+ * [pulsing] 为 true 时（播放中用），这道静态描边换成贴着边线向内晕开的能量律动：
+ * 边线上随机有小块的光此起彼伏，按钮中间不发光。美术模块关闭时它不起作用。
  */
 @Composable
 private fun EnergyButton(
@@ -67,6 +71,7 @@ private fun EnergyButton(
     modifier: Modifier = Modifier,
     shape: Shape = ButtonDefaults.shape,
     contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
+    pulsing: Boolean = false,
     content: @Composable RowScope.() -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -77,6 +82,23 @@ private fun EnergyButton(
         Brush.linearGradient(listOf(scheme.primary, scheme.tertiary))
     } else {
         SolidColor(scheme.onSurface.copy(alpha = 0.12f))
+    }
+    val glowShadow = if (glowing) {
+        Modifier.shadow(
+            elevation = 10.dp,
+            shape = shape,
+            clip = false,
+            ambientColor = energy.primary,
+            spotColor = energy.primary,
+        )
+    } else {
+        Modifier
+    }
+    // 播放中：边线换成向内晕开的律动柔光；没在播放：还是原来那道静态发光描边
+    val rim = when {
+        pulsing && enabled -> Modifier.energyBorder(active = true, shape = shape)
+        glowing -> Modifier.border(1.5.dp, energy.rimBrush(), shape)
+        else -> Modifier
     }
     Button(
         onClick = onClick,
@@ -90,21 +112,9 @@ private fun EnergyButton(
         ),
         contentPadding = contentPadding,
         modifier = modifier
-            .then(
-                if (glowing) {
-                    Modifier.shadow(
-                        elevation = 10.dp,
-                        shape = shape,
-                        clip = false,
-                        ambientColor = energy.primary,
-                        spotColor = energy.primary,
-                    )
-                } else {
-                    Modifier
-                }
-            )
+            .then(glowShadow)
             .background(container, shape)
-            .then(if (glowing) Modifier.border(1.5.dp, energy.rimBrush(), shape) else Modifier),
+            .then(rim),
         content = content,
     )
 }
@@ -211,6 +221,9 @@ fun <T> SegmentedChoiceRow(
  * 形状用 SegmentedButtonDefaults.itemShape 连成一颗胶囊（两端全圆、中间小圆角），
  * 层级靠填充区分：中间填充 primary，两侧 tonal。
  * 播放/暂停的图标与文案随 playing 切换，用快规格 AnimatedContent —— 高频切换不该拖沓。
+ *
+ * [pulsing] 由调用方传入「此刻确实在播放、且页面看得见」：为 true 时中间的播放/暂停按钮
+ * 边线换成贴着边线向内晕开的能量律动（美术模块开启且「能量发光」打开时才画）。
  */
 @Composable
 fun MediaTransportRow(
@@ -219,6 +232,7 @@ fun MediaTransportRow(
     onPrev: () -> Unit,
     onToggle: () -> Unit,
     onNext: () -> Unit,
+    pulsing: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val count = 3
@@ -248,6 +262,7 @@ fun MediaTransportRow(
             enabled = enabled,
             shape = SegmentedButtonDefaults.itemShape(index = 1, count = count),
             contentPadding = padding,
+            pulsing = pulsing,
             modifier = Modifier.weight(1f),
         ) {
             // transitionSpec 不是 @Composable 作用域，spec 必须先在组合里取出来

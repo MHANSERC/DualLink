@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -30,7 +31,9 @@ import androidx.compose.ui.unit.dp
 import com.duallink.app.module.builtin.BatteryModule
 import com.duallink.app.module.builtin.BatterySnapshot
 import com.duallink.app.module.builtin.PeerBattery
+import com.duallink.app.ui.theme.ArtConfig
 import com.duallink.app.ui.theme.DualLinkTheme
+import com.duallink.app.ui.theme.energyBorder
 import kotlinx.coroutines.delay
 
 /**
@@ -76,6 +79,8 @@ fun BatteryBoardCard(
         note = note,
         now = now,
         granted = granted,
+        // 充电律动只在看得见时跑：隐藏页预渲染在组合里，空转动画会白白占帧
+        pulse = visible,
         onRefresh = {
             // 未授权时这一下先补授权再请求：按钮文案写的是「授权并刷新」，
             // 就不能只弹一句「未授权」让用户自己再找地方点第二次。
@@ -99,6 +104,8 @@ fun BatteryBoardCard(
  * @param peer 对端电量与本机收到它的时刻，null 表示对端从未上报
  * @param note 最近一次手动操作的结论，空串表示无话可说
  * @param granted 是否已拿到「读取对端电量」授权
+ * @param pulse 是否允许跑充电律动（页面看得见时才传 true）；美术模块关闭时它不起作用。
+ *   任意一侧在充电时整张卡片的边线都在律动，哪一侧在充电，哪一侧的起伏更足。
  */
 @Composable
 fun BatteryBoardContent(
@@ -109,9 +116,30 @@ fun BatteryBoardContent(
     granted: Boolean,
     onRefresh: () -> Unit,
     onGrant: () -> Unit,
+    pulse: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
-    Card(modifier = modifier.fillMaxWidth()) {
+    val localCharging = local?.charging == true
+    val peerCharging = peer?.snapshot?.charging == true
+    val localWeight = if (localCharging) 1f else 0.12f
+    val peerWeight = if (peerCharging) 1f else 0.12f
+    val cardShape = CardDefaults.shape
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .energyBorder(
+                // 两侧都不充时什么都不画；任意一侧在充电，整张看板的边线都在律动
+                active = pulse && (localCharging || peerCharging),
+                shape = cardShape,
+                // 哪一侧在充电，哪一侧的起伏更足；没在充的那一侧只剩一点底光。
+                // across 是这一点横向落在哪（0 左缘 ~ 1 右缘）：左右在上下边正中交界，
+                // 交界处留一小段过渡，不在正中间切出硬边
+                weight = { across ->
+                    val leftness = ((0.56f - across) / 0.12f).coerceIn(0f, 1f)
+                    localWeight * leftness + peerWeight * (1f - leftness)
+                },
+            )
+    ) {
         Column(
             modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -169,7 +197,12 @@ fun BatteryBoardContent(
     }
 }
 
-/** 单侧电量：大号百分比 + 一行状态。读不到时画「—」而不是 0%。 */
+/**
+ * 单侧电量：大号百分比 + 一行状态。读不到时画「—」而不是 0%。
+ *
+ * 哪一侧在充电，那一侧的起伏就更足（美术模块开启且「能量发光」打开时才画）：
+ * 充电是「正在进能量」，整张卡片的边线都在律动，内容区不发光。
+ */
 @Composable
 private fun BatteryValue(
     label: String,
@@ -230,6 +263,26 @@ private fun BatteryBoardContentPreviewUngranted() {
             note = "",
             now = 0L,
             granted = false,
+            onRefresh = {},
+            onGrant = {},
+        )
+    }
+}
+
+@Preview(name = "电量看板 · 美术模块开启 · 本机充电", showBackground = true)
+@Composable
+private fun BatteryBoardContentArtPreview() {
+    val now = 1_700_000_100_000L
+    DualLinkTheme(dynamicColor = false, art = ArtConfig(enabled = true)) {
+        BatteryBoardContent(
+            local = BatterySnapshot(level = 82, charging = true, plugged = true, ts = now),
+            peer = PeerBattery(
+                snapshot = BatterySnapshot(level = 46, charging = false, plugged = false, ts = now),
+                receivedAt = now - 42_000L,
+            ),
+            note = "",
+            now = now,
+            granted = true,
             onRefresh = {},
             onGrant = {},
         )
