@@ -152,6 +152,7 @@ import com.duallink.app.prefs.Prefs.mediaEnabled
 import com.duallink.app.prefs.Prefs.mediaPreset
 import com.duallink.app.prefs.Prefs.mirrorEnabled
 import com.duallink.app.prefs.Prefs.mirrorPreset
+import com.duallink.app.prefs.Prefs.notifAvatarBadge
 import com.duallink.app.prefs.Prefs.notifHaptic
 import com.duallink.app.prefs.Prefs.trustedPeerIds
 import com.duallink.app.prefs.Prefs.peerNames
@@ -390,6 +391,8 @@ fun MirrorScreen(
     var mediaDirSource by remember { mutableStateOf(ctx.mediaDirectionSource) }
     // 收到镜像通知时本机是否震动（本机意愿，不同步对端）
     var haptic by remember { mutableStateOf(ctx.notifHaptic) }
+    // 聊天头像角标总开关（本机意愿，不同步对端）：关掉后不发也不画会话头像角标
+    var avatarBadge by remember { mutableStateOf(ctx.notifAvatarBadge) }
     // 消息同步白名单状态（v1.1-beta5）：只用于主页卡片显示，由下面的轮询刷新
     var wlEnabled by remember { mutableStateOf(ctx.notifWhitelistEnabled) }
     var wlCount by remember { mutableStateOf(ctx.notifWhitelist.size) }
@@ -1074,6 +1077,18 @@ fun MirrorScreen(
                 }
                 Text(
                     "可能要应用管理同步关闭才生效",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                // 聊天头像角标总开关：关掉后本机不再提取/传输会话头像，收通知也不画头像角标
+                // （来源 App 图标保留）；本机偏好，不同步对端。
+                SwitchRow("显示聊天头像角标", avatarBadge) {
+                    avatarBadge = it
+                    ctx.notifAvatarBadge = it
+                }
+                Text(
+                    "关闭后本机不提取、不显示聊天会话头像，只保留来源 App 图标",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

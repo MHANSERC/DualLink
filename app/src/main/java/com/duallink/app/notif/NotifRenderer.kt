@@ -9,6 +9,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import com.duallink.app.prefs.Prefs.notifAvatarBadge
 import com.duallink.app.prefs.Prefs.notifHaptic
 import com.duallink.proto.NotifPayload
 
@@ -92,6 +93,12 @@ object NotifRenderer {
             .setWhen(if (p.ts > 0) p.ts else System.currentTimeMillis())
             .setShowWhen(true)
             .setAutoCancel(true)
+
+        // 方案 B：只补一个 largeIcon 彩色合成图（来源 App 图标 + 聊天头像角标），
+        // 不碰 smallIcon / InboxStyle / 点击 / 展开逻辑（RemoteViews 会吃掉系统展开入口，别换）。
+        // 总开关关闭时忽略载荷里的头像，只画来源 App 图标（本机偏好，不同步对端）。
+        val avatar = if (ctx.notifAvatarBadge) p.avatar else ""
+        NotifIcon.largeIcon(ctx, p.pkg, avatar, p.appIcon)?.let { builder.setLargeIcon(it) }
 
         val n = builder.build()
 

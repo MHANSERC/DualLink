@@ -1823,3 +1823,54 @@ RSSI 防丢在 M0 已判死：经典蓝牙 RFCOMM 连接态拿不到对端 RSSI�
 - 原 B2 记录保留不删。`FrameCodecTest` 的单帧上限边界用例保留（恰好 MAX_LEN 可编解码 / 超一字节编码被拒 / 读取 len 超上限判失步 / 合法剪贴板最坏帧不超上限），新增断言 `MAX_LEN == 16MB`。
 - 保留的加固：A1（`ClipGrabActivity` `exported=false`）、A4（`handleDebugInject` debuggable 早退）、B1（会话 nonce 混合）。
 - 验证：`./gradlew assembleDebug :app:testDebugUnitTest :core-proto:test` 通过（app 51 例、core-proto 52 例全过）。
+
+## 未发布（镜像通知彩色图标：来源 App 图标 + 聊天会话头像角标，2026-12-17）
+
+### 背景
+
+镜像通知卡上只显示系统单色 `smallIcon`，看不出是哪个 App 来的。`smallIcon` 被系统强制按单色模板渲染（彩色全丢），自定义 `RemoteViews` 又会吃掉系统原生 `InboxStyle` 的「更多 / 展开」入口（此前踩过并被用户投诉），因此采用方案 B：**只补 `setLargeIcon` 彩色合成图**，`smallIcon` / `InboxStyle` / 点击 / 展开 / 去重 / 对账逻辑全部不动，可回退。
+
+### 改动
+
+- 新增 `notif/NotifIcon.kt`：合成 64dp 彩色 largeIcon。底图为来源 App 图标（圆角方形铺满；本机未安装该 App 时回退 DualLink 自身图标）；仅当载荷带会话头像时，右下角叠一个白边圆形头像角标（居中裁方、圆形裁剪）。**非聊天软件 / 旧版对端不带头像 / 头像解析失败：只画来源 App 图标，不叠任何角标**。结果按 `包名|头像长度|头像哈希|像素尺寸` 做 LruCache（上限 4MB）。
+- 新增 `notif/NotifAvatar.kt`：发送端只对聊天软件（QQ `com.tencent.mobileqq`、微信 `com.tencent.mm`、信息 `com.android.mms`）从通知 `EXTRA_LARGE_ICON`（Bitmap 或 Icon）提取会话头像，居中裁方缩到 96px 编码为 Base64：优先 PNG，超 24KB 转白底 JPEG，仍超降 64px，再超放弃（空串，接收端按无头像处理）。接收端解码有 40KB 字符串上限、512px 边长上限与异常兜底。
+- `core-proto/NotifPayload.kt`：新增可选字段 `avatar`（Base64 字符串，缺省 `""`）。旧版对端不带该字段 → 新接收端为空串、按无头像渲染；新版对端带该字段 → 旧接收端按未知键忽略（`JsonFlat` 本就忽略未读取的键），双向兼容。
+- `notif/NotifListenerService.kt`：`buildPayload` 附带 `avatar = NotifAvatar.encodeFromExtras(...)`；消除帧（`/notif/remove`）显式清空 `avatar`，不背几十 KB 图片。
+- `notif/NotifRenderer.kt`：`post()` 只加一行 `NotifIcon.largeIcon(ctx, p.pkg, p.avatar)?.let { builder.setLargeIcon(it) }`。
+- 未改 Manifest、依赖、只读文件、版本号。
+
+### 测试与验证
+
+- `./gradlew assembleDebug :app:testDebugUnitTest :core-proto:test`：`BUILD SUCCESSFUL`（app 57 例全过，基础 51 例 + 新增 `NotifAvatarTest` 4 例 + `NotifAppIconTest` 2 例；core-proto 54 例全过，`JsonFlatTest` 新增 2 例：头像/来源图标字段往返原样保留 / 旧版帧无 avatar、appIcon 字段默认空串）。
+- 原型与正式实现真机验证（双机 debug 包，`9e1d07a6` Xiaomi 17 Max / HyperOS 3，`2edfbb59` Redmi / ColorOS 17）：
+  - 两 ROM 均渲染 `largeIcon` 彩色图（通知卡右侧）；ColorOS 同 App 多条通知折叠成组时，组摘要卡只显示 App 小图标，点开展开分组后单条卡片显示彩色 largeIcon。
+  - 真实 QQ 活跃通知提取头像成功（9e 27,500B / 2e 25,252B Base64）；本机渲染 QQ 卡片为「QQ 企鹅 + 右下圆形头像角标」（截图 `D:/安卓互联/.shots/proto-largeicon/9e-v2-qq-avatar.png`、`2e-v2-qq-avatar.png`）。
+  - 真实链路端到端（`2edfbb59` SECONDARY → `9e1d07a6` PRIMARY）：QQ 通知带 avatar 帧发出，接收端日志 `← 收到通知 QQ：note12turbo｜根本就`，通知卡显示 QQ 企鹅 + 头像角标（`9e-v2-e2e-qq.png`）。
+  - 非聊天软件（WorkBuddy 真实通知）：只显示来源 App 图标，无额外角标（`9e-v2b-nonchat.png`）；微信无活跃通知时纯微信图标（`9e-v2b-wechat.png`）；未安装包回退 DualLink 图标（`9e-v2b-missing.png`）。
+  - 已知未测：微信 / 短信真实新消息的头像提取（当前无活跃通知可测，逻辑与 QQ 相同；若 `largeIcon` 为空会自动退化为纯图标，不会出错）。
+  - 临时验证钩子（`debug_inject` 的 `probe|` / `avatarsend|` 分支与 `debugPayloadFromActiveFor`）已全部移除；双机最终装入的是清理后的 debug 包。prefs 残留原型键 `proto_large_icon_style`（正式代码不读取，无害）。
+
+### 补充：接收端未安装来源 App 时的图标兜底（2026-12-17 晚，微信场景）
+
+- 现象：9e（PRIMARY，已装微信）→ 2e（SECONDARY，未装微信）镜像微信通知时，卡片底图回退成 DualLink 图标（会话头像角标已正常出现），看起来像「微信没识别成功」。
+- 原因：接收端 `PackageManager.getApplicationIcon("com.tencent.mm")` 在未安装该 App 的设备上取不到图标，按原逻辑回退 DualLink 自身图标。
+- 修复：`NotifPayload` 再新增可选字段 `appIcon`（Base64 PNG，缺省空串，旧对端互通规则同 `avatar`）。发送端新增 `notif/NotifAppIcon.kt`：取来源 App 图标（含自适应图标）画成 96px、PNG、按包名 LruCache 8 项，超 24KB 降 64px，Base64 上限 40KB，接收端解码限 512px 边长防炸。接收端 `NotifIcon` 底图优先级：本机已装 App 图标 → 载荷 `appIcon` → DualLink 自身图标；`onNotificationRemoved` 同时清空 `avatar` 与 `appIcon`。非聊天软件仍不叠头像角标（只影响底图来源图标是否真实）。
+- 测试：`./gradlew assembleDebug :app:testDebugUnitTest :core-proto:test` 通过（app 57 例、core-proto 54 例）。新增 `NotifAppIconTest` 2 例（长度上限边界、24KB 膨胀余量）；`JsonFlatTest` 头像/图标往返与旧帧缺省断言同步更新。
+- 真机：2e 未装微信场景，9e 发出带真实微信图标（appIcon=5648B）与会话头像的微信结构通知 → 2e 收到后卡片显示微信绿色图标 + 右下圆形头像角标（`2e-v3-wechat-appicon-expanded.png`）；QQ 等已有路径不受影响。微信真实新消息端到端待下次收到微信消息时复核（本次测试时 9e 的微信活跃通知已消失，故用同结构测试帧验证图标/头像/链路）。
+
+### 补充：会话头像校准（2026-12-17 晚）
+
+- 现象：微信偶发「标题/正文已是新消息、大图标还是上一条消息的头像」，短时间内重试又正常。
+- 校准（新增 `notif/NotifCalibration.kt`，改动 `NotifListenerService`）：
+  1. **同 ts 更新顺延**：同一通知 key 的新帧若 `ts` 未变但内容（头像 / 来源图标 / 标题 / 正文 / 大文本）变了，发送端把 `ts` 顺延（`prev.ts + 1`），避免对端按 `pkg|id|ts` 去重键当成重复帧丢掉（旧头像残留的直接原因之一）。
+  2. **延迟复查**：聊天软件通知到达后延迟 350ms 复查一次系统活跃通知（`activeNotifications`），若与最近已发快照内容不同，补发修正帧（`ts` 顺延保证对端受理）；通知已被划掉/撤销则跳过。快照按通知 key 存在内存 LRU（上限 16 条），不落盘、不常驻增长；`onDestroy` / `onNotificationRemoved` 清理。
+- 测试：新增 `NotifCalibrationTest` 8 例（内容差异判据、同 ts 顺延、ts 倒退顺延、新 ts 不倒退、延迟复查判据）；`./gradlew assembleDebug :app:testDebugUnitTest :core-proto:test` 通过（app 65 例、core-proto 54 例全过）。
+- 耗电评估：无新增后台服务、轮询、定时任务或唤醒锁；只在既有「通知到达」事件上多几毫秒图片处理（头像提取/缩放/编码）与每条聊天通知一次 350ms 后的单次复查（一次 `activeNotifications` 读取 + 内容比较），增量耗电可忽略，故不加开关。
+
+### 补充：聊天头像角标总开关（2026-12-17 晚，按用户要求增加）
+
+- 设置位置：主页「通知镜像」卡片内、紧随「收到镜像通知时震动」下方，新增 `SwitchRow("显示聊天头像角标")`，副文案「关闭后本机不提取、不显示聊天会话头像，只保留来源 App 图标」。
+- 存储：`Prefs.notifAvatarBadge`（键 `notif_avatar_badge`，默认 `true`，本机偏好不同步对端）。
+- 生效范围：**本机双端收口**——发送端 `NotifListenerService.buildPayload` 开关关闭时不再提取/编码头像（`avatar=""`），并跳过头像校准的延迟复查；接收端 `NotifRenderer.post` 开关关闭时忽略载荷头像（`avatar=""`），只画来源 App 图标（来源图标 / `appIcon` 兜底不受影响）。
+- 测试：`assembleDebug :app:testDebugUnitTest :core-proto:test` 通过（app 65 例、core-proto 54 例，全过）。
+- 真机（`9e1d07a6`，debug 包）：通知镜像卡片可见开关且默认开；发送测试用聊天载荷（合成红包头像）开→卡片为微信图标 + 头像角标（`9e-toggle-on.png`）；点开关→落盘 `notif_avatar_badge=false`、系统开关态变 false→再发同载荷卡片只剩微信图标无角标（`9e-toggle-off.png`）；再点回开→落盘 `true`，现场恢复默认开启。临时验证钩子已删净，双机最终装清理后的 debug 包。

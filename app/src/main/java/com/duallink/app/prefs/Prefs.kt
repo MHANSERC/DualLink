@@ -37,6 +37,11 @@ object Prefs {
     // 单端意愿，不同步对端；默认开，保持和原来行为一致。
     private const val K_NOTIF_HAPTIC = "notif_haptic"
 
+    // 聊天头像角标总开关（2026-12-17）：镜像通知大图标右下角的会话头像角标。
+    // 单端意愿，不同步对端；默认开（保持现有行为）。
+    // 关掉后本机发通知不再提取/传输会话头像，收镜像通知也不再画头像角标（来源 App 图标保留）。
+    private const val K_NOTIF_AVATAR_BADGE = "notif_avatar_badge"
+
     // 首启「开始界面」是否已走过（用户点过「进入 DualLink」或「稍后设置」）。
     // 只决定要不要再自动进引导页，不代表权限一定已授予——权限状态每次进页面实时查。
     private const val K_START_PERM_DONE = "start_permission_done"
@@ -236,6 +241,14 @@ object Prefs {
     var Context.notifHaptic: Boolean
         get() = sp(this).getBoolean(K_NOTIF_HAPTIC, true)
         set(v) = sp(this).edit().putBoolean(K_NOTIF_HAPTIC, v).apply()
+
+    /**
+     * 聊天头像角标总开关。默认开，只影响本机，不同步对端。
+     * 关闭后：本机发送通知时不提取/不携带会话头像；接收镜像通知时不画头像角标（来源 App 图标照常显示）。
+     */
+    var Context.notifAvatarBadge: Boolean
+        get() = sp(this).getBoolean(K_NOTIF_AVATAR_BADGE, true)
+        set(v) = sp(this).edit().putBoolean(K_NOTIF_AVATAR_BADGE, v).apply()
 
     // ---- 首启「开始界面」----
 
