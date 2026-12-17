@@ -31,6 +31,8 @@ import com.duallink.app.prefs.Prefs.mirrorPreset
 import com.duallink.app.prefs.Prefs.directionSource
 import com.duallink.app.prefs.Prefs.lastPeerId
 import com.duallink.app.prefs.Prefs.trustedPeerIds
+import com.duallink.app.prefs.Prefs.peerIdentityKeys
+import com.duallink.app.prefs.Prefs.rememberPeerIdentityKey
 import com.duallink.app.prefs.Prefs.rememberPeerName
 import com.duallink.app.prefs.Prefs.resetPeerBinding
 import com.duallink.app.prefs.Prefs.primaryControlsSecondary
@@ -38,7 +40,10 @@ import com.duallink.app.prefs.Prefs.primaryToSecondary
 import com.duallink.app.prefs.Prefs.role
 import com.duallink.app.prefs.Prefs.secondaryControlsPrimary
 import com.duallink.app.prefs.Prefs.secondaryToPrimary
+import com.duallink.app.security.IdentityKeyStore
 import com.duallink.proto.Frame
+import com.duallink.proto.HandshakeCrypto
+import com.duallink.proto.IdentityKeys
 import com.duallink.proto.JsonFlat
 import com.duallink.proto.MediaAction
 import com.duallink.proto.MediaCmd
@@ -48,6 +53,7 @@ import com.duallink.proto.Paths
 import com.duallink.proto.SessionNonce
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
+import java.util.Base64
 import java.util.Date
 import java.util.Locale
 import java.util.zip.CRC32
@@ -325,26 +331,59 @@ object LinkHub {
         session?.dropPeer(reason)
     }
 
-    /** 组 /hello：交换 deviceId、会话 nonce、角色、方向配置、能力集。 */
-    fun buildHello(ctx: Context): String = JsonFlat.encode(
-        linkedMapOf(
-            "v" to 1,
-            "deviceId" to deviceId,
-            // v1.1 B1：本会话随机 nonce（attach() 里每次新 socket 重新生成）。
-            // session 为空只可能是未装配完成，发出去的是空串，对端会按「缺 nonce」拒连。
-            "nonce" to session?.localSessionNonce.orEmpty(),
-            "role" to ctx.role.name,
-            "enabled" to ctx.mirrorEnabled,
-            "p2s" to ctx.primaryToSecondary,
-            "s2p" to ctx.secondaryToPrimary,
-            // 音乐控制方向（§5.8）——和上面通知那组是**独立的**，不能混用
-            "mEnabled" to ctx.mediaEnabled,
-            "mP2s" to ctx.primaryControlsSecondary,
-            "mS2p" to ctx.secondaryControlsPrimary,
-            "caps" to "notif,media",
-            "ts" to System.currentTimeMillis(),
+    /** 组 /hello：交换 deviceId、会话 nonce、临时/身份公钥与签名、角色、方向配置、能力集。 */
+    fun buildHello(ctx: Context): String {
+        val s = session
+        val nonce = s?.localSessionNonce.orEmpty()
+        val ephSpki = s?.localEphemeralSpki ?: ByteArray(0)
+        val identity = IdentityKeyStore.get()
+        val idPubSpki = identity?.publicKeySpki ?: ByteArray(0)
+        // V3（C 档）：身份私钥对 (deviceId, nonce, eph) 摘要签名，证明「本端持有该身份的私钥」
+        // 并把本轮临时公钥绑进去；签名失败 / 密钥不可用时发空串，对端会按验签失败拒连（不降级）。
+        val sig = if (identity != null && ephSpki.isNotEmpty() && nonce.isNotEmpty()) {
+            runCatching {
+                identity.sign(HandshakeCrypto.helloSignaturePayload(deviceId, nonce, ephSpki))
+            }.onFailure {
+                log("⚠️ hello 身份签名失败：${it.javaClass.simpleName}: ${it.message}")
+            }.getOrNull()
+        } else {
+            null
+        }
+        if (identity == null || ephSpki.isEmpty() || sig == null) {
+            log("⚠️ 身份密钥或临时密钥未就绪，hello 缺少 V3 字段（对端会拒连）")
+        }
+        val enc = Base64.getEncoder()
+        return JsonFlat.encode(
+            linkedMapOf(
+                "v" to 3,
+                "deviceId" to deviceId,
+                // v1.1 B1：本会话随机 nonce（attach() 里每次新 socket 重新生成）。
+                // session 为空只可能是未装配完成，发出去的是空串，对端会按「缺 nonce」拒连。
+                "nonce" to nonce,
+                // V3：临时 ECDH 公钥 / 长期身份公钥（SPKI Base64）/ 身份签名（DER Base64）
+                "eph" to if (ephSpki.isNotEmpty()) enc.encodeToString(ephSpki) else "",
+                "idPub" to if (idPubSpki.isNotEmpty()) enc.encodeToString(idPubSpki) else "",
+                "sig" to (sig?.let { enc.encodeToString(it) } ?: ""),
+                "role" to ctx.role.name,
+                "enabled" to ctx.mirrorEnabled,
+                "p2s" to ctx.primaryToSecondary,
+                "s2p" to ctx.secondaryToPrimary,
+                // 音乐控制方向（§5.8）——和上面通知那组是**独立的**，不能混用
+                "mEnabled" to ctx.mediaEnabled,
+                "mP2s" to ctx.primaryControlsSecondary,
+                "mS2p" to ctx.secondaryControlsPrimary,
+                "caps" to "notif,media",
+                "ts" to System.currentTimeMillis(),
+            )
         )
-    )
+    }
+
+    /** V3：hello 里的 Base64 字段解码（限长，空串 / 非 Base64 / 超长一律返回 null）。 */
+    private fun decodeHelloBase64(value: Any?, maxChars: Int = 512): ByteArray? {
+        val s = (value as? String)?.trim().orEmpty()
+        if (s.isEmpty() || s.length > maxChars) return null
+        return runCatching { Base64.getDecoder().decode(s) }.getOrNull()
+    }
 
     fun onPeerHello(map: Map<String, Any?>) {
         // K-02：deviceId 是传输角色协商的输入（§5.5 字典序），空串或超长会操纵角色让位，
@@ -362,6 +401,25 @@ object LinkHub {
             rejectPeer("对端 /hello 缺少或非法的会话 nonce（旧版对端？v1.1 起双端需同版本），已断开")
             return
         }
+        // V3（C 档）：解析并校验临时公钥 / 身份公钥 / 身份签名，全部在 admitPeer 之前 ——
+        // 否则畸形或伪造的 hello 会先把对端写进信任列表 / 身份绑定。
+        val peerEph = decodeHelloBase64(map["eph"])
+        if (peerEph == null || !HandshakeCrypto.isValidPublicKey(peerEph)) {
+            rejectPeer("对端 /hello 缺少或非法的临时公钥 eph（旧版对端？协议 V3 起双端需同版本），已断开")
+            return
+        }
+        val peerIdPub = decodeHelloBase64(map["idPub"])
+        if (peerIdPub == null || !HandshakeCrypto.isValidPublicKey(peerIdPub)) {
+            rejectPeer("对端 /hello 缺少或非法的身份公钥 idPub，已断开")
+            return
+        }
+        val peerSig = decodeHelloBase64(map["sig"])
+        if (peerSig == null ||
+            !HandshakeCrypto.verifyHelloSignature(peerIdPub, pid, peerNonce, peerEph, peerSig)
+        ) {
+            rejectPeer("对端 /hello 身份签名校验失败（可能被篡改或对端身份密钥异常），已断开")
+            return
+        }
         // K-01：RFCOMM 的 secure socket 只保证链路层加密，不保证对端就是上次那台设备，
         // 这里补一层应用层准入。
         val ctxChk = appCtx
@@ -369,12 +427,31 @@ object LinkHub {
             rejectPeer("未信任设备 ${shortId(pid)} 尝试连接，已拒绝")
             return
         }
+        // V3 K-01 / K-02：身份公钥 TOFU 绑定 —— 首次见到该 deviceId 记下公钥；
+        // 之后同一 deviceId 必须出示同一把身份公钥，否则拒连（换机 / 清数据 / 疑似中间人）。
+        if (ctxChk != null) {
+            val boundB64 = ctxChk.peerIdentityKeys[pid]
+            if (boundB64 == null) {
+                ctxChk.rememberPeerIdentityKey(pid, Base64.getEncoder().encodeToString(peerIdPub))
+                log("首次绑定对端身份密钥 ${IdentityKeys.shortFingerprint(peerIdPub)}")
+            } else {
+                val boundRaw = runCatching { Base64.getDecoder().decode(boundB64) }.getOrNull()
+                if (boundRaw == null || !boundRaw.contentEquals(peerIdPub)) {
+                    rejectPeer("对端身份密钥与本机绑定不一致（换机 / 清数据 / 疑似中间人），已断开")
+                    return
+                }
+            }
+        }
 
-        peerDeviceId = pid
-        // K-05 + B1：准入已通过，立刻用「双方 deviceId + 双方会话 nonce」建立本会话的 HMAC 密钥。
+        // V3（C 档）：准入 + 验签通过，立刻用双方临时公钥做 ECDH 并派生本会话的 HMAC / AEAD 密钥。
         // 必须早于后面任何一次 send（角色让位 pushDirectionConfig、媒体状态补推都会发帧），
-        // 否则这些帧会因密钥未就绪被传输层丢弃。
-        session?.establishCrypto(pid, peerNonce)
+        // 否则这些帧会因密钥未就绪被传输层丢弃。失败一律断开，绝不退回静态派生。
+        val cryptoOk = session?.establishCrypto(pid, peerNonce, peerEph, peerIdPub) == true
+        if (!cryptoOk) {
+            rejectPeer("会话密钥协商失败（ECDH 参数非法或本端密钥缺失），已断开")
+            return
+        }
+        peerDeviceId = pid
         peerRole = (map["role"] as? String).orEmpty()
         peerEnabled = map["enabled"] as? Boolean ?: true
         peerP2s = map["p2s"] as? Boolean ?: true
@@ -395,7 +472,7 @@ object LinkHub {
                 ?.let { ctx0.rememberPeerName(peerDeviceId, it) }
         }
 
-        log("🤝 握手完成｜对端 ${peerDeviceId.ifEmpty { "?" }}｜角色 $peerRole｜方向 p2s=$peerP2s s2p=$peerS2p")
+        log("🤝 握手完成｜对端 ${peerDeviceId.ifEmpty { "?" }}｜身份 ${IdentityKeys.shortFingerprint(peerIdPub)}｜角色 $peerRole｜方向 p2s=$peerP2s s2p=$peerS2p")
 
         val ctx = appCtx ?: return
         if (peerRole == ctx.role.name) {

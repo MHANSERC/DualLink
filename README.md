@@ -55,6 +55,7 @@ Android 双机蓝牙互通：两台安卓手机通过经典蓝牙 RFCOMM 建立�
 ```
 ├── app            UI（Compose）+ 链路 + 通知 + 媒体 + ROM 适配
 │   ├── link/      LinkService（前台服务）、LinkSession（RFCOMM 会话）、LinkHub（帧路由）、BootReceiver
+│   ├── security/  IdentityKeyStore（AndroidKeyStore 长期身份密钥，协议 V3）
 │   ├── notif/     NotifListenerService（收）、NotifRenderer（发）、NotifHaptics
 │   ├── media/     MediaBridge（MediaSession 控制与状态）
 │   ├── rom/       RomGuide（ROM 识别与保活引导）、NearbyPermGuide（附近设备权限引导）
@@ -62,21 +63,22 @@ Android 双机蓝牙互通：两台安卓手机通过经典蓝牙 RFCOMM 建立�
 │   ├── prefs/     Prefs（SharedPreferences 封装）
 │   └── ui/        主界面、消息同步白名单页、首启权限引导页
 └── core-proto     纯 Kotlin/JVM 协议层，无 Android 依赖
-    └── FrameCodec / JsonFlat / NotifPayload / MediaPayload / Paths
+    └── FrameCodec / FrameHmac / HandshakeCrypto / IdentityKey / JsonFlat / NotifPayload / MediaPayload / Paths
 ```
 
 ### 线上帧格式（`core-proto`）
 
 ```
-+--------+------+-------+-------------+--------+------+------+
-| magic  | ver  | flags | len (4B BE) | pathL  | path | body |
-| 2B     | 1B   | 1B    |             | 2B BE  | UTF8 | N B  |
-  0xD1 0x4C  0x01   bit0=加密
++--------+------+-------+-------------+--------+-------+--------+------+------+----------+
+| magic  | ver  | flags | len (4B BE) | pathL  | seq   | nonce  | path | body |   hmac   |
+| 2B     | 1B   | 1B    |             | 2B BE  | 4B BE | 8B BE  | UTF8 | 见下 | 32B 可选 |
++--------+------+-------+-------------+--------+-------+--------+------+------+----------+
+  0xD1 0x4C  0x03   bit0=加密 bit1=带HMAC
 ```
 
 - 「长度前缀 + path 路由」设计：新增功能只加新 path，帧头不变
 - 读循环处理半包/粘包；帧头非法直接断开重连，不尝试恢复
-- 加密标志位已预留；会话级 HMAC 鉴权与 seq / nonce 防重放已落地（K-05）；v1.1 起密钥混入每会话新生成的随机 nonce（旧会话的帧在新会话重放会因 HMAC 不匹配被拒），单帧上限保持 16MB，载荷内容加密见「已知限制」
+- **协议 V3（C 档加固，V2 硬切不互通）**：`/hello` 明文携带 deviceId、会话 nonce、临时 ECDH 公钥 `eph`、长期身份公钥 `idPub` 与身份签名 `sig`；双方验签 + TOFU 绑定身份公钥后，以 P-256 ECDH 共享秘密和握手摘要经 HKDF-SHA256 派生 `hmacKey`（帧尾 HMAC）与 `aeadKey`（载荷加密）。此后所有业务帧 body 用 AES-256-GCM 加密（IV = `seq‖nonce`，AAD = 帧头 22B + path，密文后附 16B tag）并带 HMAC；未加密 / 未认证帧直接断链。单帧上限保持 16MB；每会话临时密钥提供前向保密
 
 ### 连接模型
 
@@ -98,7 +100,7 @@ Android 11+ 包可见性（`<queries>`）仅声明厂商安全中心包名与 MA
 ## 系统要求
 
 - 双端均为 Android 8.0+（minSdk 26），targetSdk 37
-- **两端必须安装同一构建**，版本不一致会出现「功能无效」的假故障
+- **两端必须安装同一构建**：通信协议为 V3（V2 硬切不互通），版本不一致会握手失败并反复重连
 - 当前分发为 debug 签名，安装需允许未知来源
 
 ### 已实测机型
@@ -132,6 +134,6 @@ Flyme、OriginOS、HarmonyOS、MagicOS、One UI 仅有代码分支与引导文�
 
 ## 已知限制
 
-- 链路层已有对端身份准入（信任列表 + TOFU）、帧级 seq / nonce 防重放与会话级 HMAC 鉴权（K-01 / K-02 / K-05），但通知与剪贴板载荷本身仍未做应用层加密（K-06 / K-14，依赖蓝牙链路加密；彻底方案 ECDH 密钥协商 + Keystore 身份密钥 + AES-GCM 属协议 V3 工程，v1.1 不做）；HMAC 密钥由双方 deviceId 与会话随机 nonce 派生（非 ECDH 协商、无 Keystore 身份密钥，已准入对端可推算）
+- 链路安全现状（协议 V3）：身份准入 = 信任列表 + TOFU 身份公钥绑定（AndroidKeyStore 托管的 P-256 长期密钥）+ `/hello` 身份签名；密钥协商 = 每会话临时 P-256 ECDH + HKDF-SHA256；业务帧 = AES-256-GCM 载荷加密 + 帧尾 HMAC + seq / nonce 防重放（K-01 / K-02 / K-05 / K-06 / K-14 已收口）。残余边界：`/hello` 本身仍明文（链路旁观者可见 deviceId、身份公钥、临时公钥与签名，看不到业务内容）；首次配对仍为 TOFU（不提供扫码等带外指纹核对）；清除应用数据 / 卸载重装会丢失 Keystore 身份密钥，需在本机首页点「解除绑定」后重新配对；对端设备本身失守不在威胁模型内
 - 通知监听器「假在线」（显示开启但实际不回调）已有真活判据（`activeNotifications` 探针 + 最近收通知时间戳），但「授权在、系统未绑定」在 Flyme / OriginOS 上仍要靠 ROM 放行自启动 + 后台 60s 巡检重绑兜底
 - 分发包为 debug 签名，仅用于测试分发

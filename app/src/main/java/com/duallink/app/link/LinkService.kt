@@ -156,8 +156,10 @@ class LinkService : Service() {
             onPeerHello = { m -> LinkHub.onPeerHello(m) }
             onHeartbeat = { rtt -> LinkHub.lastRttMs = rtt }
             onPeerDevice = { d -> this@LinkService.lastPeerMac = d.address }
-            // K-05：注入本机 deviceId，供 /hello 准入通过后派生会话 HMAC 密钥。
+            // K-05：注入本机 deviceId，供 /hello 密钥协商使用。
             localDeviceIdProvider = { LinkHub.deviceId }
+            // V3（C 档）：注入本机身份密钥（AndroidKeyStore），握手摘要需要本端 idPub。
+            localIdentityProvider = { com.duallink.app.security.IdentityKeyStore.get() }
         }
         LinkHub.session = s
         LinkHub.log("前台服务已启动（connectedDevice）")

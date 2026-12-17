@@ -2,19 +2,27 @@ package com.duallink.proto
 
 import java.io.EOFException
 import java.io.InputStream
+import java.security.GeneralSecurityException
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 /**
  * 一帧数据（方案 §5.1）。
  *
- * 线上格式 V2（固定头 22 字节 + 变长部分，见 §7.7.2）：
+ * 线上格式 V3（固定头 22 字节 + 变长部分）：
  * ```
- * +--------+------+-------+-------------+--------+-------+--------+------+------+------+
- * | magic  | ver  | flags | len (4B BE) | pathL  | seq   | nonce  | path | body | hmac |
- * | 2B     | 1B   | 1B    |             | 2B BE  | 4B BE | 8B BE  | UTF8 | N B  | 32B? |
- * +--------+------+-------+-------------+--------+-------+--------+------+------+------+
- *   0xD1 0x4C  0x02   bit0=加密 bit1=带HMAC
- *   len = pathLen + path 字节数 + body 字节数 + （带 AUTH 时的 32 字节 HMAC）
+ * +--------+------+-------+-------------+--------+-------+--------+------+------+----------+
+ * | magic  | ver  | flags | len (4B BE) | pathL  | seq   | nonce  | path | body |   hmac   |
+ * | 2B     | 1B   | 1B    |             | 2B BE  | 4B BE | 8B BE  | UTF8 | 见下 | 32B 可选 |
+ * +--------+------+-------+-------------+--------+-------+--------+------+------+----------+
+ *   0xD1 0x4C  0x03   bit0=加密 bit1=带HMAC
+ *   len = pathLen + path 字节数 + body 字段字节数 + （带 AUTH 时的 32 字节 HMAC）
  * ```
+ *
+ * V3（C 档加固）起 `FLAG_ENCRYPTED` 不再只是空位：置位时 body 字段 = AES-256-GCM 密文 + 16B tag，
+ * IV = 帧头 seq(4B BE) || nonce(8B BE)（正好 12 字节），AAD = 帧头 22 字节 || path。
+ * 解密在 HMAC 校验之后进行（HMAC 覆盖的是密文，见 [FrameHmac]）。
  *
  * 末两个字段 `seq` / `nonce` 放在末尾并给默认值，保证既有 `Frame(path, body, flags)` 调用不破。
  */
@@ -43,30 +51,40 @@ class Frame(
 class ProtocolException(message: String) : Exception(message)
 
 /**
- * 帧编解码器（VERSION 2）。
+ * 帧编解码器（VERSION 3）。
  *
  * 关键约束（方案 §5.1）：读循环必须处理**半包 / 粘包**。
  * 绝不能假设一次 read() 拿到完整帧 —— 所以这里全部用 readFully 循环读满。
  *
- * V1 / V2 互斥（§7.7.3 已定案「方案 A · 硬切」）：读到 `version != 2` 立即抛
+ * 版本互斥（§7.7.3 已定案「方案 A · 硬切」）：读到 `version != 3` 立即抛
  * [ProtocolException]，不做兼容窗口，双端必须同时升级。
+ *
+ * V3 加密约定（C 档）：
+ * - `aeadKey != null` ⇒ 置 `FLAG_ENCRYPTED`，body 经 AES-256-GCM 加密（16 字节 tag 附在密文后）；
+ * - 传了 `FLAG_ENCRYPTED` 却没给 `aeadKey` ⇒ 编码侧直接 `require` 拒绝（不允许「假加密」帧）；
+ * - 读取侧遇到加密帧但没有 `aeadKey`、或 GCM 认证失败 ⇒ [ProtocolException]。
  */
 object FrameCodec {
 
-    const val VERSION: Int = 2
-    const val HEADER_SIZE: Int = 22          // V2 头长
+    const val VERSION: Int = 3
+    const val HEADER_SIZE: Int = 22          // 固定头长（V2/V3 相同）
     const val V1_HEADER_SIZE: Int = 10       // 仅用于「先读 10 字节识别版本」
     /**
-     * 单帧 payload（path + body）字节上限：16MB（原值）。
+     * 单帧 payload（path + body 字段）字节上限：16MB（按用户决策保持）。
      *
-     * v1.1 加固 B2 曾收紧到 512KB（防异常帧按 len 预分配大内存），后按用户决策恢复原值 16MB：
-     * 链路对端是已配对设备、蓝牙链路层本身加密，防畸形帧的收益有限，不值得为此限制功能。
-     * 读取侧仍按此上限校验 len（超限按失步断链），编码侧超限 `require` 拒绝。
+     * 加密后 body 字段会多出 16 字节 GCM tag，编码侧按「加密后的长度」校验上限，
+     * 读取侧按帧头 len 校验（超限按失步断链）。
      */
     const val MAX_LEN: Int = 16 * 1024 * 1024
     const val MIN_LEN: Int = 2
     const val MAX_PATH: Int = 256
     const val HMAC_SIZE: Int = 32
+
+    /** AES-GCM 认证标签长度（字节）。 */
+    const val GCM_TAG_SIZE: Int = 16
+
+    /** AES-GCM IV 长度（字节）：seq(4B) + nonce(8B)。 */
+    const val GCM_IV_SIZE: Int = 12
 
     private const val MAGIC_0 = 0xD1
     private const val MAGIC_1 = 0x4C
@@ -74,8 +92,9 @@ object FrameCodec {
     /**
      * 编码一帧。
      *
-     * 所有新增参数都带默认值，旧调用 `FrameCodec.encode(path, body)` 原样编译通过。
-     * 传 `hmacKey` 即开启帧尾 HMAC（自动置 [Frame.FLAG_AUTH]）；不传则强制清掉该位。
+     * 所有新增参数都带默认值，旧调用 `FrameCodec.encode(path, body)` 原样编译通过（明文帧）。
+     * - 传 `hmacKey` 即开启帧尾 HMAC（自动置 [Frame.FLAG_AUTH]）；不传则强制清掉该位。
+     * - 传 `aeadKey` 即开启 AES-256-GCM 载荷加密（自动置 [Frame.FLAG_ENCRYPTED]）；不传则强制清掉该位。
      */
     fun encode(
         path: String,
@@ -84,15 +103,27 @@ object FrameCodec {
         seq: Int = 0,
         nonce: Long = 0L,
         hmacKey: ByteArray? = null,
+        aeadKey: ByteArray? = null,
     ): ByteArray {
         val pathBytes = path.toByteArray(Charsets.UTF_8)
         require(pathBytes.isNotEmpty()) { "path 不能为空" }
         require(pathBytes.size <= MAX_PATH) { "path 超长：${pathBytes.size} > $MAX_PATH" }
-        val payloadLen = pathBytes.size + body.size
-        require(payloadLen in MIN_LEN..MAX_LEN) { "len 越界：$payloadLen" }
 
         val auth = hmacKey != null
-        val effFlags = if (auth) flags or Frame.FLAG_AUTH else flags and Frame.FLAG_AUTH.inv()
+        val encrypt = aeadKey != null
+        if ((flags and Frame.FLAG_ENCRYPTED) != 0 && !encrypt) {
+            require(false) { "带加密标志但未提供 aeadKey" }
+        }
+        if (auth) require(hmacKey!!.size == FrameHmac.KEY_SIZE) { "hmacKey 长度必须 ${FrameHmac.KEY_SIZE} 字节" }
+        if (encrypt) require(aeadKey!!.size == HandshakeCrypto.KEY_SIZE) { "aeadKey 长度必须 ${HandshakeCrypto.KEY_SIZE} 字节" }
+
+        val bodyFieldLen = body.size + if (encrypt) GCM_TAG_SIZE else 0
+        val payloadLen = pathBytes.size + bodyFieldLen
+        require(payloadLen in MIN_LEN..MAX_LEN) { "len 越界：$payloadLen" }
+
+        var effFlags = flags
+        effFlags = if (auth) effFlags or Frame.FLAG_AUTH else effFlags and Frame.FLAG_AUTH.inv()
+        effFlags = if (encrypt) effFlags or Frame.FLAG_ENCRYPTED else effFlags and Frame.FLAG_ENCRYPTED.inv()
         val len = payloadLen + if (auth) HMAC_SIZE else 0
 
         val out = ByteArray(HEADER_SIZE + len)
@@ -106,10 +137,23 @@ object FrameCodec {
         writeInt(out, 10, seq)
         writeLong(out, 14, nonce)
         System.arraycopy(pathBytes, 0, out, HEADER_SIZE, pathBytes.size)
-        System.arraycopy(body, 0, out, HEADER_SIZE + pathBytes.size, body.size)
+
+        val bodyOffset = HEADER_SIZE + pathBytes.size
+        if (encrypt) {
+            // AES-GCM：AAD = 帧头 22 字节 || path（认证但不加密，改任一字节 GCM 校验必失败）
+            val aad = out.copyOfRange(0, bodyOffset)
+            val sealed = encryptAead(aeadKey!!, aeadIv(seq, nonce), aad, body)
+            System.arraycopy(sealed, 0, out, bodyOffset, sealed.size)
+        } else {
+            System.arraycopy(body, 0, out, bodyOffset, body.size)
+        }
         if (auth) {
-            // HMAC 覆盖帧头 22 字节 + path + body，不覆盖自身
-            val mac = FrameHmac.compute(hmacKey!!, out.copyOfRange(0, HEADER_SIZE + payloadLen))
+            // HMAC 覆盖帧头 22 字节 + path + body 字段（密文态），不覆盖 HMAC 自身
+            val mac = FrameHmac.compute(
+                hmacKey!!,
+                out.copyOfRange(0, bodyOffset),
+                out.copyOfRange(bodyOffset, bodyOffset + bodyFieldLen),
+            )
             System.arraycopy(mac, 0, out, HEADER_SIZE + payloadLen, HMAC_SIZE)
         }
         return out
@@ -117,10 +161,12 @@ object FrameCodec {
 
     /**
      * 从流里读一整帧。阻塞直到读满，或流结束（EOFException）。
+     *
      * @param hmacKey 带 AUTH 的帧必须给密钥，否则抛 [ProtocolException]；不带 AUTH 的帧可传 null。
-     * @throws ProtocolException 帧头非法（失步）/ 版本不匹配 / HMAC 校验失败
+     * @param aeadKey 加密帧必须给载荷密钥；明文帧（如 /hello）可传 null。
+     * @throws ProtocolException 帧头非法（失步）/ 版本不匹配 / HMAC 校验失败 / 载荷解密认证失败
      */
-    fun read(input: InputStream, hmacKey: ByteArray? = null): Frame {
+    fun read(input: InputStream, hmacKey: ByteArray? = null, aeadKey: ByteArray? = null): Frame {
         // 1) 先读 V1 头长 10 字节，只为识别 magic 与 version
         val head = ByteArray(V1_HEADER_SIZE)
         readFully(input, head, 0, V1_HEADER_SIZE)
@@ -133,7 +179,7 @@ object FrameCodec {
 
         val version = head[2].toInt() and 0xFF
         if (version != VERSION) {
-            throw ProtocolException("协议版本不匹配：期望 $VERSION，实际 $version（V1/V2 互斥，双端需同时升级）")
+            throw ProtocolException("协议版本不匹配：期望 $VERSION，实际 $version（版本互斥硬切，双端需同时升级）")
         }
 
         val flags = head[3].toInt() and 0xFF
@@ -154,6 +200,7 @@ object FrameCodec {
         val nonce = readLong(ext, 4)
 
         val auth = (flags and Frame.FLAG_AUTH) != 0
+        val encrypted = (flags and Frame.FLAG_ENCRYPTED) != 0
         val tail = if (auth) HMAC_SIZE else 0
         val payloadLen = len - tail
         if (payloadLen < pathLen) {
@@ -166,23 +213,63 @@ object FrameCodec {
         val rest = ByteArray(payloadLen)
         readFully(input, rest, 0, payloadLen)
 
+        val header = ByteArray(HEADER_SIZE)
+        System.arraycopy(head, 0, header, 0, V1_HEADER_SIZE)
+        System.arraycopy(ext, 0, header, V1_HEADER_SIZE, ext.size)
+
         if (auth) {
             if (hmacKey == null) throw ProtocolException("帧带 HMAC 但本端没有密钥")
             val actual = ByteArray(HMAC_SIZE)
             readFully(input, actual, 0, HMAC_SIZE)
-            // 重算：帧头 22 字节 + path + body
-            val head22 = ByteArray(HEADER_SIZE)
-            System.arraycopy(head, 0, head22, 0, V1_HEADER_SIZE)
-            System.arraycopy(ext, 0, head22, V1_HEADER_SIZE, ext.size)
-            val expected = FrameHmac.compute(hmacKey, head22, rest)
+            // 重算：帧头 22 字节 + path + body 字段（密文态）
+            val expected = FrameHmac.compute(hmacKey, header, rest)
             if (!FrameHmac.matches(expected, actual)) {
                 throw ProtocolException("HMAC 校验失败")
             }
         }
 
         val path = String(rest, 0, pathLen, Charsets.UTF_8)
-        val body = if (payloadLen > pathLen) rest.copyOfRange(pathLen, payloadLen) else ByteArray(0)
+        val bodyField = if (payloadLen > pathLen) rest.copyOfRange(pathLen, payloadLen) else ByteArray(0)
+        val body = if (encrypted) {
+            if (aeadKey == null) throw ProtocolException("帧已加密但本端没有载荷密钥")
+            require(aeadKey.size == HandshakeCrypto.KEY_SIZE) { "aeadKey 长度必须 ${HandshakeCrypto.KEY_SIZE} 字节" }
+            // AAD = 帧头 22 字节 || path；密文 = body 字段（含 16 字节 GCM tag）
+            val aad = ByteArray(HEADER_SIZE + pathLen)
+            System.arraycopy(header, 0, aad, 0, HEADER_SIZE)
+            System.arraycopy(rest, 0, aad, HEADER_SIZE, pathLen)
+            try {
+                decryptAead(aeadKey, aeadIv(seq, nonce), aad, bodyField)
+            } catch (e: GeneralSecurityException) {
+                throw ProtocolException("载荷解密认证失败（AES-GCM）：${e.javaClass.simpleName}")
+            }
+        } else {
+            bodyField
+        }
         return Frame(path, body, flags, seq, nonce)
+    }
+
+    // ---------------------------------------------------------------- AES-GCM
+
+    /** IV = seq(4B BE) || nonce(8B BE)，正好 12 字节；每帧 (seq, nonce) 唯一即 IV 不复用。 */
+    private fun aeadIv(seq: Int, nonce: Long): ByteArray {
+        val iv = ByteArray(GCM_IV_SIZE)
+        writeInt(iv, 0, seq)
+        writeLong(iv, 4, nonce)
+        return iv
+    }
+
+    private fun encryptAead(key: ByteArray, iv: ByteArray, aad: ByteArray, plaintext: ByteArray): ByteArray {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(GCM_TAG_SIZE * 8, iv))
+        cipher.updateAAD(aad)
+        return cipher.doFinal(plaintext)
+    }
+
+    private fun decryptAead(key: ByteArray, iv: ByteArray, aad: ByteArray, ciphertext: ByteArray): ByteArray {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(GCM_TAG_SIZE * 8, iv))
+        cipher.updateAAD(aad)
+        return cipher.doFinal(ciphertext)
     }
 
     // ---------------------------------------------------------------- 内部

@@ -1908,3 +1908,43 @@ RSSI 防丢在 M0 已判死：经典蓝牙 RFCOMM 连接态拿不到对端 RSSI�
 
 - `./gradlew assembleDebug :app:testDebugUnitTest :core-proto:test` 通过（app 65 例、core-proto 54 例全过）。
 - 真机 `9e1d07a6` 浅色 / 深色模式截图核对（`.shots/music-icons/home-light.png`、`home-dark.png`）：浅色下两侧浅灰圆 + 深色图标、中间深色圆角矩形 + 白色播放图标，音量 ±1 分列滑条左右；深色模式配色自动反转、美术发光描边保留。双机已装新 debug 包；未改协议、依赖、Manifest、只读文件。
+
+## 未发布（协议 V3 · C 档加固：ECDH + Keystore 身份密钥 + AES-GCM 载荷加密，2026-12-17）
+
+### 背景
+
+安全文档里 K-01 / K-02 / K-06 / K-14 的彻底方案（C 档）：每会话临时 ECDH 协商密钥 + AndroidKeyStore 长期身份密钥 + AES-256-GCM 载荷加密。此前 V2 的会话 HMAC 密钥只由双方 deviceId 与 nonce 派生，而二者在 `/hello` 里明文可见；通知 / 剪贴板 / 媒体载荷在应用层明文，只靠蓝牙链路加密。本轮把 C 档做成协议 V3，`FLAG_ENCRYPTED` 不再是空位。
+
+### 改动
+
+- **协议 V3（硬切，与 V2 不互通；双端必须同一构建）**：
+  - `core-proto/FrameCodec.kt`：`VERSION = 3`。`encode(..., aeadKey)` 用 AES-256-GCM 加密 body（密文后附 16B tag），IV = `seq(4B BE) || nonce(8B BE)`（正好 12B，不加字段），AAD = 帧头 22B || path；带 HMAC 时 HMAC 覆盖密文态（帧头 22B + path + body 字段）。`read(..., aeadKey)` 先验 HMAC 再 GCM 解密；缺 `aeadKey` / GCM 认证失败抛 `ProtocolException`；传 `FLAG_ENCRYPTED` 但无 `aeadKey` 编码侧 `require` 拒绝（不允许假加密帧）。`MAX_LEN` 保持 16MB（按用户决策）。新增常量 `GCM_TAG_SIZE=16`、`GCM_IV_SIZE=12`。
+  - `core-proto/HandshakeCrypto.kt`（新）：P-256（secp256r1）临时 ECDH（`generateEphemeral` / `parsePublicKey` 校验长度、P-256 曲线参数、点在曲线上且非无穷远点 / `sharedSecret`）；`helloSignaturePayload` = `"DualLink/HELLO/v3"` + 长度前缀(deviceId, nonce, eph)；`verifyHelloSignature`（SHA256withECDSA）；对称 `buildTranscript`（两端 `(deviceId, nonce, eph, idPub)` 按字典序排序）；`deriveSessionKeys` = HKDF-SHA256（salt = SHA-256(transcript)，info = `"DualLink/V3/session-keys"`，64B → `hmacKey` 32B + `aeadKey` 32B）；`hkdfSha256`（RFC 5869）；`deriveSession` 一步完成。
+  - `core-proto/IdentityKey.kt`（新）：`IdentityKey` 接口（公钥 SPKI + `sign`）、`IdentityKeys.fingerprintHex / shortFingerprint`。
+  - `app/security/IdentityKeyStore.kt`（新）：AndroidKeyStore 别名 `duallink_identity_v1`，EC P-256、`PURPOSE_SIGN|VERIFY`、摘要仅 SHA-256、不要求用户认证；懒加载缓存；失败返回 null 并落日志，**不降级软件密钥**；读出公钥再用 `HandshakeCrypto.isValidPublicKey` 复核；每次签名新建 `Signature("SHA256withECDSA")`。
+  - `app/link/LinkHub.kt`：`buildHello` 升 `v=3`，新增 `eph`（临时公钥）/ `idPub`（身份公钥）/ `sig`（身份签名）Base64 字段，失败发空串并日志；`onPeerHello` 在 `admitPeer` **之前**解析并校验 eph / idPub / 验签（缺或错一律 `rejectPeer`，不写信任列表 / 不写绑定）；`admitPeer` 后做身份公钥 TOFU 绑定（`Prefs.peerIdentityKeys`：首次记录并日志「首次绑定对端身份密钥 xxxx」，之后不一致拒连并提示换机 / 清数据 / 疑似中间人）；随后 `session?.establishCrypto(...)` 失败即 `rejectPeer`；握手完成日志加身份短指纹。
+  - `app/link/LinkSession.kt`：单字段 `sessionKeys: HandshakeCrypto.SessionKeys?`（@Volatile 一次赋值）+ `ephemeral` 临时密钥对；`attach()` 每会话重新生成临时密钥与会话 nonce；`localEphemeralSpki / localEphemeralBase64`；`localIdentityProvider` 注入点；`establishCrypto(peerDeviceId, peerNonce, peerEphemeralSpki, peerIdentitySpki): Boolean` 走 `HandshakeCrypto.deriveSession`，失败返回 false（不退回静态派生）；`send()` 非 `/hello` 必须密钥就绪并带 `hmacKey + aeadKey`；读循环按当前快照读取，非 `/hello` 帧必须同时 `isAuthenticated && isEncrypted`（否则 `ProtocolException` 断链）；`dispatch` 在 `sessionKeys` 已建立后忽略重复 / 重放的 hello；`replyPong` 无密钥丢弃、直写与回退都带两把密钥；`injectAttack` 适配加密帧（valid / stale / badhmac / tamperbody 带 aead，noauth 为明文无密钥帧）；`closeSocketQuietly` 清 keys + ephemeral。
+  - `app/link/LinkService.kt`：注入 `localIdentityProvider = { IdentityKeyStore.get() }`。
+  - `app/prefs/Prefs.kt`：新增 `peer_identity_keys`（`deviceId\u0001Base64(SPKI)` 的 StringSet）、`peerIdentityKeys`、`rememberPeerIdentityKey`；`resetPeerBinding()` 同步清身份绑定。
+  - 未改 Manifest、依赖、只读文件、版本号。
+
+### 边界
+
+- **版本硬切**：V2 对端（beta9 及更早）在帧头版本校验即被拒（`协议版本不匹配：期望 3`）；V3 双端必须同包。
+- `/hello` 本身仍明文（内含 deviceId、nonce、eph、idPub、sig；不含任何业务载荷）；业务帧全部加密 + HMAC。
+- 首次配对仍为 TOFU：首次见到某 deviceId 时记下其身份公钥，之后强绑定；不提供带外指纹核对。
+- 清除应用数据 / 卸载重装会丢 Keystore 身份密钥 → 对端身份绑定不一致而拒连，需在本机首页点「解除绑定」后重新配对。
+- 重放 / 重绑：每会话临时 ECDH 密钥对与会话 nonce 都重生成（前向保密 + 跨会话重放作废）；握手完成后忽略重复 hello。
+
+### 验证
+
+- 单测：`./gradlew assembleDebug :app:testDebugUnitTest :core-proto:test` `BUILD SUCCESSFUL`（app 65 例、core-proto 80 例全过）。
+  - `FrameCodecTest` 30 例（新增 11 例加密相关：加密 + HMAC 往返与长度含 tag/HMAC、线上字节不含明文、空 body 加密、缺载荷密钥、错误密钥、密文篡改 GCM 失败、带 HMAC 篡改先被 HMAC 拦、seq 改导致 IV/AAD 变、半包、aeadKey 长度、同明文不同 IV 密文不同）。
+  - `HandshakeCryptoTest` 15 例（RFC 5869 测试向量 1 / 3、HKDF 长度越界、两端派生一致、换临时公钥 / 任一握手字段即换密钥、摘要与传参顺序无关、畸形公钥 / 篡改点 / 非 P-256 曲线拒绝、非法公钥派生抛异常、签名验签各字段篡改失败、长度前缀防歧义、指纹）。
+- 真机双机（`9e1d07a6` Xiaomi 17 Max / HyperOS 3 ↔ `2edfbb59` Redmi Note 12 Turbo / ColorOS 17，同 debug 包）：
+  - 首次握手：两端日志 `身份密钥就绪｜指纹 …（AndroidKeyStore P-256）`（9e=446bde8dcd574ee3、2e=7f8c43a38da967c1）、`首次绑定对端身份密钥 …`、`会话密钥已建立｜…｜P-256 ECDH + HKDF（协议 V3）`、`握手完成｜…｜身份 …`；重启进程重连不再出现「首次绑定」（绑定复用、指纹一致）。
+  - 加密心跳：空闲 15s ping/pong（直写 pong）正常，多次 RTT 186~394ms，无协议错误。
+  - 加密通知镜像：2e 临时把 `com.android.shell` 加入白名单后 `cmd notification post` → 9e 日志 `← 收到通知 Shell：V3测试通知｜…`；测试后 2e 的 `duallink_prefs.xml` 已按备份原样写回（2760B、白名单无 shell）。
+  - 注入用例（9e → 2e）：`valid` 对端收到并解密 ping（98B）回 pong；`replay` / `stale` 判 `丢弃重放/陈旧帧 /ping`；`badhmac` / `tamperbody` 判 `协议失步：HMAC 校验失败` 并自动重连重建 V3 会话；`noauth` 明文帧判 `协议失步：收到未认证或未加密帧 /ping（协议 V3 要求业务帧加密并带 HMAC）` 并自动重连恢复。
+  - **实测中修掉的一个竞态**：`LinkSession.attach()` 原先先启动读循环再入队本端 hello，读循环可能先收到对端 hello 并触发应用层立刻回加密帧，抢在本端 hello 之前上线，对端无密钥读到后报「帧带 HMAC 但本端没有密钥」断链（首次实测第 1 轮出现）。已改为先 `helloProvider` 入写队列（seq=1、明文）再启动 writer / reader / watchdog，修正后首轮握手直接成功。
+  - 未实测：旧版 V2 包与 V3 混装的拒连（按单测版本校验与硬切断定）；身份公钥不一致（换机 / 清数据）的真机拒连路径（需清数据破坏现场，仅代码路径 + 验签单测覆盖）。
