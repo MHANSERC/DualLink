@@ -1773,3 +1773,27 @@ RSSI 防丢在 M0 已判死：经典蓝牙 RFCOMM 连接态拿不到对端 RSSI�
 
 - `./gradlew assembleDebug :app:testDebugUnitTest :core-proto:test`：`BUILD SUCCESSFUL`，app 单测 62 例全过（`ClipGuardTest` 24 例，新增 12 例覆盖五类新规则、关闭过滤开关、TTL 60 分钟上限、词表完整性）、core-proto 41 例全过。
 - 真机验证（待做）：A1 用磁贴与常驻通知按钮拉起抓取页各一次；A2 新装或 `pm clear` 后确认默认挂确认通知、点一下才写；A3 拿几段正常文本与一条验证码确认放行/拦截；A4 release 包 `am start -a debug_inject` 不转发。
+
+## 未发布（v1.1 加固 B1~B2：会话密钥混合 + 单帧上限，2026-12-17）
+
+### 改动
+
+- **B1** 会话级密钥混合：
+  - `core-proto/SessionNonce.kt`（新）：16 字节随机会话 nonce，32 位小写 hex，`generate()` / `isValid()`（长度、字符集不符一律非法）。
+  - `core-proto/FrameGuard.kt`：新增 `FrameHmac.deriveSessionKey(deviceIdA, nonceA, deviceIdB, nonceB)`，公式 `SHA-256("DualLink/HMAC/v2" || id1 || 0x00 || nonce1 || 0x00 || id2 || 0x00 || nonce2 || 0x00)`，两端 (deviceId, nonce) 按 deviceId 字典序排序（deviceId 相同则按 nonce 排），对称。旧 `deriveKey` 保留但标 `@Deprecated`、生产代码零调用（静态派生跨会话复用密钥，不能再用于会话密钥）。
+  - `link/LinkSession.kt`：`attach()` 每个新 socket 重新生成 `sessionNonce`（与旧密钥 / 序号 / 重放窗口一起重置）；`establishCrypto(peerDeviceId, peerNonce)` 用双方 deviceId + 双方 nonce 派生密钥，任一侧 deviceId / nonce 缺失或非法即 `dropPeer`，不退回静态派生。
+  - `link/LinkHub.kt`：`buildHello` 增加 `nonce` 字段（`session.localSessionNonce`）；`onPeerHello` 在 `admitPeer` **之前**校验对端 nonce，缺失/非法一律 `rejectPeer` 断开（旧版 beta9 对端会因此被拒，双端必须同版本）。
+  - 效果：上个会话抓到的合法帧，在新会话（新 nonce ⇒ 新密钥）下 HMAC 必不匹配，无法重放通过。
+- **B2** `core-proto/FrameCodec.kt`：`MAX_LEN` 从 16MB 收紧到 512KB（`512 * 1024`）。合法业务帧最大的是剪贴板：64K 字符上限经 `JsonFlat` 编码后中文约 192KB、4 字节 emoji 约 256KB、控制字符转义成 `\uXXXX` 最坏约 384KB，512KB 留余量。超限编码侧 `require` 拒绝、读取侧按失步断链。
+- README 协议说明与「已知限制」同步（会话密钥含会话 nonce、单帧上限 512KB、载荷未加密仍列已知限制）。
+
+### 边界
+
+- 会话 nonce 每会话（每次 socket attach）重新生成；同进程重连 = 新 nonce、新密钥，旧帧作废。
+- `/hello` 的 `v` 字段保持 `1` 未改（无代码消费）；缺 `nonce` 的旧对端在 `admitPeer` 之前就被拒，不会写入信任列表。
+- 未做：ECDH / Keystore 身份密钥 / AES-GCM 载荷加密（C 档，协议 V3）；TOFU 弹窗（B3）、有界队列限流（B4）仍留 v1.2。
+
+### 验证
+
+- `./gradlew assembleDebug :app:testDebugUnitTest :core-proto:test`：`BUILD SUCCESSFUL`，app 62 例全过、core-proto 52 例全过（`FrameCodecTest` 15→19 例：恰在 MAX_LEN 可编解码 / 超一字节编码被拒 / 读取 len 超新上限判失步 / 最坏剪贴板帧 < 512KB 且可编解码；`SessionNonceTest` 新增 7 例：生成合规且不重复 / 非法 nonce 拒绝 / 派生对称 / 换 nonce 即换密钥 / 新旧派生不同 / deviceId 相同仍对称 / 分隔符防拼接歧义）。
+- 真机验证（待做）：双端同包装 v1.1 建链正常（握手日志「已混入会话 nonce」、心跳与镜像正常）；v1.1 与 beta9 混装应被拒并日志提示缺 nonce；抓上个会话的帧在新会话重放应被 HMAC 校验拒。

@@ -15,6 +15,7 @@ import com.duallink.proto.JsonFlat
 import com.duallink.proto.Paths
 import com.duallink.proto.ProtocolException
 import com.duallink.proto.ReplayGuard
+import com.duallink.proto.SessionNonce
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -126,11 +127,24 @@ class LinkSession(
     /**
      * K-05：当前会话的 HMAC 密钥，null = 尚未协商（只能发明文 /hello）。
      *
-     * 不落盘：由两端 deviceId 各自派生，够用于「挡住链路上的第三方明文注入」，
-     * 但挡不住已准入对端伪造 —— 见方案 §7.7.4 已知局限。
+     * 不落盘：由双方 deviceId 与各自会话 nonce 共同派生（v1.1 B1），够用于「挡住链路上的
+     * 第三方明文注入」和「跨会话重放」，但挡不住已准入对端伪造 —— 见方案 §7.7.4 已知局限。
      */
     @Volatile
     private var hmacKey: ByteArray? = null
+
+    /**
+     * v1.1 B1：本会话的随机 nonce（32 位小写 hex）。
+     *
+     * 每次 [attach] 新 socket 时重新生成，随本端 /hello 的 `nonce` 字段发给对端，
+     * 并混入会话密钥派生：上个会话抓到的合法帧在新会话密钥下 HMAC 不匹配，重放直接作废。
+     * 只对端可见（已配对链路），不是秘密；但绝不能在会话中途重算，否则两端密钥对不上。
+     */
+    @Volatile
+    private var sessionNonce: String = ""
+
+    /** 只读暴露给应用层组 /hello（[com.duallink.app.link.LinkHub.buildHello]）。 */
+    val localSessionNonce: String get() = sessionNonce
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val writeQueue = Channel<ByteArray>(Channel.UNLIMITED)
@@ -229,21 +243,33 @@ class LinkSession(
     fun sendText(path: String, text: String) = send(path, text.toByteArray())
 
     /**
-     * K-05：收到对端 /hello 且应用层准入通过后，建立本会话的 HMAC 密钥（§7.7.4）。
+     * K-05 + v1.1 B1：收到对端 /hello 且应用层准入通过后，建立本会话的 HMAC 密钥（§7.7.4）。
      *
-     * 任一侧 deviceId 为空就断链而不是「装个空密钥继续跑」：后者会造成
-     * 「链路显示已连接、但数据帧全被对端丢弃」的静默半残状态，比直接断开难排查得多。
+     * 密钥 = SHA-256("DualLink/HMAC/v2" || 按 deviceId 排序的双方 (deviceId, 会话 nonce))：
+     * 本端 nonce 在 [attach] 新会话时生成、随本端 /hello 发出去；对端 nonce 来自对端 /hello。
+     *
+     * 任一侧 deviceId 或 nonce 缺失 / 格式非法就断链：不「装个空密钥继续跑」（会造成
+     * 链路显示已连接、数据帧全被对端丢弃的静默半残状态），也**不退回旧的静态派生**
+     * （那等于给「伪造一个不带 nonce 的 hello」这种降级攻击留门）。
      */
-    fun establishCrypto(peerDeviceId: String) {
+    fun establishCrypto(peerDeviceId: String, peerNonce: String) {
         val mine = localDeviceIdProvider?.invoke().orEmpty().trim()
         val peerId = peerDeviceId.trim()
-        if (mine.isEmpty() || peerId.isEmpty()) {
-            Log.w(TAG, "会话密钥协商失败：本机 deviceId=${maskId(mine)} 对端=${maskId(peerId)}")
-            dropPeer("会话密钥协商失败：deviceId 缺失，已断开")
+        val myNonce = sessionNonce
+        val otherNonce = peerNonce.trim()
+        if (mine.isEmpty() || peerId.isEmpty() ||
+            !SessionNonce.isValid(myNonce) || !SessionNonce.isValid(otherNonce)
+        ) {
+            Log.w(
+                TAG,
+                "会话密钥协商失败：本机 deviceId=${maskId(mine)} 对端=${maskId(peerId)} " +
+                    "本端 nonce ${myNonce.length} 位 对端 nonce ${otherNonce.length} 位"
+            )
+            dropPeer("会话密钥协商失败：deviceId 或会话 nonce 缺失/非法，已断开")
             return
         }
-        hmacKey = FrameHmac.deriveKey(mine, peerId)
-        Log.i(TAG, "会话密钥已建立｜本机 ${maskId(mine)}｜对端 ${maskId(peerId)}")
+        hmacKey = FrameHmac.deriveSessionKey(mine, myNonce, peerId, otherNonce)
+        Log.i(TAG, "会话密钥已建立｜本机 ${maskId(mine)}｜对端 ${maskId(peerId)}｜已混入会话 nonce")
     }
 
     /** K-05（§K-12）：日志只露前 6 位，不写完整 deviceId。 */
@@ -478,9 +504,11 @@ class LinkSession(
         attachedAt = now()
         drainQueue()
 
-        // K-05：新 socket = 新会话。旧密钥、旧序号、旧重放窗口一律作废，
+        // K-05 + v1.1 B1：新 socket = 新会话。旧密钥、旧序号、旧重放窗口、旧会话 nonce 一律作废，
         // 否则重连后对端会用新密钥收到的帧被判「序号回退」而整批丢弃。
+        // 会话 nonce 每次新会话重新生成：混进密钥派生后，上个会话抓到的合法帧直接作废。
         hmacKey = null
+        sessionNonce = SessionNonce.generate()
         sequence.reset()
         replayGuard.reset()
 
@@ -494,8 +522,9 @@ class LinkSession(
         readerJob = scope.launch { readerLoop(s) }
         watchdogJob = scope.launch { watchdogLoop() }
 
-        // 握手：交换 deviceId / 角色 / 方向配置 / capabilities
-        // 这一帧必须明文（send 内部对 HELLO 强制 hmacKey=null），对端靠它派生密钥。
+        // 握手：交换 deviceId / 会话 nonce / 角色 / 方向配置 / capabilities
+        // 这一帧必须明文（send 内部对 HELLO 强制 hmacKey=null），对端靠它（本端 deviceId +
+        // 本会话 nonce）才能算出同一把密钥；attach 上面已先重置好 sessionNonce，再调 helloProvider。
         helloProvider?.let { sendText(Paths.HELLO, it()) }
     }
 

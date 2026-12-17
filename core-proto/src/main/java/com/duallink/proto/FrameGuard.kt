@@ -16,15 +16,28 @@ object FrameHmac {
     /** 派生密钥的固定前缀，改它等于改协议版本。 */
     private const val PREFIX = "DualLink/HMAC/v1"
 
+    /** v1.1 B1 起含会话 nonce 的派生前缀：与旧公式刻意不同，旧系数派生出的密钥必然对不上。 */
+    private const val PREFIX_V2 = "DualLink/HMAC/v2"
+
+    /** 段间分隔符：防止「deviceId 与 nonce 首尾相接」造成歧义。 */
+    private const val SEP: Byte = 0x00
+
     const val KEY_SIZE: Int = 32
     private const val ALGORITHM = "HmacSHA256"
 
     /**
-     * 由两端 deviceId 派生会话密钥。
+     * 由两端 deviceId 派生密钥（旧公式，已弃用）。
      *
      * 两端各自计算，不落盘、不上线：`SHA-256("DualLink/HMAC/v1" || min || max)`，
      * 其中 min / max 按字典序取，保证 A、B 两端结果一致。
+     *
+     * v1.1 加固 B1 起会话密钥改为 [deriveSessionKey]（混入每会话随机 nonce）：
+     * 本函数的密钥是静态的，跨会话复用，旧会话的合法帧可在新会话重放，**禁止再用于会话密钥协商**。
      */
+    @Deprecated(
+        "会话密钥必须走 deriveSessionKey（混入会话 nonce），静态派生会跨会话复用密钥",
+        ReplaceWith("FrameHmac.deriveSessionKey(deviceIdA, nonceA, deviceIdB, nonceB)"),
+    )
     fun deriveKey(deviceIdA: String, deviceIdB: String): ByteArray {
         val first = if (deviceIdA <= deviceIdB) deviceIdA else deviceIdB
         val second = if (deviceIdA <= deviceIdB) deviceIdB else deviceIdA
@@ -32,6 +45,40 @@ object FrameHmac {
         md.update(PREFIX.toByteArray(Charsets.UTF_8))
         md.update(first.toByteArray(Charsets.UTF_8))
         md.update(second.toByteArray(Charsets.UTF_8))
+        return md.digest()
+    }
+
+    /**
+     * 由双方 deviceId 与各自会话 nonce 派生会话密钥（v1.1 B1）。
+     *
+     * 公式：`SHA-256("DualLink/HMAC/v2" || id1 || 0x00 || nonce1 || 0x00 || id2 || 0x00 || nonce2 || 0x00)`。
+     * 两端的 (deviceId, nonce) 按 **deviceId 字典序** 排成 (1, 2)，保证 A、B 两端算出的结果一致；
+     * 极端情况下两端 deviceId 相同，则退化为按 nonce 排序，仍然对称。
+     *
+     * 每会话 nonce 不同 ⇒ 密钥不同 ⇒ 旧会话抓到的帧换会话后 HMAC 不匹配，重放直接作废。
+     * 这只是把「静态密钥」变成「每次握手都换的密钥」，仍然挡不住已准入对端伪造（无 ECDH）
+     * —— 彻底方案属协议 V3（详见安全文档已知限制）。
+     */
+    fun deriveSessionKey(
+        deviceIdA: String,
+        nonceA: String,
+        deviceIdB: String,
+        nonceB: String,
+    ): ByteArray {
+        val aFirst = when {
+            deviceIdA != deviceIdB -> deviceIdA < deviceIdB
+            else -> nonceA <= nonceB
+        }
+        val id1 = (if (aFirst) deviceIdA else deviceIdB).toByteArray(Charsets.UTF_8)
+        val n1 = (if (aFirst) nonceA else nonceB).toByteArray(Charsets.UTF_8)
+        val id2 = (if (aFirst) deviceIdB else deviceIdA).toByteArray(Charsets.UTF_8)
+        val n2 = (if (aFirst) nonceB else nonceA).toByteArray(Charsets.UTF_8)
+        val md = MessageDigest.getInstance("SHA-256")
+        md.update(PREFIX_V2.toByteArray(Charsets.UTF_8))
+        md.update(id1); md.update(SEP)
+        md.update(n1); md.update(SEP)
+        md.update(id2); md.update(SEP)
+        md.update(n2); md.update(SEP)
         return md.digest()
     }
 
