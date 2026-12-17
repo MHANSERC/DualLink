@@ -16,7 +16,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,12 +52,12 @@ fun BatteryBoardCard(
 ) {
     val ctx = LocalContext.current
     val visible = visibleState.value
-    val peerRaw by BatteryModule.peer.collectAsState()
-    val noteRaw by BatteryModule.note.collectAsState()
-    // 主页隐藏时这些值冻结：预渲染后卡片一直留在组合里，
-    // 不冻结的话每 10s 的本机读数和对端推帧都会在隐藏页上重组
-    val peer by remember { derivedStateOf { if (visible) peerRaw else null } }
-    val note by remember { derivedStateOf { if (visible) noteRaw else "" } }
+    // 直接收集对端电量 / 提示，不套 remember { derivedStateOf { if (visible) … } }：
+    // 那层「隐藏时冻结」在 debug 包正常，但 R8 release 包上对端帧写入 StateFlow 后界面不刷新
+    // （2026-12-17 真机复现：日志已收到 77%，卡片仍显示等待对端上报）；这两行状态量很小，
+    // 隐藏页上跟随重组可接受，稳定优先。
+    val peer by BatteryModule.peer.collectAsState()
+    val note by BatteryModule.note.collectAsState()
     var local by remember { mutableStateOf(BatteryModule.readLocal(ctx)) }
     var granted by remember { mutableStateOf(BatteryModule.hasReadGrant(ctx)) }
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
