@@ -1797,3 +1797,22 @@ RSSI 防丢在 M0 已判死：经典蓝牙 RFCOMM 连接态拿不到对端 RSSI�
 
 - `./gradlew assembleDebug :app:testDebugUnitTest :core-proto:test`：`BUILD SUCCESSFUL`，app 62 例全过、core-proto 52 例全过（`FrameCodecTest` 15→19 例：恰在 MAX_LEN 可编解码 / 超一字节编码被拒 / 读取 len 超新上限判失步 / 最坏剪贴板帧 < 512KB 且可编解码；`SessionNonceTest` 新增 7 例：生成合规且不重复 / 非法 nonce 拒绝 / 派生对称 / 换 nonce 即换密钥 / 新旧派生不同 / deviceId 相同仍对称 / 分隔符防拼接歧义）。
 - 真机验证（待做）：双端同包装 v1.1 建链正常（握手日志「已混入会话 nonce」、心跳与镜像正常）；v1.1 与 beta9 混装应被拒并日志提示缺 nonce；抓上个会话的帧在新会话重放应被 HMAC 校验拒。
+
+## 修正（按用户决策恢复剪贴板默认行为，2026-12-17）
+
+用户明确否决了前一条 A2 / A3 中对剪贴板的行为改动，要求「剪贴板收到就自动落到接收端剪贴板、不要拦截」，本条目取代前一条中的对应部分（前一条记录保留不删）：
+
+### 改动
+
+- **A2 回退**：`ClipModule.KEY_AUTO_APPLY` 默认值恢复 `true`（收到即自动写入接收端剪贴板）；说明页 / README / `ClipSync`、`LinkHub`、`LinkService` 文案恢复「默认收到即写」口径。
+- **A3 回退**：移除 5 类新增拦截规则（64 位十六进制私钥、`0x`+40 位地址、12/24 词助记词、`Bearer` 令牌、纯 4~8 位验证码）与 `clip/Bip39Words.kt` 词表、对应单测；**保留** `ClipGuard.MAX_TTL_MS` 60 分钟上限与 `ClipModule.ttlMs()` 上界引用（默认 5 分钟、1/5/15 档不变）。
+- **凭据过滤默认关闭**：`ClipModule.KEY_FILTER_SENSITIVE` 默认值 `true` → `false`（与用户当前现场一致：剪贴板默认不拦任何内容，要拦凭据请手动打开开关）；设置项 summary 与说明页「安全与隐私」同步。
+- 仍保留的 v1.1 加固：A1（`ClipGrabActivity` `exported=false`）、A4（`handleDebugInject` debuggable 早退）、B1（会话 nonce 混合）、B2（单帧上限 512KB）。
+
+### 验证
+
+- `./gradlew assembleDebug :app:testDebugUnitTest :core-proto:test` 通过（app 51 例、core-proto 52 例全过）。
+- 真机双机（`9e1d07a6` 主力机 / `2edfbb59` 备用机，均 debug 包装 v1.1 同包）：
+  - 备用机复制 `hello_v11` 点磁贴 → 主力机日志 `← 收到对端剪贴板 9 字，已挂通知等用户确认`（旧默认关闭时的确认链路仍可用）→ 点通知 `写入本机剪贴板` → `已确认写入本机剪贴板 9 字（回读一致）`；主力机剪贴板粘贴出 `hello_v11`。
+  - 回退后复测：备用机复制 `123456`（验证码形态）点磁贴 → `→ 已发送剪贴板 6 字`；主力机日志 `← 已写入本机剪贴板 6 字（回读一致；后台可见：已授权「显示在其他应用上层」）` / `← 已确认写入本机剪贴板 6 字（直接写入，回读一致）`，**无待确认通知**，剪贴板粘贴出 `123456`（未被拦截）。
+  - 说明：`filter_sensitive=false` 现场保留（主力机 prefs 原有），备用机无存储值时走新默认 `false`。

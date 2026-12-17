@@ -50,29 +50,6 @@ object ClipGuard {
         "api_key",
     )
 
-    /** 64 位十六进制串（32 字节）：secp256k1 私钥 / Ed25519 种子 / 裸哈希形态。 */
-    private val HEX64 = Regex("(?<![0-9A-Fa-f])[0-9A-Fa-f]{64}(?![0-9A-Fa-f])")
-
-    /** 0x + 40 位十六进制：EVM 系钱包地址形态。 */
-    private val HEX_ADDR = Regex("(?<![0-9A-Za-z])0x[0-9a-fA-F]{40}(?![0-9A-Za-z])")
-
-    /**
-     * Authorization: Bearer 令牌。
-     *
-     * 两种命中形态：带明显随机长度的串（≥20 位，不必含数字）；或 8 位以上且含数字
-     * （覆盖较短的随机令牌）。「Bearer authentication」这类正文（后面跟的纯小写长单词
-     * 不足 20 位且不含数字）不命中，避免误拦正常的英文说明文字。
-     */
-    private val BEARER = Regex(
-        "(?i)\\bbearer\\s+(?:[A-Za-z0-9._~+/=-]{20,}|(?=[A-Za-z0-9._~+/=-]*[0-9])[A-Za-z0-9._~+/=-]{8,})"
-    )
-
-    /** 纯 4~8 位数字：短信验证码 / 一次性口令的常见形态（日期、邮编、订单号也会被连带拦下，按用户决策接受）。 */
-    private val SHORT_CODE = Regex("^\\d{4,8}$")
-
-    /** 空白切分（助记词按词查表）。 */
-    private val WHITESPACE = Regex("\\s+")
-
     /**
      * 检查一段剪贴板文本是否允许上链路。
      *
@@ -125,26 +102,9 @@ object ClipGuard {
             return Veto("内容含疑似凭据（$it）")
         }
         if (JWT.containsMatchIn(raw)) return Veto("内容疑似 JWT 令牌")
-        if (BEARER.containsMatchIn(raw)) return Veto("内容疑似 Bearer 令牌")
-        if (HEX64.containsMatchIn(raw)) return Veto("内容疑似 64 位十六进制私钥/种子")
-        if (HEX_ADDR.containsMatchIn(raw)) return Veto("内容疑似钱包地址（0x + 40 位十六进制）")
-        if (looksLikeMnemonic(raw)) return Veto("内容疑似助记词（12 / 24 词）")
         if (looksLikeCard(raw)) return Veto("内容疑似银行卡号")
-        if (SHORT_CODE.matches(raw.trim())) return Veto("内容疑似验证码（纯 4~8 位数字）")
         if (looksLikeToken(raw)) return Veto("内容疑似密钥/令牌")
         return null
-    }
-
-    /**
-     * 助记词形态：按空白切分恰好 12 或 24 个词，且每个词都在 BIP-39 英文词表里。
-     *
-     * BIP-39 词表刻意不含 the / is / a / and 这类虚词，普通英文句子要 12 个词全落进词表
-     * 几乎不可能，所以这条规则的误伤面比「12 个英文单词」这种纯形状判断小得多。
-     */
-    private fun looksLikeMnemonic(text: String): Boolean {
-        val tokens = text.trim().split(WHITESPACE)
-        if (tokens.size != 12 && tokens.size != 24) return false
-        return tokens.all { it in Bip39Words.SET }
     }
 
     /**
