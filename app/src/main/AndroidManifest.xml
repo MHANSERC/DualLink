@@ -148,8 +148,11 @@
 
         <!-- P2 的无 UI 抓取页：拿焦点 → 读剪贴板 → 发 /clip/text → 立即结束。
              无界面所以不新建 style，直接挂系统半透明主题；不驻留最近任务、不进历史栈。
-             数据流向固定为「本机剪贴板 → 已配对对端」，不返回任何结果给调用方，
-             exported=true 只是让磁贴 / 通知 action / adb 都能拉起它。
+             数据流向固定为「本机剪贴板 → 已配对对端」，不返回任何结果给调用方。
+             exported=false（v1.1 加固 A1）：只允许本 App 自己的显式组件 PendingIntent 拉起
+             （磁贴 ClipTileService 与常驻通知按钮，均走 clip/ClipEntrances.kt 的 grabIntent），
+             堵掉「任意本机 App 拉起它把剪贴板发给对端」；PendingIntent 以本 App 身份执行，
+             不受 exported 限制。副作用是 adb am start 调试入口失效，验证请走磁贴或通知按钮。
 
              taskAffinity 必须与主界面分开：默认亲和性是包名，会和 MainActivity 挤在同一个任务里。
              那种情况下 NEW_TASK 拉起等于「把整个 DualLink 任务搬到前台」，透明页 finish 之后
@@ -158,7 +161,7 @@
         <activity
             android:name=".clip.ClipGrabActivity"
             android:excludeFromRecents="true"
-            android:exported="true"
+            android:exported="false"
             android:noHistory="true"
             android:taskAffinity="com.duallink.app.clipgrab"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />

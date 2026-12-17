@@ -7,6 +7,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
@@ -223,11 +224,14 @@ class MainActivity : ComponentActivity() {
      *
      * LinkService 未 exported，adb shell 无法直接 startservice，所以由 Activity 转一次命令；
      * 真正的开关在服务侧（debuggable 判定），release 构建即使收到这个 Intent 也只会打一行忽略日志。
+     * v1.1 加固 A4：这里再加一层 debuggable 早退，release 包连 startService 都不转发，
+     * 与服务侧判定形成双保险（Activity 本身是 LAUNCHER 入口，谁都能 start，必须自己挡）。
      *
      * 用法：adb shell am start -a debug_inject --es kind valid -n com.duallink.app/.MainActivity
      */
     private fun handleDebugInject(intent: Intent?) {
         if (intent?.action != LinkService.ACTION_DEBUG_INJECT) return
+        if ((applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) == 0) return
         val kind = intent.getStringExtra(LinkService.EXTRA_KIND).orEmpty()
         val cmd = Intent(this, LinkService::class.java)
             .setAction(LinkService.ACTION_DEBUG_INJECT)

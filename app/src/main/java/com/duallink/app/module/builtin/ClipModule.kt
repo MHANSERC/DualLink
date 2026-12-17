@@ -2,6 +2,7 @@ package com.duallink.app.module.builtin
 
 import android.content.Context
 import com.duallink.app.clip.ClipEntrances
+import com.duallink.app.clip.ClipGuard
 import com.duallink.app.clip.ClipSync
 import com.duallink.app.module.DualLinkModule
 import com.duallink.app.module.ModuleAbout
@@ -46,6 +47,9 @@ object ClipModule : DualLinkModule, ModuleSwitchAware, ModuleSettingAware {
     /** 默认有效期（分钟），与 [com.duallink.app.clip.ClipGuard.TTL_MS] 保持一致。 */
     const val DEFAULT_TTL_MINUTES = "5"
 
+    /** 有效期的上限（分钟），直接引用 [ClipGuard.MAX_TTL_MS]，避免两处常量再漂移。 */
+    private val MAX_TTL_MINUTES = ClipGuard.MAX_TTL_MS / 60_000L
+
     override val id: String = MODULE_ID
 
     override val name: String = "剪贴板同步"
@@ -57,9 +61,11 @@ object ClipModule : DualLinkModule, ModuleSwitchAware, ModuleSettingAware {
             key = KEY_AUTO_APPLY,
             title = "收到对端剪贴板立即写入",
             type = ModuleSettingType.SWITCH,
-            defaultValue = "true",
-            summary = "开启后收到即写进本机剪贴板，不再弹通知等确认；凭据拦截与过期拒收仍照常生效。" +
-                "关闭后退回「通知确认」模式：收到只挂通知，点一下才写入",
+            // v1.1 起默认关闭：应用层未加密时「静默覆盖剪贴板」是唯一用户无感知的注入面，
+            // 改回「通知点一下才写」只多一次点击、功能不丢；已改过设置的老用户不受影响。
+            defaultValue = "false",
+            summary = "默认关闭：收到只挂确认通知，点一下才写入本机剪贴板。" +
+                "开启后收到即写进本机剪贴板、不再弹通知等确认；凭据拦截与过期拒收仍照常生效",
         ),
         ModuleSetting(
             key = KEY_NOTIF_ACTION,
@@ -88,13 +94,14 @@ object ClipModule : DualLinkModule, ModuleSwitchAware, ModuleSettingAware {
     /**
      * 说明页正文。
      *
-     * 只写当前真实能力（发送手动触发、只支持文本、接收端默认收到即写入、5 分钟默认有效期），
-     * 「任意 App 复制即同步」在无 Shizuku 下仍不成立，不能暗示。接收端已由用户确认改为
-     * 「直接自动写入」：凭据拦截与过期拒收不放开，命中只挂提示通知、不写剪贴板。
+     * 只写当前真实能力（发送手动触发、只支持文本、接收端默认「通知确认」、5 分钟默认有效期），
+     * 「任意 App 复制即同步」在无 Shizuku 下仍不成立，不能暗示。v1.1 起因应用层未加密，
+     * 「收到即自动写入」改为默认关闭（用户可在设置里自行打开）：凭据拦截与过期拒收不放开，
+     * 命中只挂提示通知、不写剪贴板。
      */
     override val about: ModuleAbout = ModuleAbout(
         summary = "把一台手机上复制的一段文字送到另一台手机的剪贴板。发送端点一下触发，" +
-            "接收端默认收到即写进本机剪贴板，不再需要点通知确认。",
+            "接收端默认挂出确认通知，点一下才写进本机剪贴板。",
         sections = listOf(
             ModuleAboutSection(
                 title = "怎么用",
@@ -102,8 +109,8 @@ object ClipModule : DualLinkModule, ModuleSwitchAware, ModuleSettingAware {
                     "1. 两台设备先连上链路（首页显示已连接）。",
                     "2. 在发送端复制好文字，下拉快捷设置面板点「同步剪贴板」磁贴；或点常驻通知里的「发送剪贴板」。",
                     "3. 屏幕闪一下就结束：成功与否只弹一条 Toast，不留页面。",
-                    "4. 接收端收到后直接写进本机剪贴板，不弹确认通知，也不会弹 Toast。",
-                    "5. 想回到「点一下才写入」，把设置项「收到对端剪贴板立即写入」关掉即可，收到会改挂确认通知。",
+                    "4. 接收端收到后挂出一条「收到对端剪贴板」通知，点一下或按「写入本机剪贴板」才写进去。",
+                    "5. 想免去这次点击，可在设置里打开「收到对端剪贴板立即写入」：开启后收到即写进本机剪贴板，不再弹确认通知。",
                 ),
             ),
             ModuleAboutSection(
@@ -120,12 +127,12 @@ object ClipModule : DualLinkModule, ModuleSwitchAware, ModuleSettingAware {
             ModuleAboutSection(
                 title = "接收端怎么写进去",
                 lines = listOf(
-                    "默认「收到即写入」：帧到了就校验、过滤，两项都通过就直接写进本机剪贴板，不弹确认通知。",
+                    "默认「通知确认」：帧到了先校验、过滤，通过后挂出确认通知，点一下才写入本机剪贴板。",
+                    "打开「收到对端剪贴板立即写入」后改为「收到即写入」：两项都通过就直接写进本机剪贴板，不弹确认通知。",
                     "写完一定回读校验：只有回读到的内容与对端一致才算成功，不会出现「日志说写了、其实没写进去」。",
                     "后台写入被系统拦下时，会自动拉起一个看不见的透明页抢焦点补写并再次回读校验。",
                     "透明页也补不进去（例如系统禁止后台弹页），才降级成一条「未能自动写入剪贴板」通知，点「写入本机剪贴板」即可写入。",
-                    "写入是无感知的：对端一发送，你当前的剪贴板就会被覆盖。介意这一点可在设置里关掉「收到对端剪贴板立即写入」。",
-                    "关掉后退回「通知确认」：收到只挂「收到对端剪贴板」通知，点开或按「写入本机剪贴板」才写进去。",
+                    "自动写入是无感知的：对端一发送，你当前的剪贴板就会被覆盖；默认关闭就是为了避免用户无感知的剪贴板覆盖——收到即写入模式请按需自行打开。",
                     "两种模式共用同一套过滤与时效校验，不存在「自动模式放松检查」的分支。",
                 ),
             ),
@@ -144,10 +151,10 @@ object ClipModule : DualLinkModule, ModuleSwitchAware, ModuleSettingAware {
                 title = "安全与隐私",
                 lines = listOf(
                     "只同步文本：图片、文件、富文本格式一律不支持，按纯文本处理。",
-                    "默认拦截疑似凭据（密码、私钥、JWT、银行卡号、API Key），命中即中止并写日志（只记原因，不记内容）。",
+                    "默认拦截疑似凭据（密码、私钥、JWT、Bearer 令牌、钱包地址与助记词、银行卡号、短信验证码、API Key），命中即中止并写日志（只记原因，不记内容）；纯 4~8 位数字的日期、邮编等也会被一并拦下。",
                     "凭据拦截与有效期在自动写入模式下同样生效：命中就不写入，只挂一条「对端剪贴板未写入」提示通知，说明拒收原因。",
-                    "对端片段带时间戳，超过有效期（默认 5 分钟）直接丢弃，同样只挂「未写入」提示；明显来自未来的时间戳一样丢弃。",
-                    "关闭自动写入后，待确认片段只存内存、不落盘：进程被杀时通知一起消失，不会留下可被误确认的旧内容。",
+                    "对端片段带时间戳，超过有效期（默认 5 分钟，可设置上限 60 分钟）直接丢弃，同样只挂「未写入」提示；明显来自未来的时间戳一样丢弃。",
+                    "待确认片段只存内存、不落盘：进程被杀时通知一起消失，不会留下可被误确认的旧内容。",
                     "日志只记字数与结果，不记剪贴板内容。",
                 ),
             ),
@@ -225,10 +232,10 @@ object ClipModule : DualLinkModule, ModuleSwitchAware, ModuleSettingAware {
     fun sensitiveFilterEnabled(ctx: Context?): Boolean =
         ModuleSettings.readBool(ctx, MODULE_ID, setting(KEY_FILTER_SENSITIVE))
 
-    /** 接收片段的有效期（毫秒）。取值非法时退回默认 5 分钟，不让脏数据变成「永久有效」。 */
+    /** 接收片段的有效期（毫秒）。取值非法或超过 [ClipGuard.MAX_TTL_MS] 时退回默认 5 分钟，不让脏数据变成「永久有效」。 */
     fun ttlMs(ctx: Context?): Long {
         val minutes = ModuleSettings.read(ctx, MODULE_ID, setting(KEY_TTL_MINUTES)).toLongOrNull()
-        val safe = if (minutes == null || minutes !in 1L..1440L) DEFAULT_TTL_MINUTES.toLong() else minutes
+        val safe = if (minutes == null || minutes !in 1L..MAX_TTL_MINUTES) DEFAULT_TTL_MINUTES.toLong() else minutes
         return safe * 60_000L
     }
 

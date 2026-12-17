@@ -1751,3 +1751,25 @@ RSSI 防丢在 M0 已判死：经典蓝牙 RFCOMM 连接态拿不到对端 RSSI�
 - `./gradlew assembleDebug :app:testDebugUnitTest` 通过；`./gradlew assembleRelease` 通过并重新对齐签名。
 - 真机 `9e1d07a6` 装修复 release 包：点「刷新对端」→ 日志 `← 对端电量 77%（充电中）` → 卡片显示「对端 77% 充电中｜刚刚」（修复前同场景一直「— / 等待对端上报」）；截图 `.shots/battery-fix-release-2.png`、修复前 `.shots/battery-bug-refresh.png`。
 - `v1.1_beta9` prerelease 的 tag 与附件已替换为修复版（发布后不久，未对外扩散）。
+
+## 未发布（v1.1 加固 A1~A4：单端生效的四项，2026-12-17）
+
+### 改动
+
+- **A1** `AndroidManifest.xml`：`clip.ClipGrabActivity` 改 `exported=false`，堵掉「任意本机 App 拉起它把剪贴板发给对端」。磁贴（`ClipTileService`）与常驻通知按钮本来就都走 `clip/ClipEntrances.kt` 的显式组件 `PendingIntent`（以本 App 身份执行，不受 `exported` 限制），拉起端无需改动；`ClipTileService` 自身 `exported=true` 保留（系统绑定磁贴服务需要）。副作用：`adb shell am start -n .../.clip.ClipGrabActivity` 调试入口失效，验证改走磁贴或通知按钮。
+- **A4** `MainActivity.handleDebugInject()`：加 `FLAG_DEBUGGABLE` 早退，release 包连 `startService` 都不转发；与 `LinkService` 侧的 `isDebuggable()` 判定形成双保险。
+- **A3** `clip/ClipGuard.kt`：拦截规则补 5 类——64 位十六进制私钥/种子、`0x`+40 位十六进制地址、12/24 词 BIP-39 英文助记词（新增 `clip/Bip39Words.kt` 标准 2048 词表，按词查表而非纯形状判断，避免误伤普通英文句子）、`Bearer` 令牌（≥20 位，或 8 位以上且含数字）、纯 4~8 位数字验证码（日期、邮编等同样形状一并拦，按用户决策接受）。`MAX_TTL_MS` 从 24 小时收紧到 60 分钟；`ClipModule.ttlMs()` 的校验上界改为直接引用 `ClipGuard.MAX_TTL_MS`，默认 5 分钟不变、设置项 1/5/15 分钟三档不变。
+- **A2** `module/builtin/ClipModule.kt`：`KEY_AUTO_APPLY`（收到对端剪贴板立即写入）默认值 `true` → `false`，回到「挂确认通知，点一下才写」；说明页文案（summary / 怎么用 / 接收端怎么写进去 / 安全与隐私）同步改写，README 功能表、`ClipSync` / `LinkHub` / `LinkService` 相关注释同步。已改过设置的存量用户不受影响（盘上已有值优先），只影响新装与未改过该项的用户；`ModuleSettings` 未改。
+
+### 边界
+
+- 纯 4~8 位数字规则会连带拦下日期（如 `20261217`）、邮编、金额等纯数字内容；带文字的「验证码 123456」不拦（只判整段纯数字）。
+- 64 位十六进制规则同样会拦 64 位裸哈希（如 SHA-256 校验和），按用户决策接受。
+- 关闭「拦截疑似凭据内容」后新增规则与原有规则一并放开（长度与空内容校验始终生效）。
+- 助记词只认英文词表（BIP-39 中文助记词无空格拼接、切词不可靠，不纳入）；词表是标准公开数据，不是密钥。
+- B1~B2 未包含在本条目，单独提交。
+
+### 验证
+
+- `./gradlew assembleDebug :app:testDebugUnitTest :core-proto:test`：`BUILD SUCCESSFUL`，app 单测 62 例全过（`ClipGuardTest` 24 例，新增 12 例覆盖五类新规则、关闭过滤开关、TTL 60 分钟上限、词表完整性）、core-proto 41 例全过。
+- 真机验证（待做）：A1 用磁贴与常驻通知按钮拉起抓取页各一次；A2 新装或 `pm clear` 后确认默认挂确认通知、点一下才写；A3 拿几段正常文本与一条验证码确认放行/拦截；A4 release 包 `am start -a debug_inject` 不转发。

@@ -61,7 +61,7 @@ class LinkService : Service() {
         /**
      * 剪贴板同步（P2）：把已暂存的对端片段写入本机剪贴板。
      *
-     * 只在「通知确认」模式下用到：默认的「收到即写入」由 [com.duallink.app.clip.ClipSync.onIncoming]
+     * 默认「通知确认」模式走这里；设置里打开「收到即写入」后由 [com.duallink.app.clip.ClipSync.onIncoming]
      * 直接写剪贴板，不会走这个 action。
      * 由「收到对端剪贴板」通知的 action / contentIntent 投递过来，也就是用户点过之后才进得来。
      * 注意：这条服务路径在部分 ROM（ColorOS）上并不可靠 —— 从通知进来时进程仍可能是后台状态，
