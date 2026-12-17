@@ -181,7 +181,7 @@ import com.duallink.app.ui.components.SectionCard
 import com.duallink.app.ui.components.SegmentedChoiceRow
 import com.duallink.app.ui.components.StatusTag
 import com.duallink.app.ui.components.TagTone
-import com.duallink.app.ui.StartPermissionScreen
+import com.duallink.app.ui.OnboardingScreen
 import com.duallink.app.ui.theme.ArtState
 import com.duallink.app.ui.theme.DualLinkTheme
 import com.duallink.app.ui.theme.EnergyMark
@@ -249,9 +249,9 @@ class MainActivity : ComponentActivity() {
                     color = MaterialTheme.colorScheme.background
                 ) {
                     val appCtx = LocalContext.current
-                    // 首启分支：没走过「开始界面」就先处理「附近的设备」权限，免得进了主页
-                    // 才发现扫描不到对端。注意 MirrorScreen 内部行为（含 LinkService.ensureRunning）
-                    // 一点没动，这里只做入口切换。
+                    // 首启分支（#27 首次引导合一）：没走过引导就先走「角色 → 蓝牙权限 → 配对与连接
+                    // → 通知使用权 → 电池与后台」五步向导，免得进了主页才发现扫描不到对端、收不到通知。
+                    // 注意 MirrorScreen 内部行为（含 LinkService.ensureRunning）一点没动，这里只做入口切换。
                     var startDone by remember { mutableStateOf(appCtx.startPermissionDone) }
                     // 二级页（消息同步应用 / 权限引导）不再换掉主页：主页留在下面，二级页盖在上面，
                     // 做「容器变换」——从被点的那张卡片带圆角长到整屏，退回时原路缩回那张卡片。
@@ -285,7 +285,8 @@ class MainActivity : ComponentActivity() {
                                 .energyAmbient()
                         ) {
                             if (!started) {
-                                StartPermissionScreen(
+                                OnboardingScreen(
+                                    firstRun = true,
                                     onDone = {
                                         appCtx.startPermissionDone = true
                                         startDone = true
@@ -333,7 +334,9 @@ class MainActivity : ComponentActivity() {
                                 }
                                 if (guideOpen) {
                                     ExpandablePage(origin = guideOrigin, progress = guideProgress) {
-                                        StartPermissionScreen(onDone = { guideClosing = true })
+                                        // 重入引导：不显示「稍后设置」，右上角给关闭按钮；
+                                        // 起始步骤落在第一个未完成的权限/设置上（见 OnboardingFlow.initialStep）
+                                        OnboardingScreen(firstRun = false, onDone = { guideClosing = true })
                                     }
                                 }
                             }
