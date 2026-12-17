@@ -1137,7 +1137,6 @@ fun MirrorScreen(
         Spacer(Modifier.height(Spacing.gap))
         SectionCard(
             title = "音乐控制",
-            subtitle = "① 总开关（与通知镜像互相独立）",
             icon = painterResource(R.drawable.ic_music_note),
             trailing = {
                 Switch(
@@ -1180,42 +1179,25 @@ fun MirrorScreen(
                 // 中间态没有意义。没有活动播放会话也能调（先把对端音量摆好再放歌是常见操作）。
                 val canSetVolume = linkState == LinkState.CONNECTED &&
                     mayControlPeer(myRole, mediaOn, mP2s, mS2p)
+                Text(
+                    // 百分比跟随草稿值：拖动滑块时实时变化；对端尚未上报时保持原提示
+                    if (peerMediaState.vol < 0) "对端音量（对端尚未上报）"
+                    else "对端音量 ${volDraft.toInt()}%",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                // ±1 档放在音量条左右两侧：和耳机线控走同一条系统音频流，每次正好一格。
+                // 为什么滑块之外还要这一组 —— 滑块是百分比、落到档位要四舍五入，
+                // 只想「轻一点」时拖滑块常常一下跳两格，按档微调才是音量键的手感。
                 Row(
                     Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        if (peerMediaState.vol < 0) "对端音量（对端尚未上报）"
-                        else "对端音量 ${peerMediaState.vol}%",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    // ±1 档：和耳机线控走同一条系统音频流，每次正好一格。
-                    // 为什么滑块之外还要这一组 —— 滑块是百分比、落到档位要四舍五入，
-                    // 只想「轻一点」时拖滑块常常一下跳两格，按档微调才是音量键的手感。
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilledTonalButton(
-                            onClick = { LinkHub.sendMediaCmd(ctx, MediaAction.VOL_DOWN) },
-                            enabled = canSetVolume
-                        ) { Text("−1") }
-                        FilledTonalButton(
-                            onClick = { LinkHub.sendMediaCmd(ctx, MediaAction.VOL_UP) },
-                            enabled = canSetVolume
-                        ) { Text("+1") }
-                    }
-                }
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_volume_down),
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    FilledTonalButton(
+                        onClick = { LinkHub.sendMediaCmd(ctx, MediaAction.VOL_DOWN) },
+                        enabled = canSetVolume
+                    ) { Text("−1") }
                     Slider(
                         value = volDraft,
                         onValueChange = { volDraft = it },
@@ -1226,11 +1208,14 @@ fun MirrorScreen(
                         modifier = Modifier.weight(1f),
                         enabled = canSetVolume
                     )
-                    Text("${volDraft.toInt()}%", style = MaterialTheme.typography.labelMedium)
+                    FilledTonalButton(
+                        onClick = { LinkHub.sendMediaCmd(ctx, MediaAction.VOL_UP) },
+                        enabled = canSetVolume
+                    ) { Text("+1") }
                 }
 
                 Text(
-                    "② 控制方向",
+                    "控制方向",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1270,11 +1255,6 @@ fun MirrorScreen(
                     label = "media-both-switches",
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(Spacing.tight)) {
-                        Text(
-                            "③ 单方向开关",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                         SwitchRow("主力机可控制备用机", mP2s) {
                             mP2s = it
                             ctx.primaryControlsSecondary = it
@@ -1297,8 +1277,8 @@ fun MirrorScreen(
                 Text(
                     when {
                         !mediaOn -> "已关闭：两端都不能互相控制播放"
-                        mayControlPeer(myRole, mediaOn, mP2s, mS2p) -> "本机可以控制对端播放"
-                        else -> "只有对端可以控制本机播放"
+                        mayControlPeer(myRole, mediaOn, mP2s, mS2p) -> "本机可以被对端控制播放"
+                        else -> "本机可以控制对端播放"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary
@@ -2268,20 +2248,22 @@ private fun activeDirection(role: Role, p2s: Boolean, s2p: Boolean): String = wh
  * 三种情况要分清楚，否则 UI 会出现空白行让人以为坏了：
  * - 没有播放会话 → 「没有正在播放的音乐」
  * - 有会话但播放器不上报标题 → 用应用名兜底
- * - 正常 → 「▶ 歌名 — 歌手」
+ * - 正常 → 「歌名 — 歌手」
+ *
+ * 不再在行首加 ▶ / ⏸ 符号（系统 emoji 在部分 ROM 上会渲染成橙色方块图标，用户要求去掉）。
+ * 播放/暂停状态已由上方的「对端正在播放 / 对端已暂停」与中间按钮表达。
  */
 private fun mediaLine(s: MediaState): String = when {
     !s.hasSession -> "没有正在播放的音乐"
-    s.title.isEmpty() -> (if (s.playing) "▶ " else "⏸ ") + s.app.ifEmpty { "未知应用" }
-    else -> (if (s.playing) "▶ " else "⏸ ") + s.title +
-        (if (s.artist.isNotEmpty()) " — ${s.artist}" else "")
+    s.title.isEmpty() -> s.app.ifEmpty { "未知应用" }
+    else -> s.title + (if (s.artist.isNotEmpty()) " — ${s.artist}" else "")
 }
 
 /**
  * 媒体卡片的小标题：**必须跟着对端真实状态走**。
  *
  * v1.1-beta7 之前这里写死「对端正在播放」，对端暂停、甚至根本没有播放会话时仍显示"正在播放"，
- * 与下一行由 [mediaLine] 给出的 ▶ / ⏸ / 无会话文案自相矛盾。
+ * 与下一行由 [mediaLine] 给出的歌名 / 无会话文案自相矛盾。
  * 现在按 hasSession / playing 分三态，语义与 [mediaLine] 一一对应。
  */
 private fun mediaStatusLabel(s: MediaState): String = when {

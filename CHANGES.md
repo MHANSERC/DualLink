@@ -1874,3 +1874,37 @@ RSSI 防丢在 M0 已判死：经典蓝牙 RFCOMM 连接态拿不到对端 RSSI�
 - 生效范围：**本机双端收口**——发送端 `NotifListenerService.buildPayload` 开关关闭时不再提取/编码头像（`avatar=""`），并跳过头像校准的延迟复查；接收端 `NotifRenderer.post` 开关关闭时忽略载荷头像（`avatar=""`），只画来源 App 图标（来源图标 / `appIcon` 兜底不受影响）。
 - 测试：`assembleDebug :app:testDebugUnitTest :core-proto:test` 通过（app 65 例、core-proto 54 例，全过）。
 - 真机（`9e1d07a6`，debug 包）：通知镜像卡片可见开关且默认开；发送测试用聊天载荷（合成红包头像）开→卡片为微信图标 + 头像角标（`9e-toggle-on.png`）；点开关→落盘 `notif_avatar_badge=false`、系统开关态变 false→再发同载荷卡片只剩微信图标无角标（`9e-toggle-off.png`）；再点回开→落盘 `true`，现场恢复默认开启。临时验证钩子已删净，双机最终装清理后的 debug 包。
+
+## 未发布（音乐控制按钮改版 + 音量 ±1 移到音量条两侧，2026-12-17 晚）
+
+### 改动
+
+- `ui/components/Buttons.kt` `MediaTransportRow` 改为纯图标按钮组（按用户定稿的圆按钮 + 深色圆角主按钮样式，不再分段胶囊、不再带文字）：
+  - 上一首 / 下一首：56dp 圆形，`surfaceContainerHighest` 底 + `onSurface` 图标（32dp）；禁用态统一 `onSurface` 12% 容器 + 38% 图标；
+  - 播放 / 暂停：100×56dp、`RoundedCornerShape(18dp)`，`inverseSurface` 深色底 + `inverseOnSurface` 图标（34dp），深色模式自动反转为浅底深图标；保留美术模块的发光描边（`glow`）与播放中能量律动（`pulsing`），播放/暂停切换仍走快规格 `AnimatedContent`；
+  - 播放图标改用 `R.drawable.ic_play`（与 `ic_pause` / `ic_skip_*` 同一套 24dp 自绘矢量），移除未再使用的 `Icons.Filled.PlayArrow` 导入。
+- `MainActivity.kt` 音量区：
+  - `−1` / `+1` 从标题行右侧移到 `Slider` 左右两侧（`[−1] —— 滑条 —— [+1]`）；
+  - 移除滑块左侧 `ic_volume_down` 小图标与右侧 `%` 文本；标题「对端音量 xx%」改用 `volDraft` 实时显示拖动百分比（对端尚未上报时保持原提示）。
+- `MainActivity.kt` `mediaLine`：去掉行首「▶ / ⏸」emoji 前缀（部分 ROM 渲染成橙色方块图标，按用户要求删除）；播放/暂停状态由「对端正在播放 / 对端已暂停」与中间按钮表达，「本机：」行同步生效。
+- `MainActivity.kt` 音乐控制卡片文案整理（按用户要求）：删除副标题「① 总开关（与通知镜像互相独立）」；「② 控制方向」改为「控制方向」；删除「③ 单方向开关」小标题（两个单向开关保留）；底部状态行两句按用户要求对调：本机可控制对端时显示「本机可以被对端控制播放」，仅对端可控制本机时显示「本机可以控制对端播放」。
+
+## 未发布（删除「内置空模块」，2026-12-17 晚）
+
+### 改动
+
+- 按用户要求彻底删除 P-1 验收样张模块（id `builtin_empty`，非隐藏）：
+  - 删除 `app/src/main/java/com/duallink/app/module/builtin/EmptyBuiltinModule.kt`；
+  - `ModuleRegistry.BUILTIN_FACTORIES` 移除该注册项，模块页现在只剩 5 个真实内置模块：电量看板 / 剪贴板同步 / 防丢报警 / 靠近自动静音 / 美术；
+  - `ModuleDetailScreen` / `ModuleListScreen` 的 `@Preview` 依赖改为各自文件内的 private 假模块（id `preview_module`，名称「示例模块」；详情预览覆盖 SWITCH / TEXT / CHOICE 三种控件），不参与正式注册表。
+- 兼容性：对端若仍持有旧版发来的 `/m/builtin_empty/*` 帧，注册表会按「未登记的模块，已丢弃」处理；设备 prefs 里残留的 `module_setting/builtin_empty/*` 旧键不再被读取，无害。
+
+### 验证
+
+- `./gradlew assembleDebug :app:testDebugUnitTest :core-proto:test` 通过（app 65 例、core-proto 54 例全过）。
+- 真机 `9e1d07a6` 打开底部「模块」页，uiautomator 列表确认只剩 5 个真实模块、无「内置空模块」（`.shots/music-icons/modules-after.png`）；双机已装新 debug 包。
+
+### 验证
+
+- `./gradlew assembleDebug :app:testDebugUnitTest :core-proto:test` 通过（app 65 例、core-proto 54 例全过）。
+- 真机 `9e1d07a6` 浅色 / 深色模式截图核对（`.shots/music-icons/home-light.png`、`home-dark.png`）：浅色下两侧浅灰圆 + 深色图标、中间深色圆角矩形 + 白色播放图标，音量 ±1 分列滑条左右；深色模式配色自动反转、美术发光描边保留。双机已装新 debug 包；未改协议、依赖、Manifest、只读文件。

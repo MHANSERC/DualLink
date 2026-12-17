@@ -174,14 +174,14 @@ private fun sourceLabel(source: ModuleSource): String = when (source) {
 
 /** 预览用假模块。 */
 private object PreviewModule : DualLinkModule {
-    override val id: String = "builtin_empty"
-    override val name: String = "内置空模块"
+    override val id: String = "preview_module"
+    override val name: String = "示例模块"
     override val version: String = "1.0.0"
     override val source: ModuleSource = ModuleSource.BUILTIN
     override val settings: List<ModuleSetting> = listOf(
-        ModuleSetting(key = "echo_enabled", title = "回显日志", defaultValue = "true")
+        ModuleSetting(key = "switch_demo", title = "开关示例", defaultValue = "true")
     )
-    override val render: ModuleRenderSpec = ModuleRenderSpec(title = "内置空模块", supported = false)
+    override val render: ModuleRenderSpec = ModuleRenderSpec(title = "示例模块", supported = false)
 }
 
 @Preview(name = "模块列表 · 浅色", showBackground = true)

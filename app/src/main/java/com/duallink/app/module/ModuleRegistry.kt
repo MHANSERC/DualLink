@@ -4,7 +4,6 @@ import android.content.Context
 import com.duallink.app.module.builtin.ArtModule
 import com.duallink.app.module.builtin.BatteryModule
 import com.duallink.app.module.builtin.ClipModule
-import com.duallink.app.module.builtin.EmptyBuiltinModule
 import com.duallink.app.module.builtin.LostModule
 import com.duallink.app.module.builtin.NearMuteModule
 import com.duallink.app.prefs.Prefs.isModuleEnabled
@@ -34,18 +33,13 @@ object ModuleRegistry {
     /**
      * 内置模块工厂。
      *
-     * P-0 为空：内置功能仍在 LinkHub 的静态路由表里，一个都还没迁过来（P-1 起逐个迁入，
-     * 一次一个模块、各自单独构建验证）。这张表就是「留窗口」的那个窗口。
-     *
-     * P-1 起非空：先只放内置空模块 [EmptyBuiltinModule]。它不带任何真实功能，
-     * 作用是让「列表可见、详情可进、设置可存、帧可分发」这条链路有东西可跑，
-     * 真实模块从 P-3 开始按「一次一个」往这里追加。
+     * 内置模块按「一次一个」往这里追加；P-1 的验收样张「内置空模块」已按用户要求删除，
+     * 现列出的全部是承载真实功能的内置模块。
      *
      * #17：第一个真实内置模块 [BatteryModule]（电量看板）已追加，
      * 它同时验证了「真实业务帧走 /m/」与「历史内置路径由模块接管」两条路。
      */
     private val BUILTIN_FACTORIES: List<() -> DualLinkModule> = listOf(
-        { EmptyBuiltinModule },
         { BatteryModule },
         // #18：剪贴板同步（P2）收进模块体系。带上 legacyPaths 认领 `/clip/text`，
         // 于是它的启停开关同时管住「对端发来的帧」与界面上的入口说明
