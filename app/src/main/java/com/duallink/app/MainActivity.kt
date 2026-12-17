@@ -1166,10 +1166,6 @@ fun MirrorScreen(
                     playing = peerMediaState.playing,
                     enabled = linkState == LinkState.CONNECTED &&
                         mayControlPeer(myRole, mediaOn, mP2s, mS2p),
-                    // 播放律动：只有真的连着、对端确实在播、且主页此刻看得见时才跑
-                    pulsing = linkState == LinkState.CONNECTED &&
-                        peerMediaState.playing &&
-                        homeVisible.value,
                     onPrev = { LinkHub.sendMediaCmd(ctx, MediaAction.PREV) },
                     onToggle = { LinkHub.sendMediaCmd(ctx, MediaAction.TOGGLE) },
                     onNext = { LinkHub.sendMediaCmd(ctx, MediaAction.NEXT) }

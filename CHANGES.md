@@ -1970,3 +1970,21 @@ RSSI 防丢在 M0 已判死：经典蓝牙 RFCOMM 连接态拿不到对端 RSSI�
 - `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest` 通过（app 65 例全过）。
 - 双机（`9e1d07a6` / `2edfbb59`）装新 debug 包：9e 设置页实测卡片位于页面最上方（`.shots/settings-project-url.png`，深色主题）；点「复制链接」日志「项目地址已复制：https://github.com/MHANSERC/DualLink」；点「打开主页」日志「已打开项目主页：…」并拉起系统浏览器入口（HyperOS 首次弹跨应用确认框 `ConfirmStartActivity`，属 ROM 正常行为）。
 - 两机恢复前台后 V3 链路保持已连接，加密心跳正常（RTT 171 / 441ms）。
+
+## 未发布（移除音乐播放律动灯光，2026-12-17）
+
+### 背景
+
+用户要求删掉主页「音乐控制」卡片播放/暂停键上的律动灯光（播放中贴边随机起伏的能量柔光）。
+
+### 改动
+
+- `ui/components/Buttons.kt`：`MediaTransportRow` 移除 `pulsing` 参数及其 `energyBorder(active = true)` 律动分支，播放/暂停键固定为静态外观（美术模块「能量发光」开启时仍保留原静态描边与同色投影）；KDoc 同步。
+- `MainActivity.kt`：音乐控制卡片调用 `MediaTransportRow` 时不再传 `pulsing`（原来按 `CONNECTED && peerMediaState.playing && homeVisible` 计算）；`homeVisible` 仍供电量看板使用，保留。
+- `module/builtin/ArtModule.kt`：模块说明里「充电、播放时…能量律动」改为「充电时…能量律动」（summary 与「开关与三项设置」两处）。
+- `README.md`：美术皮肤一行同步去掉「对端播放时边线柔光律动」。
+- 未改 Manifest / 依赖 / 只读文件 / 版本号；充电律动（电量看板）与连接按钮逻辑不动。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest` 通过（app 65 例全过）。

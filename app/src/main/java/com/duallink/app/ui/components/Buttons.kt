@@ -227,8 +227,8 @@ fun <T> SegmentedChoiceRow(
  *  - 中间：深色圆角矩形（主题反转色 inverseSurface / inverseOnSurface，深色模式自动反转为浅底深图标）。
  * 颜色全部取 MaterialTheme.colorScheme，深浅色与动态取色下都成立。
  *
- * 美术模块开启且「能量发光」打开时，中间按钮外沿保留发光描边与同色投影；
- * [pulsing] 为 true（播放中）时边线换成贴着边线向内晕开的能量律动（art 关闭时不画）。
+ * 美术模块开启且「能量发光」打开时，中间按钮外沿保留静态发光描边与同色投影；
+ * 播放中不再叠加律动灯光（2026-12-17 按用户要求移除，播放/暂停键保持静态外观）。
  * 播放/暂停图标随 playing 切换，用快规格 AnimatedContent —— 高频切换不该拖沓。
  */
 @Composable
@@ -238,7 +238,6 @@ fun MediaTransportRow(
     onPrev: () -> Unit,
     onToggle: () -> Unit,
     onNext: () -> Unit,
-    pulsing: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -257,11 +256,7 @@ fun MediaTransportRow(
     } else {
         Modifier
     }
-    val rim = when {
-        pulsing && enabled -> Modifier.energyBorder(active = true, shape = centerShape)
-        glowing -> Modifier.border(1.5.dp, energy.rimBrush(), centerShape)
-        else -> Modifier
-    }
+    val rim = if (glowing) Modifier.border(1.5.dp, energy.rimBrush(), centerShape) else Modifier
     val centerContainer = if (enabled) scheme.inverseSurface else scheme.onSurface.copy(alpha = 0.12f)
     val centerContent = if (enabled) scheme.inverseOnSurface else scheme.onSurface.copy(alpha = 0.38f)
 
