@@ -171,6 +171,9 @@ import com.duallink.app.module.ModuleRegistry
 import com.duallink.app.module.ModuleSettings
 import com.duallink.app.module.builtin.BatteryModule
 import com.duallink.app.ui.BatteryBoardCard
+import com.duallink.app.ui.HomeCard
+import com.duallink.app.ui.HomeLayout
+import com.duallink.app.ui.HomeOrderEditorCard
 import com.duallink.app.ui.ModuleDetailScreen
 import com.duallink.app.ui.ModuleListScreen
 import com.duallink.app.ui.NotifWhitelistScreen
@@ -446,6 +449,9 @@ fun MirrorScreen(
     var batteryOk by remember { mutableStateOf(RomGuide.isBatteryOptimizationIgnored(ctx)) }
     // #17 电量看板卡片的显隐：跟模块设置走，用户在「模块」→「电量看板」里关掉后主页同步退场
     var batteryCardOn by remember { mutableStateOf(batteryCardEnabled(ctx)) }
+    // 主页卡片顺序（「设置 → 主页编辑」）：本机偏好、即时生效；读盘在首次组合时做一次，
+    // 之后由设置页的编辑回调更新，主页与设置页共用这一份状态，不需要等轮询。
+    var homeOrder by remember { mutableStateOf(HomeLayout.load(ctx)) }
 
     // 音乐控制（§5.8）
     var mediaOn by remember { mutableStateOf(ctx.mediaEnabled) }
@@ -640,7 +646,7 @@ fun MirrorScreen(
                     bottom = FloatingNavClearance,
                 ),
             ) {
-        item {
+        item(key = "home-header") {
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -690,7 +696,10 @@ fun MirrorScreen(
         }
 
         }
-        item {
+        // 主页卡片顺序（「设置 → 主页编辑」）：每张卡片先定义成 @Composable lambda，
+        // 再按 homeOrder 依次发射 item —— 顺序是数据，不是写死的 item 调用顺序。
+        // 权限提醒卡固定在 header 之后、所有可排序卡片之前，不参与排序。
+        val batteryHomeCard: @Composable () -> Unit = {
         // ---------------- 电量看板（#17） ----------------
         // 模块被停用、或卡片开关关掉时整块退场：不在主页留一张空壳卡片
         if (batteryCardOn && ModuleRegistry.isEnabled(ctx, BatteryModule.id)) {
@@ -699,7 +708,7 @@ fun MirrorScreen(
         }
 
         }
-        item {
+        item(key = "home-permission") {
         // ---------------- 权限 ----------------
         // 三项权限都满足后整卡退场：条件已满足，提示就不该继续占位
         // 记下这张卡在窗口里的位置：权限引导页就以它为起点长到整屏，退回时缩回这里
@@ -774,7 +783,7 @@ fun MirrorScreen(
         }
 
         }
-        item {
+        val connectHomeCard: @Composable () -> Unit = {
         // ---------------- 连接 ----------------
         Spacer(Modifier.height(Spacing.gap))
         SectionCard(
@@ -869,7 +878,7 @@ fun MirrorScreen(
         }
 
         }
-        item {
+        val roleHomeCard: @Composable () -> Unit = {
         // ---------------- 本机角色（独立卡片，仅调整展示位置，逻辑不变）----------------
         Spacer(Modifier.height(Spacing.gap))
         SectionCard(
@@ -903,8 +912,10 @@ fun MirrorScreen(
         }
 
         }
-        item {
+        val mirrorHomeCard: @Composable () -> Unit = {
         // ---------------- 通知镜像（方案 §5.6.4 三层）----------------
+        // 记下白名单小节在窗口里的位置：白名单二级页以它为起点长到整屏，退回时缩回这里
+        var whitelistCardBounds by remember { mutableStateOf(Rect.Zero) }
         Spacer(Modifier.height(Spacing.gap))
         SectionCard(
             title = "通知镜像",
@@ -1068,36 +1079,40 @@ fun MirrorScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary
                 )
-        }
 
-        }
-        item {
-        // ---------------- 消息同步应用白名单（v1.1-beta5）----------------
-        // 只决定「哪些应用的通知发给对端」，本机通知栏照旧；开关关闭时行为等同 beta4。
-        // 记下这张卡在窗口里的位置：白名单页就以它为起点长到整屏，退回时缩回这里
-        var whitelistCardBounds by remember { mutableStateOf(Rect.Zero) }
-        Spacer(Modifier.height(Spacing.gap))
-        SectionCard(
-            title = "消息同步应用",
-            subtitle = "选择哪些应用的通知才镜像到另一台手机",
-            icon = rememberVectorPainter(Icons.AutoMirrored.Filled.List),
-            modifier = Modifier.onGloballyPositioned { whitelistCardBounds = it.boundsInRoot() },
-            trailing = {
-                StatusTag(if (wlEnabled) "仅同步所选 $wlCount 个" else "全部同步")
-            },
-        ) {
-                FilledTonalButton(
-                    onClick = { onOpenWhitelist(whitelistCardBounds) },
-                    modifier = Modifier.fillMaxWidth()
+                // 消息同步应用白名单（v1.1-beta5）：只决定「哪些应用的通知发给对端」，本机通知栏照旧；
+                // 开关关闭时行为等同 beta4。原先是一张独立卡片，并入本卡：它本来就是通知镜像的筛选条件。
+                HorizontalDivider()
+                Column(
+                    modifier = Modifier.onGloballyPositioned { whitelistCardBounds = it.boundsInRoot() },
+                    verticalArrangement = Arrangement.spacedBy(Spacing.tight)
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("选择要同步的应用")
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("消息同步应用", style = MaterialTheme.typography.titleSmall)
+                        StatusTag(if (wlEnabled) "仅同步所选 $wlCount 个" else "全部同步")
+                    }
+                    Text(
+                        "选择哪些应用的通知才镜像到另一台手机，本机通知栏照旧",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FilledTonalButton(
+                        onClick = { onOpenWhitelist(whitelistCardBounds) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("选择要同步的应用")
+                    }
                 }
         }
 
         }
-        item {
+        val mediaHomeCard: @Composable () -> Unit = {
         // ---------------- 音乐播放控制（方案 §5.8）----------------
         // 和上面的通知镜像**完全独立**：另一套开关、另一套方向、另一套持久化键。
         Spacer(Modifier.height(Spacing.gap))
@@ -1299,7 +1314,19 @@ fun MirrorScreen(
         }
 
         }
-        item {
+        // 按「设置 → 主页编辑」保存的顺序发射卡片；key 用卡片 id，调序时各卡片状态跟着卡片走。
+        homeOrder.forEach { card ->
+            item(key = "home-card-${card.id}") {
+                when (card) {
+                    HomeCard.BATTERY -> batteryHomeCard()
+                    HomeCard.CONNECT -> connectHomeCard()
+                    HomeCard.ROLE -> roleHomeCard()
+                    HomeCard.MIRROR -> mirrorHomeCard()
+                    HomeCard.MEDIA -> mediaHomeCard()
+                }
+            }
+        }
+        item(key = "home-footer") {
         Spacer(Modifier.height(Spacing.gap))
 
         // 主页最底部：两句产品文案（操作提示已上移到「连接」卡内）
@@ -1332,6 +1359,11 @@ fun MirrorScreen(
             SettingsPane(
                 batteryOk = batteryOk,
                 guide = guide,
+                homeOrder = homeOrder,
+                onHomeOrderChange = { next ->
+                    homeOrder = next
+                    HomeLayout.save(ctx, next)
+                },
             )
         }
 
@@ -1978,6 +2010,8 @@ private fun LogPane(
 private fun SettingsPane(
     batteryOk: Boolean,
     guide: RomGuide.Guide,
+    homeOrder: List<HomeCard>,
+    onHomeOrderChange: (List<HomeCard>) -> Unit,
 ) {
     val ctx = LocalContext.current
     LazyColumn(
@@ -1995,9 +2029,18 @@ private fun SettingsPane(
         item {
             Text("设置", style = MaterialTheme.typography.titleLarge)
             Text(
-                "保活、省电与兼容性自检",
+                "主页编辑、保活、省电与兼容性自检",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        item {
+            // ---------------- 主页编辑 ----------------
+            // 只存本机偏好、不同步对端；改动立即回调给 MirrorScreen 落盘并让主页按新顺序重组
+            Spacer(Modifier.height(Spacing.gap))
+            HomeOrderEditorCard(
+                order = homeOrder,
+                onOrderChange = onHomeOrderChange,
             )
         }
         item {

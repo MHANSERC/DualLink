@@ -269,6 +269,15 @@ object Prefs {
         get() = (sp(this).getStringSet(K_NOTIF_WHITELIST, null) ?: emptySet()).toSet()
         set(v) = sp(this).edit().putStringSet(K_NOTIF_WHITELIST, v.toSet()).apply()
 
+    // 主页卡片顺序（「设置 → 主页编辑」）：卡片 id 的逗号分隔串。
+    // 只存本机偏好，不同步对端。空串 / 脏值由 HomeLayout.normalize 兜底成默认顺序。
+    private const val K_HOME_CARD_ORDER = "home_card_order"
+
+    /** 主页卡片顺序原始串；读写都只经 HomeLayout，别处不要直接解析。 */
+    var Context.homeCardOrder: String
+        get() = sp(this).getString(K_HOME_CARD_ORDER, "") ?: ""
+        set(v) = sp(this).edit().putString(K_HOME_CARD_ORDER, v).apply()
+
     // ---------------------------------------------------------------- 模块注册表
     //
     // 模块化方案 §3「模块注册表」/ §4 P-0：注册表只把「用户侧状态」落盘，模块清单本身
