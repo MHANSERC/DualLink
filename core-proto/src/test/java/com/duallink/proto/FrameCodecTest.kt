@@ -208,7 +208,7 @@ class FrameCodecTest {
         assertArrayEquals(k1, k2)
     }
 
-    // ------------------------------------------------- v1.1 B2：单帧上限 512KB 边界
+    // ------------------------------------------------- 单帧上限边界（B2 收紧后已按用户决策恢复 16MB，边界用例保留）
 
     @Test
     fun `恰好 MAX_LEN 的帧可编码解码`() {
@@ -233,7 +233,7 @@ class FrameCodecTest {
     }
 
     @Test
-    fun `读取时 len 超过新上限判定为失步`() {
+    fun `读取时 len 超过上限判定为失步`() {
         val bytes = FrameCodec.encode(Paths.PING)
         val over = FrameCodec.MAX_LEN + 1
         bytes[4] = ((over ushr 24) and 0xFF).toByte()
@@ -249,7 +249,8 @@ class FrameCodecTest {
     }
 
     @Test
-    fun `合法剪贴板最坏帧不超过新上限`() {
+    fun `单帧上限保持 16MB 且合法剪贴板最坏帧不超上限`() {
+        assertEquals(16 * 1024 * 1024, FrameCodec.MAX_LEN)
         // ClipGuard.MAX_CHARS = 64K 字符：4 字节 emoji 与 控制字符（经 JsonFlat 转义成 \uXXXX）
         val emoji = JsonFlat.encode(mapOf("text" to "😀".repeat(64 * 1024)))
         val escaped = JsonFlat.encode(mapOf("text" to "\u0001".repeat(64 * 1024)))

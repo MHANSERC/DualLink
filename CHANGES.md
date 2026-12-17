@@ -1816,3 +1816,10 @@ RSSI 防丢在 M0 已判死：经典蓝牙 RFCOMM 连接态拿不到对端 RSSI�
   - 备用机复制 `hello_v11` 点磁贴 → 主力机日志 `← 收到对端剪贴板 9 字，已挂通知等用户确认`（旧默认关闭时的确认链路仍可用）→ 点通知 `写入本机剪贴板` → `已确认写入本机剪贴板 9 字（回读一致）`；主力机剪贴板粘贴出 `hello_v11`。
   - 回退后复测：备用机复制 `123456`（验证码形态）点磁贴 → `→ 已发送剪贴板 6 字`；主力机日志 `← 已写入本机剪贴板 6 字（回读一致；后台可见：已授权「显示在其他应用上层」）` / `← 已确认写入本机剪贴板 6 字（直接写入，回读一致）`，**无待确认通知**，剪贴板粘贴出 `123456`（未被拦截）。
   - 说明：`filter_sensitive=false` 现场保留（主力机 prefs 原有），备用机无存储值时走新默认 `false`。
+
+## 修正（单帧上限恢复 16MB，2026-12-17）
+
+- 按用户决策撤销 B2 的收紧：`FrameCodec.MAX_LEN` 由 `512 * 1024` 恢复为 `16 * 1024 * 1024`（原值）；README 协议说明同步（"单帧上限保持 16MB"）。
+- 原 B2 记录保留不删。`FrameCodecTest` 的单帧上限边界用例保留（恰好 MAX_LEN 可编解码 / 超一字节编码被拒 / 读取 len 超上限判失步 / 合法剪贴板最坏帧不超上限），新增断言 `MAX_LEN == 16MB`。
+- 保留的加固：A1（`ClipGrabActivity` `exported=false`）、A4（`handleDebugInject` debuggable 早退）、B1（会话 nonce 混合）。
+- 验证：`./gradlew assembleDebug :app:testDebugUnitTest :core-proto:test` 通过（app 51 例、core-proto 52 例全过）。

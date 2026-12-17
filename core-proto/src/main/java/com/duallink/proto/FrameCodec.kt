@@ -57,14 +57,13 @@ object FrameCodec {
     const val HEADER_SIZE: Int = 22          // V2 头长
     const val V1_HEADER_SIZE: Int = 10       // 仅用于「先读 10 字节识别版本」
     /**
-     * 单帧 payload（path + body）字节上限：512KB。
+     * 单帧 payload（path + body）字节上限：16MB（原值）。
      *
-     * v1.1 加固 B2：从 16MB 收紧到 512KB。合法业务帧里最大的是剪贴板文本 ——
-     * `ClipGuard.MAX_CHARS` 上限 64K 字符，经 `JsonFlat` 编码后：中文约 192KB、
-     * 4 字节 emoji 约 256KB、控制字符被转义成 `\uXXXX` 最坏约 384KB；再加路径与字段，
-     * 512KB 留有余量。超限在编码侧 `require` 拒绝、读取侧按失步断链，不再为异常帧预分配 16MB。
+     * v1.1 加固 B2 曾收紧到 512KB（防异常帧按 len 预分配大内存），后按用户决策恢复原值 16MB：
+     * 链路对端是已配对设备、蓝牙链路层本身加密，防畸形帧的收益有限，不值得为此限制功能。
+     * 读取侧仍按此上限校验 len（超限按失步断链），编码侧超限 `require` 拒绝。
      */
-    const val MAX_LEN: Int = 512 * 1024
+    const val MAX_LEN: Int = 16 * 1024 * 1024
     const val MIN_LEN: Int = 2
     const val MAX_PATH: Int = 256
     const val HMAC_SIZE: Int = 32
