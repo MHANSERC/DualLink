@@ -9,6 +9,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -34,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -44,6 +46,9 @@ import androidx.compose.ui.unit.dp
 import com.duallink.app.R
 import com.duallink.app.model.Role
 import com.duallink.app.ui.theme.DualLinkTheme
+import com.duallink.app.ui.theme.LocalArt
+import com.duallink.app.ui.theme.LocalEnergy
+import com.duallink.app.ui.theme.energyBorder
 
 /**
  * energy 主按钮：primary → tertiary 渐变容器。
@@ -51,6 +56,13 @@ import com.duallink.app.ui.theme.DualLinkTheme
  * 全屏只允许两处（「连接」与「播放/暂停」），对应设计参考里「能量只在真正有用时出现」；
  * 两色交汇处自然出第三色，就是文中说的「1 + 1 = 3」。
  * 禁用态退回 M3 标准禁用外观（onSurface 12% 容器 + 38% 文字），不保留渐变。
+ *
+ * 美术模块开启且「能量发光」打开时，按钮外沿再加一圈发光描边与一层同色投影：
+ * 描边走「主能量色 → 交汇第三色 → 第二能量色」，发光只落在按钮外沿，
+ * 容器与文字仍是原来的角色色，对比度不受影响。
+ *
+ * [pulsing] 为 true 时（播放中用），这道静态描边换成贴着边线向内晕开的能量律动：
+ * 边线上随机有小块的光此起彼伏，按钮中间不发光。美术模块关闭时它不起作用。
  */
 @Composable
 private fun EnergyButton(
@@ -59,13 +71,34 @@ private fun EnergyButton(
     modifier: Modifier = Modifier,
     shape: Shape = ButtonDefaults.shape,
     contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
+    pulsing: Boolean = false,
     content: @Composable RowScope.() -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val art = LocalArt.current
+    val energy = LocalEnergy.current
+    val glowing = art.enabled && art.glow && enabled
     val container: Brush = if (enabled) {
         Brush.linearGradient(listOf(scheme.primary, scheme.tertiary))
     } else {
         SolidColor(scheme.onSurface.copy(alpha = 0.12f))
+    }
+    val glowShadow = if (glowing) {
+        Modifier.shadow(
+            elevation = 10.dp,
+            shape = shape,
+            clip = false,
+            ambientColor = energy.primary,
+            spotColor = energy.primary,
+        )
+    } else {
+        Modifier
+    }
+    // 播放中：边线换成向内晕开的律动柔光；没在播放：还是原来那道静态发光描边
+    val rim = when {
+        pulsing && enabled -> Modifier.energyBorder(active = true, shape = shape)
+        glowing -> Modifier.border(1.5.dp, energy.rimBrush(), shape)
+        else -> Modifier
     }
     Button(
         onClick = onClick,
@@ -78,7 +111,10 @@ private fun EnergyButton(
             disabledContentColor = scheme.onSurface.copy(alpha = 0.38f),
         ),
         contentPadding = contentPadding,
-        modifier = modifier.background(container, shape),
+        modifier = modifier
+            .then(glowShadow)
+            .background(container, shape)
+            .then(rim),
         content = content,
     )
 }
@@ -185,6 +221,9 @@ fun <T> SegmentedChoiceRow(
  * 形状用 SegmentedButtonDefaults.itemShape 连成一颗胶囊（两端全圆、中间小圆角），
  * 层级靠填充区分：中间填充 primary，两侧 tonal。
  * 播放/暂停的图标与文案随 playing 切换，用快规格 AnimatedContent —— 高频切换不该拖沓。
+ *
+ * [pulsing] 由调用方传入「此刻确实在播放、且页面看得见」：为 true 时中间的播放/暂停按钮
+ * 边线换成贴着边线向内晕开的能量律动（美术模块开启且「能量发光」打开时才画）。
  */
 @Composable
 fun MediaTransportRow(
@@ -193,6 +232,7 @@ fun MediaTransportRow(
     onPrev: () -> Unit,
     onToggle: () -> Unit,
     onNext: () -> Unit,
+    pulsing: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val count = 3
@@ -222,6 +262,7 @@ fun MediaTransportRow(
             enabled = enabled,
             shape = SegmentedButtonDefaults.itemShape(index = 1, count = count),
             contentPadding = padding,
+            pulsing = pulsing,
             modifier = Modifier.weight(1f),
         ) {
             // transitionSpec 不是 @Composable 作用域，spec 必须先在组合里取出来

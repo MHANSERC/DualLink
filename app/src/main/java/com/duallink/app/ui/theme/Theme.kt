@@ -7,6 +7,7 @@ import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 
@@ -17,16 +18,20 @@ import androidx.compose.ui.unit.dp
  *   [DarkColorScheme] 静态兜底（方案 §6.2）。
  * - 动效：挂 Expressive 主题与 [MotionScheme.expressive]，全局动效统一从
  *   `MaterialTheme.motionScheme` 取 spec（方案 §6.1）。
+ * - 美术模块：[art] 默认读 [ArtState]，由模块页的开关实时驱动。开启时下发 energy 色板
+ *   （[LocalEnergy]）与美术配置（[LocalArt]），并换成字重/字距对齐过的 [ArtTypography]；
+ *   配色来源不变，仍是上面的动态取色。关闭时三者都不提供额外内容，界面与模块加入前一致。
  * - ⚠️ 必须显式传 colorScheme：`MaterialExpressiveTheme` 的 colorScheme 为 null 时会落到
  *   `expressiveLightColorScheme()`，深色模式会直接丢掉。
  *
- * 签名保持不变，调用方（MainActivity / 预览）无需改动。
+ * 原有参数签名保持不变，调用方（MainActivity / 预览）无需改动；预览可显式传 [art] 看效果。
  */
 @Composable
 fun DualLinkTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     // Dynamic color is available on Android 12+
     dynamicColor: Boolean = true,
+    art: ArtConfig = ArtState.config,
     content: @Composable () -> Unit
 ) {
     val colorScheme = when {
@@ -39,12 +44,17 @@ fun DualLinkTheme(
         else -> LightColorScheme
     }
 
-    MaterialExpressiveTheme(
-        colorScheme = colorScheme,
-        motionScheme = MotionScheme.expressive(),
-        typography = Typography,
-        content = content,
-    )
+    CompositionLocalProvider(
+        LocalArt provides art,
+        LocalEnergy provides energyPaletteOf(colorScheme, darkTheme),
+    ) {
+        MaterialExpressiveTheme(
+            colorScheme = colorScheme,
+            motionScheme = MotionScheme.expressive(),
+            typography = if (art.enabled) ArtTypography else Typography,
+            content = content,
+        )
+    }
 }
 
 /**

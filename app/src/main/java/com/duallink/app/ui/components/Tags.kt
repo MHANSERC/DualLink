@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.duallink.app.ui.theme.DualLinkTheme
+import com.duallink.app.ui.theme.LocalArt
 
 /** 状态标签的语气，决定容器与文字用哪组 M3 角色色。 */
 enum class TagTone { NEUTRAL, POSITIVE, WARNING, ERROR }
@@ -23,6 +24,8 @@ enum class TagTone { NEUTRAL, POSITIVE, WARNING, ERROR }
  * 改造前这些状态是散落的彩色小字，和正文混在一起分不出层级；这里统一成容器 + 文字的
  * 双色组合，颜色只用 M3 角色色，不写死色值。需要带呼吸圆点的链路状态请继续用
  * [LinkStatusPill]，本组件只管静态标签。
+ *
+ * 美术模块开启时容器改成半透明层，文字色不动——标签是状态文字，可读性优先。
  */
 @Composable
 fun StatusTag(
@@ -39,7 +42,7 @@ fun StatusTag(
     }
     Surface(
         modifier = modifier,
-        color = container,
+        color = if (LocalArt.current.enabled) container.copy(alpha = 0.8f) else container,
         contentColor = content,
         shape = RoundedCornerShape(percent = 50),
     ) {

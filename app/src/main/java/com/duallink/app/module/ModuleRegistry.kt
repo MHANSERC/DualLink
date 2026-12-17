@@ -1,6 +1,7 @@
 package com.duallink.app.module
 
 import android.content.Context
+import com.duallink.app.module.builtin.ArtModule
 import com.duallink.app.module.builtin.BatteryModule
 import com.duallink.app.module.builtin.ClipModule
 import com.duallink.app.module.builtin.EmptyBuiltinModule
@@ -55,6 +56,9 @@ object ModuleRegistry {
         // #21：靠近自动静音。同样不带帧路由，只跟随链路 / 监听器 / 镜像配置事件，
         // 通过监听器 hints 让本机通知在连接期间不响不震
         { NearMuteModule },
+        // 美术：一层可整体开关的视觉皮肤。不发业务帧，只声明开关与设置；
+        // 启停与设置变更由它自己推给界面（ArtState），宿主不参与
+        { ArtModule },
     )
 
     /** 挂宿主视图。由 LinkHub 初始化时调用一次，用于发帧、打日志、查能力。 */

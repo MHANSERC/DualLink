@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.Ringtone
 import android.media.RingtoneManager
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -31,12 +32,25 @@ object LostAlarm {
 
     private const val TAG = "DualLink-Lost"
 
-    /** 独立渠道：防丢报警和通知镜像、低电量提醒是三件不同的事，必须能在系统里分开关。 */
-    const val CHANNEL_ID: String = "duallink_lost_alert"
+    /**
+     * 独立渠道：防丢报警和通知镜像、低电量提醒是三件不同的事，必须能在系统里分开关。
+     *
+     * ID 里带版本号，而不是「同 ID 删了重建」：Android 会记住被删渠道的打扰属性，
+     * 同一 ID 重新创建时把 sound=null、vibration=false 原样搬回来。22:47 真机实测证实了这点——
+     * prefs 里的修订号已经写到 2（说明 delete+create 确实跑过），渠道却仍是静默配置，
+     * 通知照旧只落通知栏、不弹横幅。所以想改渠道的打扰属性，只能换一个全新 ID。
+     */
+    const val CHANNEL_ID: String = "duallink_lost_alert_v2"
+
+    /** 上一代报警渠道：属性被系统记住、改不动，只能删掉换新 ID，免得系统设置页里留个删不掉的死渠道。 */
+    private const val LEGACY_CHANNEL_ID: String = "duallink_lost_alert"
 
     private const val CHANNEL_NAME = "防丢报警"
 
     private const val CHANNEL_DESC = "与另一台设备的连接意外断开且没有自动重连时报警"
+
+    /** 渠道级振动节奏，与 present 的默认节奏同形；渠道震动被厂商策略吞掉时仍由 NotifHaptics 兜底。 */
+    private val CHANNEL_VIBRATION = longArrayOf(0L, 700L, 250L, 700L, 250L, 700L)
 
     /** 固定 tag/id：报警是「一件事」，重复报警只更新这一条，不在通知栏堆成一片。 */
     private const val NOTIF_TAG = "duallink:lost_alert"
@@ -210,11 +224,23 @@ object LostAlarm {
     /**
      * 建渠道。minSdk 26，渠道 API 一定在，不用判版本。
      *
-     * 渠道本身不响不震：声音与震动都由模块设置显式触发，
-     * 否则用户关掉「声音」却仍被渠道默认提示音吵到，第一次遇到就会把它当 bug。
+     * 渠道自身是「有声 + 震动 + 锁屏公开」，因为顶部横幅的资格由渠道决定：
+     * 系统把静默渠道判为「不打扰」，importance 给到 4 也照样只落通知栏、不弹横幅。
+     * 属性改不动的原因和换 ID 的理由见 CHANNEL_ID 的注释，这里不再做「同 ID 删除重建」。
+     *
+     * 注意：代码侧到此为止。渠道有声 + 高重要级已让通知在 dumpsys 里成为 interruptive，
+     * 剩下那一步在系统层——MIUI 的「悬浮通知」默认是关的，用户去
+     * 设置 → 应用 → DualLink → 通知 → 防丢报警 → 打开「悬浮通知」（以及「锁屏通知」显示内容），
+     * 横幅/锁屏弹窗才会出现。这不是 App 能替用户打开的开关，不用再改代码，
+     * 也别为它另做一套悬浮窗自绘。
+     *
+     * 这不替代原有报警音——playAlarmSound 走 USAGE_ALARM 独立播放，
+     * NotifHaptics 也不经渠道，两者逻辑保持不变。
      */
     private fun ensureChannel(ctx: Context) {
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
+        // 上一代静默渠道：属性改不动又不会再被用到，删掉，别在系统设置页里留个删不干净的死渠道。
+        runCatching { nm.deleteNotificationChannel(LEGACY_CHANNEL_ID) }
         if (nm.getNotificationChannel(CHANNEL_ID) != null) return
         val ch = NotificationChannel(
             CHANNEL_ID,
@@ -222,9 +248,26 @@ object LostAlarm {
             NotificationManager.IMPORTANCE_HIGH,
         ).apply {
             description = CHANNEL_DESC
-            enableVibration(false)
-            setSound(null, null)
+            // 默认通知音：取不到就留空，让系统按渠道默认值处理，绝不写 null 把渠道锁成静默。
+            channelSound()?.let {
+                // 渠道音走 USAGE_NOTIFICATION：这是「有人找你」的提示音，与报警音走的 USAGE_ALARM 分开。
+                setSound(
+                    it,
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build(),
+                )
+            }
+            enableVibration(true)
+            vibrationPattern = CHANNEL_VIBRATION
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         }
         nm.createNotificationChannel(ch)
+        Log.i(TAG, "lost channel created: $CHANNEL_ID")
     }
+
+    /** 系统默认通知音；只有取不到时才返回 null。 */
+    private fun channelSound(): Uri? =
+        RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
 }
