@@ -132,6 +132,6 @@ Flyme、OriginOS、HarmonyOS、MagicOS、One UI 仅有代码分支与引导文�
 
 ## 已知限制
 
-- 链路层已有对端身份准入（信任列表 + TOFU）、帧级 seq / nonce 防重放与会话级 HMAC 鉴权（K-01 / K-02 / K-05），但通知与剪贴板载荷本身仍未做应用层加密（K-06 转协议 V3）；HMAC 密钥由双方 deviceId 与会话随机 nonce 派生（非 ECDH 协商，已准入对端可推算）
+- 链路层已有对端身份准入（信任列表 + TOFU）、帧级 seq / nonce 防重放与会话级 HMAC 鉴权（K-01 / K-02 / K-05），但通知与剪贴板载荷本身仍未做应用层加密（K-06 / K-14，依赖蓝牙链路加密；彻底方案 ECDH 密钥协商 + Keystore 身份密钥 + AES-GCM 属协议 V3 工程，v1.1 不做）；HMAC 密钥由双方 deviceId 与会话随机 nonce 派生（非 ECDH 协商、无 Keystore 身份密钥，已准入对端可推算）
 - 通知监听器「假在线」（显示开启但实际不回调）已有真活判据（`activeNotifications` 探针 + 最近收通知时间戳），但「授权在、系统未绑定」在 Flyme / OriginOS 上仍要靠 ROM 放行自启动 + 后台 60s 巡检重绑兜底
 - 分发包为 debug 签名，仅用于测试分发
