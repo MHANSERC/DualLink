@@ -1692,3 +1692,43 @@ RSSI 防丢在 M0 已判死：经典蓝牙 RFCOMM 连接态拿不到对端 RSSI�
 - `./gradlew assembleDebug`：`BUILD SUCCESSFUL`（仅原有 Slider 弃用警告）。
 - 真机 `9e1d07a6`（Xiaomi 17 Max / HyperOS 3）覆盖安装：主页「通知镜像」卡内可见分隔线 + 「消息同步应用 / 全部同步」小节与「选择要同步的应用」按钮；点按钮从该小节正常展开白名单二级页（搜索框、全选 / 清空、共 105 个应用正常渲染），按返回回到主页。截图 `.shots/merged-card-9e1d07a6-2.png`、`.shots/merged-card-whitelist-9e1d07a6.png`。
 - 备用机 `2edfbb59` 本轮不在线，未安装验证。
+
+## 未发布（设置 → 主页编辑：主页卡片顺序可调）
+
+设置页新增「主页编辑」卡片，主页的 5 张可排序卡片可以按自己的习惯调整从上到下的顺序，改完立即生效并记住。
+
+### 改动
+
+- 新增 `ui/HomeLayout.kt`：
+  - `HomeCard` 枚举（`battery` 电量看板 / `connect` 连接 / `role` 本机角色 / `mirror` 通知镜像 / `media` 音乐控制），带 id、标题与一行摘要；
+  - `HomeLayout` 纯逻辑：`defaultOrder`、`normalize(raw)`（空串 / 未知 id / 空段 / 重复 id 全部兜底，缺失卡片按默认顺序补末尾）、`move(order, index, delta)`（越界原样返回、不改入参）、`moveTo(order, from, to)` 绝对落点（拖拽松手用，不是位移）、`load/save`；
+  - `HomeOrderEditorCard`：列出全部卡片与当前序号，每行右侧拖动把手（`Menu` 图标）、底部「恢复默认顺序」（已是默认时置灰），带浅色 / 深色预览；**长按任意一行上下拖动**调整顺序。拖动中只有被拖的行跟手并抬起（底色 + 阴影 + 置顶），其它行原地不动；**松手当场提交 `moveTo(from, to)`（不等动画），再播放落位过渡动画**（`Animatable` 进度 0→1，160–320ms，`FastOutSlowInEasing`）：按 `HomeLayout.previousIndex` 反推各卡移动前的视觉位置，残余平移 =（旧位置 − 新基础槽位）×（1 − 进度）——被拖的行从松手位置滑进新槽，被越过的行同时朝反方向滑一格让位（「划开」），进度到 1 时残余归零正好落在新基础布局上，不跳。取消手势不提交，只回弹 160ms 不改顺序。
+- `prefs/Prefs.kt`：新增 `home_card_order`（卡片 id 逗号串，本机偏好、不同步对端）。
+- `MainActivity.kt`：
+  - `MirrorScreen` 持有 `homeOrder` 状态（首次 `HomeLayout.load(ctx)`），传 `SettingsPane` 并在编辑回调里更新状态 + `HomeLayout.save`；
+  - 主页 5 张卡片的 `item { ... }` 原样改成本地 `@Composable` lambda，按 `homeOrder` 依次 `item(key = "home-card-${card.id}")` 发射；header / 权限提醒卡 / footer 加固定 key；
+  - 权限提醒卡固定在 header 之后、所有卡片之前，不参与排序；
+  - `SettingsPane` 顶部插入「主页编辑」卡片条目，页面副标题改为「主页编辑、保活、省电与兼容性自检」。
+- 未新增依赖、未改 `AndroidManifest.xml`、未改只读文件、未改 `versionCode/versionName`。
+
+### 边界
+
+- 重排只改变显示位置：卡片内部逻辑、状态、开关、幂等键都不变；`key` 跟着卡片 id 走，调序不会重置卡片状态。
+- 电量看板仍受模块开关 / 卡片设置控制显隐：即使排在第一位，隐藏时也不会出现空壳。
+- 「主页编辑」只在本机生效，不推给对端；旧配置没有 `home_card_order` 时读出来就是默认顺序。
+- 脏配置（未知 id、重复、空段、缺卡片）由 `normalize` 兜底：合法项的相对顺序保留，缺失项补在末尾。
+- 落位动画期间不接新手势，且「恢复默认顺序」置灰，避免与动画状态机打架；动画进度用独立 `Animatable`，拖动位移仍走 `dragOffsetY`。`onDragCancel` 落点强制回起点（160ms 回弹）。拖动位移夹在首末行之间，拖不出卡片；落点计算放在松手时，期间不改数据顺序（`order` / 回调走 `rememberUpdatedState`，不进 `pointerInput` key，父级 1.2s 轮询重组不会打断手势）。
+- 「上移 / 下移」按钮已移除，拖动是唯一排序入口（无单独的无障碍替代操作；行与把手带 `contentDescription`）。
+
+### 验证
+
+- `./gradlew assembleDebug :app:testDebugUnitTest`：`BUILD SUCCESSFUL`，`HomeLayoutTest` 15 例全过（默认顺序 / 空配置 / 原样保留 / 未知 id 与空段 / 重复 id / 空白 / 缺失补末尾 / 上移下移 / 越界 / 移动后集合不变 / 不共享引用 / 绝对落点向上多格 / 绝对落点越界与原地 / 落位反推旧位置 / 反推对所有移动组合是合法置换且与卡片一一对应）。
+- 真机 `9e1d07a6`（Xiaomi 17 Max / HyperOS 3）覆盖安装：
+  - 设置页顶部出现「主页编辑 5 张卡片」：说明文案为「按住任意一行上下拖动调整顺序，松手即生效」，5 行等高、右侧均有拖动把手，底部「恢复默认顺序」。
+  - `input draganddrop` 长按第 1 行（连接）向下拖到第 3 槽松手：列表即时变为 电量看板 → 本机角色 → 连接 → 通知镜像 → 音乐控制，页面没有跟着滚动；`duallink_prefs.xml` 落盘 `home_card_order=battery,role,connect,mirror,media`；切回主页顶部依次是「电量看板」「本机角色」「连接」三张卡（已连接状态、卡片内容正常）。
+  - 修复向上拖动失效 / 落点乱跳：松手原先把「目标行号」当「位移」传给 `HomeLayout.move`（`move(order, 3, 2)` 实际移到下标 5 越界 → 不动；向下拖则多跳几格，看起来就是文字跳一下）。改用 `moveTo(order, from, to)` 后复测：末行「音乐控制」从第 5 行向上拖到第 3 行 → 落盘 `role,battery,media,mirror,connect`，列表与主页顺序一致；`HomeLayoutTest` 加 2 例覆盖向上多格 / 越界 / 原地。
+  - 点「恢复默认顺序」→ 落盘回到 `battery,connect,role,mirror,media`。
+  - 落位动画版真机复测（`9e1d07a6`）：拖动中抓帧（`.shots/sf/sf2.png`、`sf3.png`）可见被拖的「电量看板」行抬起、其余行保持原位不动；松手后落盘 `connect,media,battery,mirror,role`（正确落点），随后再拖「连接」下一格落盘 `media,connect,battery,mirror,role`，均与列表一致。
+  - 「先提交后动画」验证（`9e1d07a6`）：「音乐控制」向下拖一格松手，同一帧窗口抓帧 `.shots/immediate-commit-mid.png` 可见序号已变成「2 音乐控制」并抬起悬在两槽之间（顺序已提交、仍在滑向新槽），背后「连接」已在第 1 行位置、被越过的行同步让位；随后 `duallink_prefs.xml` 为 `connect,media,battery,mirror,role`，落位后 `.shots/immediate-commit-after.png` 与最终顺序一致。说明：`run-as cat` 与松手同一 shell 链里读到的还是旧值，是 `SharedPreferences.apply()` 落盘异步所致（约毫秒级），下一帧前已写入。
+  - 截图留档：`.shots/home-drag-settings.png`、`.shots/home-drag-after-1.png`、`.shots/home-drag-home.png`、`.shots/sf/sf2.png`、`.shots/sf/sf3.png`。
+  - 未做：多指 / 拖到卡片外松手取消路径的真机验证（仅按代码路径：`onDragCancel` → 160ms 回弹回起点、不改顺序）。
