@@ -2,7 +2,7 @@
 
 Android 双机蓝牙互通：两台安卓手机通过经典蓝牙 RFCOMM 建立一条常在线的点对点通道，**通知镜像**为主、**音乐控制**为辅。不依赖云端、账号体系、局域网， App 不声明 `INTERNET` 权限。
 
-- 当前版本：`1.1-beta9`（versionCode 10），迭代记录见 [CHANGES.md](CHANGES.md)
+- 当前版本：`1.1-RC`（versionCode 11），迭代记录见 [CHANGES.md](CHANGES.md)
 - 语言/框架：Kotlin + Jetpack Compose（Material 3），无第三方 SDK
 - 许可证：GPL-3.0（见 [LICENSE](LICENSE)）
 

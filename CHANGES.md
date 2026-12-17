@@ -1988,3 +1988,26 @@ RSSI 防丢在 M0 已判死：经典蓝牙 RFCOMM 连接态拿不到对端 RSSI�
 ### 验证
 
 - `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest` 通过（app 65 例全过）。
+
+## v1.1-RC（versionCode 11，2026-12-17）
+
+首个 RC：在 v1.1-beta9 基础上，合入协议 V3 加密加固、镜像通知彩色图标、音乐控制改版、主页编辑与项目地址卡片等本日全部改动，并移除音乐播放律动灯光。
+
+### 相对 v1.1-beta9 的主要变化
+
+- **协议 V3 · C 档加固（重点）**：每会话临时 P-256 ECDH + HKDF-SHA256 派生 `hmacKey` / `aeadKey`；AndroidKeyStore 长期身份密钥（别名 `duallink_identity_v1`）+ `/hello` 身份签名 + TOFU 身份公钥绑定（`peer_identity_keys`）；所有业务帧 AES-256-GCM 加密并带 HMAC（IV=seq‖nonce，AAD=帧头‖path）。收口 K-01 / K-02 / K-06 / K-14。**V3 硬切，与 V2 不互通，双端必须同包**；清数据 / 重装丢身份密钥后需「解除绑定」重配。
+- **镜像通知彩色图标**：来源 App 图标 + 聊天会话头像角标（QQ / 微信 / 信息），未装来源 App 时用发送端随帧携带的 `appIcon` 兜底；「显示聊天头像角标」总开关（默认开）；350ms 延迟头像校准 + 同 ts 顺延。
+- **音乐控制**：播放控制改为圆按钮 + 深色圆角主按钮（纯图标）；音量 ±1 档移到滑条两侧；去掉状态行首 emoji；播放/暂停键不再随播放起能量律动（充电律动保留）。
+- **新增内置模块**：低电量提醒 / 电量看板（#17）、防丢报警（#20）、靠近自动静音（#21）、剪贴板同步（收到即自动写入，凭据过滤默认关）；删除验收样张「内置空模块」，模块页只留 5 个真实模块。
+- **主页与设置**：设置 → 主页编辑（长按拖动排序 + 落位动画）；设置页顶部新增「项目地址」卡片（`https://github.com/MHANSERC/DualLink`，可打开 / 复制）；通知镜像卡并入「消息同步应用」；设置独立进底部胶囊导航；二级页缩放转场；镜像通知会话历史页。
+- **首启引导**：5 步合一（角色 → 蓝牙权限 → 配对与连接 → 通知使用权 → 电池与后台）。
+- **美术皮肤（energy）**：可整体开关；状态圆点 / 主按钮发光、卡片叠层、充电边线律动；说明文案同步去掉播放律动。
+- **安全**：保留 A1（`ClipGrabActivity` 不导出）、A4（非 debuggable 包忽略 `debug_inject`）、B1（会话 nonce 混入密钥）；按用户决策回退 A2 / A3（剪贴板默认收到即写、不做内容拦截）与 B2（单帧上限保持 16MB）；单帧上限 16MB。
+- **修复**：release 包电量看板不刷新；二级页慢速轻扫不滚动；防丢通知渠道换新 ID；剪贴板透明页吃触摸 / 过早判失败；握手帧竞态（attach 先入队 hello 再启动读循环）。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest :core-proto:test`：BUILD SUCCESSFUL（app 65 例、core-proto 80 例全过）。
+- `assembleRelease`（R8）通过；产物 zipalign + debug keystore 签名 `DualLink_1.1-RC.apk`。
+- 双机（`9e1d07a6` Xiaomi 17 Max / HyperOS 3 ↔ `2edfbb59` Redmi Note 12 Turbo / ColorOS 17）实测：协议 V3 握手 / 身份提交 / TOFU 复用、加密心跳、加密通知镜像、`valid / replay / stale / badhmac / tamperbody / noauth` 六类注入与自动重连、设置页项目地址卡片打开 / 复制、移除音乐律动后界面渲染。
+- 未真机覆盖：旧 V2 包混装拒连、身份公钥不一致拒连路径（均以单测 / 代码路径判定）。
