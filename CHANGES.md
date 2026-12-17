@@ -1732,3 +1732,22 @@ RSSI 防丢在 M0 已判死：经典蓝牙 RFCOMM 连接态拿不到对端 RSSI�
   - 「先提交后动画」验证（`9e1d07a6`）：「音乐控制」向下拖一格松手，同一帧窗口抓帧 `.shots/immediate-commit-mid.png` 可见序号已变成「2 音乐控制」并抬起悬在两槽之间（顺序已提交、仍在滑向新槽），背后「连接」已在第 1 行位置、被越过的行同步让位；随后 `duallink_prefs.xml` 为 `connect,media,battery,mirror,role`，落位后 `.shots/immediate-commit-after.png` 与最终顺序一致。说明：`run-as cat` 与松手同一 shell 链里读到的还是旧值，是 `SharedPreferences.apply()` 落盘异步所致（约毫秒级），下一帧前已写入。
   - 截图留档：`.shots/home-drag-settings.png`、`.shots/home-drag-after-1.png`、`.shots/home-drag-home.png`、`.shots/sf/sf2.png`、`.shots/sf/sf3.png`。
   - 未做：多指 / 拖到卡片外松手取消路径的真机验证（仅按代码路径：`onDragCancel` → 160ms 回弹回起点、不改顺序）。
+
+## 缺陷修复：release 包「电量看板」不刷新对端电量（2026-12-17）
+
+### 现象与根因
+
+- 主力机装 1.1-beta9 **release** 包：对端每 10s 推来电量帧、日志有 `← 对端电量 77%（充电中）`，点「刷新对端」也立刻收到回包，但卡片一直显示「对端 — 等待对端上报」；同一份代码的 debug 包正常（点刷新后显示 77%）。
+- 根因在 `ui/BatteryBoardCard.kt`：07ff322（能量律动）为「主页隐藏时冻结重组」把 `peerRaw / noteRaw` 包进 `remember { derivedStateOf { if (visible) peerRaw else … } }`（`peerRaw` 是 `collectAsState()` 的局部委托值）。debug 包正常，但 R8 release 包下对端帧写入 StateFlow 后该派生层不再触发重组——状态与日志都更新了，只有卡片文字不刷新。
+
+### 修复
+
+- `ui/BatteryBoardCard.kt`：去掉这层 `remember { derivedStateOf { … } }` 冻结，恢复直接 `val peer by BatteryModule.peer.collectAsState()` / `val note by BatteryModule.note.collectAsState()`；`visible` 仍用于 `LaunchedEffect` 轮询与充电律动开关。隐藏页上电量卡随状态重组（两张卡、数据量极小，可接受）。
+- 其余 `derivedStateOf` 用法均为显式 `.value` 读取（tab / 模块详情 / 导航拖拽等），不受影响，未改。
+- 临时诊断日志已删除；未新增依赖、未改只读文件、未改版本号（仍 1.1-beta9 / versionCode 10）。
+
+### 验证
+
+- `./gradlew assembleDebug :app:testDebugUnitTest` 通过；`./gradlew assembleRelease` 通过并重新对齐签名。
+- 真机 `9e1d07a6` 装修复 release 包：点「刷新对端」→ 日志 `← 对端电量 77%（充电中）` → 卡片显示「对端 77% 充电中｜刚刚」（修复前同场景一直「— / 等待对端上报」）；截图 `.shots/battery-fix-release-2.png`、修复前 `.shots/battery-bug-refresh.png`。
+- `v1.1_beta9` prerelease 的 tag 与附件已替换为修复版（发布后不久，未对外扩散）。
