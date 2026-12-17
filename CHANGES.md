@@ -1807,7 +1807,7 @@ RSSI 防丢在 M0 已判死：经典蓝牙 RFCOMM 连接态拿不到对端 RSSI�
 - **A2 回退**：`ClipModule.KEY_AUTO_APPLY` 默认值恢复 `true`（收到即自动写入接收端剪贴板）；说明页 / README / `ClipSync`、`LinkHub`、`LinkService` 文案恢复「默认收到即写」口径。
 - **A3 回退**：移除 5 类新增拦截规则（64 位十六进制私钥、`0x`+40 位地址、12/24 词助记词、`Bearer` 令牌、纯 4~8 位验证码）与 `clip/Bip39Words.kt` 词表、对应单测；**保留** `ClipGuard.MAX_TTL_MS` 60 分钟上限与 `ClipModule.ttlMs()` 上界引用（默认 5 分钟、1/5/15 档不变）。
 - **凭据过滤默认关闭**：`ClipModule.KEY_FILTER_SENSITIVE` 默认值 `true` → `false`（与用户当前现场一致：剪贴板默认不拦任何内容，要拦凭据请手动打开开关）；设置项 summary 与说明页「安全与隐私」同步。
-- 仍保留的 v1.1 加固：A1（`ClipGrabActivity` `exported=false`）、A4（`handleDebugInject` debuggable 早退）、B1（会话 nonce 混合）、B2（单帧上限 512KB）。
+- 当时保留的 v1.1 加固：A1（`ClipGrabActivity` `exported=false`）、A4（`handleDebugInject` debuggable 早退）、B1（会话 nonce 混合）、B2（单帧上限 512KB，**随后亦按用户决策撤销**，见下方「修正（单帧上限恢复 16MB）」；最终保留 A1 / A4 / B1）。
 
 ### 验证
 
