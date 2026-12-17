@@ -45,6 +45,7 @@ import com.duallink.proto.MediaCmd
 import com.duallink.proto.MediaState
 import com.duallink.proto.NotifPayload
 import com.duallink.proto.Paths
+import com.duallink.proto.SessionNonce
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -324,11 +325,14 @@ object LinkHub {
         session?.dropPeer(reason)
     }
 
-    /** 组 /hello：交换 deviceId、角色、方向配置、能力集。 */
+    /** 组 /hello：交换 deviceId、会话 nonce、角色、方向配置、能力集。 */
     fun buildHello(ctx: Context): String = JsonFlat.encode(
         linkedMapOf(
             "v" to 1,
             "deviceId" to deviceId,
+            // v1.1 B1：本会话随机 nonce（attach() 里每次新 socket 重新生成）。
+            // session 为空只可能是未装配完成，发出去的是空串，对端会按「缺 nonce」拒连。
+            "nonce" to session?.localSessionNonce.orEmpty(),
             "role" to ctx.role.name,
             "enabled" to ctx.mirrorEnabled,
             "p2s" to ctx.primaryToSecondary,
@@ -350,6 +354,14 @@ object LinkHub {
             rejectPeer("对端 deviceId 非法（${pid.length} 字符），已断开")
             return
         }
+        // v1.1 B1：会话 nonce 必须存在且合法（32 位小写 hex）。校验放在 admitPeer 之前 ——
+        // 否则一个缺 nonce 的旧版 / 畸形 hello 会先把对方写进信任列表再被拒。
+        // 缺 nonce 一律断开，绝不退回旧的静态派生（那等于给「伪造不带 nonce 的 hello」留降级门）。
+        val peerNonce = (map["nonce"] as? String).orEmpty().trim()
+        if (!SessionNonce.isValid(peerNonce)) {
+            rejectPeer("对端 /hello 缺少或非法的会话 nonce（旧版对端？v1.1 起双端需同版本），已断开")
+            return
+        }
         // K-01：RFCOMM 的 secure socket 只保证链路层加密，不保证对端就是上次那台设备，
         // 这里补一层应用层准入。
         val ctxChk = appCtx
@@ -359,10 +371,10 @@ object LinkHub {
         }
 
         peerDeviceId = pid
-        // K-05：准入已通过，立刻建立本会话的 HMAC 密钥。必须早于后面任何一次 send
-        // （角色让位 pushDirectionConfig、媒体状态补推都会发帧），否则这些帧会因
-        // 密钥未就绪被传输层丢弃。
-        session?.establishCrypto(pid)
+        // K-05 + B1：准入已通过，立刻用「双方 deviceId + 双方会话 nonce」建立本会话的 HMAC 密钥。
+        // 必须早于后面任何一次 send（角色让位 pushDirectionConfig、媒体状态补推都会发帧），
+        // 否则这些帧会因密钥未就绪被传输层丢弃。
+        session?.establishCrypto(pid, peerNonce)
         peerRole = (map["role"] as? String).orEmpty()
         peerEnabled = map["enabled"] as? Boolean ?: true
         peerP2s = map["p2s"] as? Boolean ?: true
@@ -621,6 +633,7 @@ object LinkHub {
     // 留在宿主的后果是「模块停用后对端帧仍会被处理」，等于开关失效。
     // 该路径的语义：默认收到即写入本机剪贴板（凭据过滤与 TTL 拒收不放开，命中只挂「未写入」
     // 提示）；设置里关掉「收到对端剪贴板立即写入」后退回「挂待确认通知，用户点一下才写」。
+    // 注：v1.1 按用户决策，凭据过滤默认关闭、自动写入保持默认开启，用户在设置里可自行开关。
 
     // ---------------------------------------------------------------- 模块宿主视图
 

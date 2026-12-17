@@ -1,5 +1,6 @@
 package com.duallink.app.clip
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -91,5 +92,15 @@ class ClipGuardTest {
         assertFalse(ClipGuard.isFresh(now + ClipGuard.FUTURE_SKEW_MS + 1, now)) // 超前 1ms
         assertFalse(ClipGuard.isFresh(0L, now))                       // 缺 ts / 对端没填
         assertFalse(ClipGuard.isFresh(-1L, now))
+    }
+
+    @Test
+    fun ttl上限收紧到六十分钟() {
+        assertEquals(60 * 60_000L, ClipGuard.MAX_TTL_MS)
+        val now = 1_700_000_000_000L
+        // 允许的上限值正好是 60 分钟
+        assertTrue(ClipGuard.isFresh(now - 60 * 60_000L, now, 60 * 60_000L))
+        // 超过上限的 ttl 不被采纳，退回默认 5 分钟：6 分钟前的帧因此判过期
+        assertFalse(ClipGuard.isFresh(now - 6 * 60_000L, now, 61 * 60_000L))
     }
 }

@@ -56,6 +56,13 @@ object FrameCodec {
     const val VERSION: Int = 2
     const val HEADER_SIZE: Int = 22          // V2 头长
     const val V1_HEADER_SIZE: Int = 10       // 仅用于「先读 10 字节识别版本」
+    /**
+     * 单帧 payload（path + body）字节上限：16MB（原值）。
+     *
+     * v1.1 加固 B2 曾收紧到 512KB（防异常帧按 len 预分配大内存），后按用户决策恢复原值 16MB：
+     * 链路对端是已配对设备、蓝牙链路层本身加密，防畸形帧的收益有限，不值得为此限制功能。
+     * 读取侧仍按此上限校验 len（超限按失步断链），编码侧超限 `require` 拒绝。
+     */
     const val MAX_LEN: Int = 16 * 1024 * 1024
     const val MIN_LEN: Int = 2
     const val MAX_PATH: Int = 256

@@ -1751,3 +1751,75 @@ RSSI 防丢在 M0 已判死：经典蓝牙 RFCOMM 连接态拿不到对端 RSSI�
 - `./gradlew assembleDebug :app:testDebugUnitTest` 通过；`./gradlew assembleRelease` 通过并重新对齐签名。
 - 真机 `9e1d07a6` 装修复 release 包：点「刷新对端」→ 日志 `← 对端电量 77%（充电中）` → 卡片显示「对端 77% 充电中｜刚刚」（修复前同场景一直「— / 等待对端上报」）；截图 `.shots/battery-fix-release-2.png`、修复前 `.shots/battery-bug-refresh.png`。
 - `v1.1_beta9` prerelease 的 tag 与附件已替换为修复版（发布后不久，未对外扩散）。
+
+## 未发布（v1.1 加固 A1~A4：单端生效的四项，2026-12-17）
+
+### 改动
+
+- **A1** `AndroidManifest.xml`：`clip.ClipGrabActivity` 改 `exported=false`，堵掉「任意本机 App 拉起它把剪贴板发给对端」。磁贴（`ClipTileService`）与常驻通知按钮本来就都走 `clip/ClipEntrances.kt` 的显式组件 `PendingIntent`（以本 App 身份执行，不受 `exported` 限制），拉起端无需改动；`ClipTileService` 自身 `exported=true` 保留（系统绑定磁贴服务需要）。副作用：`adb shell am start -n .../.clip.ClipGrabActivity` 调试入口失效，验证改走磁贴或通知按钮。
+- **A4** `MainActivity.handleDebugInject()`：加 `FLAG_DEBUGGABLE` 早退，release 包连 `startService` 都不转发；与 `LinkService` 侧的 `isDebuggable()` 判定形成双保险。
+- **A3** `clip/ClipGuard.kt`：拦截规则补 5 类——64 位十六进制私钥/种子、`0x`+40 位十六进制地址、12/24 词 BIP-39 英文助记词（新增 `clip/Bip39Words.kt` 标准 2048 词表，按词查表而非纯形状判断，避免误伤普通英文句子）、`Bearer` 令牌（≥20 位，或 8 位以上且含数字）、纯 4~8 位数字验证码（日期、邮编等同样形状一并拦，按用户决策接受）。`MAX_TTL_MS` 从 24 小时收紧到 60 分钟；`ClipModule.ttlMs()` 的校验上界改为直接引用 `ClipGuard.MAX_TTL_MS`，默认 5 分钟不变、设置项 1/5/15 分钟三档不变。
+- **A2** `module/builtin/ClipModule.kt`：`KEY_AUTO_APPLY`（收到对端剪贴板立即写入）默认值 `true` → `false`，回到「挂确认通知，点一下才写」；说明页文案（summary / 怎么用 / 接收端怎么写进去 / 安全与隐私）同步改写，README 功能表、`ClipSync` / `LinkHub` / `LinkService` 相关注释同步。已改过设置的存量用户不受影响（盘上已有值优先），只影响新装与未改过该项的用户；`ModuleSettings` 未改。
+
+### 边界
+
+- 纯 4~8 位数字规则会连带拦下日期（如 `20261217`）、邮编、金额等纯数字内容；带文字的「验证码 123456」不拦（只判整段纯数字）。
+- 64 位十六进制规则同样会拦 64 位裸哈希（如 SHA-256 校验和），按用户决策接受。
+- 关闭「拦截疑似凭据内容」后新增规则与原有规则一并放开（长度与空内容校验始终生效）。
+- 助记词只认英文词表（BIP-39 中文助记词无空格拼接、切词不可靠，不纳入）；词表是标准公开数据，不是密钥。
+- B1~B2 未包含在本条目，单独提交。
+
+### 验证
+
+- `./gradlew assembleDebug :app:testDebugUnitTest :core-proto:test`：`BUILD SUCCESSFUL`，app 单测 62 例全过（`ClipGuardTest` 24 例，新增 12 例覆盖五类新规则、关闭过滤开关、TTL 60 分钟上限、词表完整性）、core-proto 41 例全过。
+- 真机验证（待做）：A1 用磁贴与常驻通知按钮拉起抓取页各一次；A2 新装或 `pm clear` 后确认默认挂确认通知、点一下才写；A3 拿几段正常文本与一条验证码确认放行/拦截；A4 release 包 `am start -a debug_inject` 不转发。
+
+## 未发布（v1.1 加固 B1~B2：会话密钥混合 + 单帧上限，2026-12-17）
+
+### 改动
+
+- **B1** 会话级密钥混合：
+  - `core-proto/SessionNonce.kt`（新）：16 字节随机会话 nonce，32 位小写 hex，`generate()` / `isValid()`（长度、字符集不符一律非法）。
+  - `core-proto/FrameGuard.kt`：新增 `FrameHmac.deriveSessionKey(deviceIdA, nonceA, deviceIdB, nonceB)`，公式 `SHA-256("DualLink/HMAC/v2" || id1 || 0x00 || nonce1 || 0x00 || id2 || 0x00 || nonce2 || 0x00)`，两端 (deviceId, nonce) 按 deviceId 字典序排序（deviceId 相同则按 nonce 排），对称。旧 `deriveKey` 保留但标 `@Deprecated`、生产代码零调用（静态派生跨会话复用密钥，不能再用于会话密钥）。
+  - `link/LinkSession.kt`：`attach()` 每个新 socket 重新生成 `sessionNonce`（与旧密钥 / 序号 / 重放窗口一起重置）；`establishCrypto(peerDeviceId, peerNonce)` 用双方 deviceId + 双方 nonce 派生密钥，任一侧 deviceId / nonce 缺失或非法即 `dropPeer`，不退回静态派生。
+  - `link/LinkHub.kt`：`buildHello` 增加 `nonce` 字段（`session.localSessionNonce`）；`onPeerHello` 在 `admitPeer` **之前**校验对端 nonce，缺失/非法一律 `rejectPeer` 断开（旧版 beta9 对端会因此被拒，双端必须同版本）。
+  - 效果：上个会话抓到的合法帧，在新会话（新 nonce ⇒ 新密钥）下 HMAC 必不匹配，无法重放通过。
+- **B2** `core-proto/FrameCodec.kt`：`MAX_LEN` 从 16MB 收紧到 512KB（`512 * 1024`）。合法业务帧最大的是剪贴板：64K 字符上限经 `JsonFlat` 编码后中文约 192KB、4 字节 emoji 约 256KB、控制字符转义成 `\uXXXX` 最坏约 384KB，512KB 留余量。超限编码侧 `require` 拒绝、读取侧按失步断链。
+- README 协议说明与「已知限制」同步（会话密钥含会话 nonce、单帧上限 512KB、载荷未加密仍列已知限制）。
+
+### 边界
+
+- 会话 nonce 每会话（每次 socket attach）重新生成；同进程重连 = 新 nonce、新密钥，旧帧作废。
+- `/hello` 的 `v` 字段保持 `1` 未改（无代码消费）；缺 `nonce` 的旧对端在 `admitPeer` 之前就被拒，不会写入信任列表。
+- 未做：ECDH / Keystore 身份密钥 / AES-GCM 载荷加密（C 档，协议 V3）；TOFU 弹窗（B3）、有界队列限流（B4）仍留 v1.2。
+
+### 验证
+
+- `./gradlew assembleDebug :app:testDebugUnitTest :core-proto:test`：`BUILD SUCCESSFUL`，app 62 例全过、core-proto 52 例全过（`FrameCodecTest` 15→19 例：恰在 MAX_LEN 可编解码 / 超一字节编码被拒 / 读取 len 超新上限判失步 / 最坏剪贴板帧 < 512KB 且可编解码；`SessionNonceTest` 新增 7 例：生成合规且不重复 / 非法 nonce 拒绝 / 派生对称 / 换 nonce 即换密钥 / 新旧派生不同 / deviceId 相同仍对称 / 分隔符防拼接歧义）。
+- 真机验证（待做）：双端同包装 v1.1 建链正常（握手日志「已混入会话 nonce」、心跳与镜像正常）；v1.1 与 beta9 混装应被拒并日志提示缺 nonce；抓上个会话的帧在新会话重放应被 HMAC 校验拒。
+
+## 修正（按用户决策恢复剪贴板默认行为，2026-12-17）
+
+用户明确否决了前一条 A2 / A3 中对剪贴板的行为改动，要求「剪贴板收到就自动落到接收端剪贴板、不要拦截」，本条目取代前一条中的对应部分（前一条记录保留不删）：
+
+### 改动
+
+- **A2 回退**：`ClipModule.KEY_AUTO_APPLY` 默认值恢复 `true`（收到即自动写入接收端剪贴板）；说明页 / README / `ClipSync`、`LinkHub`、`LinkService` 文案恢复「默认收到即写」口径。
+- **A3 回退**：移除 5 类新增拦截规则（64 位十六进制私钥、`0x`+40 位地址、12/24 词助记词、`Bearer` 令牌、纯 4~8 位验证码）与 `clip/Bip39Words.kt` 词表、对应单测；**保留** `ClipGuard.MAX_TTL_MS` 60 分钟上限与 `ClipModule.ttlMs()` 上界引用（默认 5 分钟、1/5/15 档不变）。
+- **凭据过滤默认关闭**：`ClipModule.KEY_FILTER_SENSITIVE` 默认值 `true` → `false`（与用户当前现场一致：剪贴板默认不拦任何内容，要拦凭据请手动打开开关）；设置项 summary 与说明页「安全与隐私」同步。
+- 仍保留的 v1.1 加固：A1（`ClipGrabActivity` `exported=false`）、A4（`handleDebugInject` debuggable 早退）、B1（会话 nonce 混合）、B2（单帧上限 512KB）。
+
+### 验证
+
+- `./gradlew assembleDebug :app:testDebugUnitTest :core-proto:test` 通过（app 51 例、core-proto 52 例全过）。
+- 真机双机（`9e1d07a6` 主力机 / `2edfbb59` 备用机，均 debug 包装 v1.1 同包）：
+  - 备用机复制 `hello_v11` 点磁贴 → 主力机日志 `← 收到对端剪贴板 9 字，已挂通知等用户确认`（旧默认关闭时的确认链路仍可用）→ 点通知 `写入本机剪贴板` → `已确认写入本机剪贴板 9 字（回读一致）`；主力机剪贴板粘贴出 `hello_v11`。
+  - 回退后复测：备用机复制 `123456`（验证码形态）点磁贴 → `→ 已发送剪贴板 6 字`；主力机日志 `← 已写入本机剪贴板 6 字（回读一致；后台可见：已授权「显示在其他应用上层」）` / `← 已确认写入本机剪贴板 6 字（直接写入，回读一致）`，**无待确认通知**，剪贴板粘贴出 `123456`（未被拦截）。
+  - 说明：`filter_sensitive=false` 现场保留（主力机 prefs 原有），备用机无存储值时走新默认 `false`。
+
+## 修正（单帧上限恢复 16MB，2026-12-17）
+
+- 按用户决策撤销 B2 的收紧：`FrameCodec.MAX_LEN` 由 `512 * 1024` 恢复为 `16 * 1024 * 1024`（原值）；README 协议说明同步（"单帧上限保持 16MB"）。
+- 原 B2 记录保留不删。`FrameCodecTest` 的单帧上限边界用例保留（恰好 MAX_LEN 可编解码 / 超一字节编码被拒 / 读取 len 超上限判失步 / 合法剪贴板最坏帧不超上限），新增断言 `MAX_LEN == 16MB`。
+- 保留的加固：A1（`ClipGrabActivity` `exported=false`）、A4（`handleDebugInject` debuggable 早退）、B1（会话 nonce 混合）。
+- 验证：`./gradlew assembleDebug :app:testDebugUnitTest :core-proto:test` 通过（app 51 例、core-proto 52 例全过）。

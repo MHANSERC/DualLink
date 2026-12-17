@@ -29,7 +29,9 @@ class FrameCodecTest {
         }
     }
 
-    private val key = FrameHmac.deriveKey("device-A", "device-B")
+    private val nonceA = "0123456789abcdef0123456789abcdef"
+    private val nonceB = "fedcba9876543210fedcba9876543210"
+    private val key = FrameHmac.deriveSessionKey("device-A", nonceA, "device-B", nonceB)
 
     // ------------------------------------------------------------ 基础 8 例
 
@@ -197,10 +199,67 @@ class FrameCodecTest {
     }
 
     @Test
-    fun `派生密钥与设备 ID 顺序无关`() {
-        val k1 = FrameHmac.deriveKey("device-A", "device-B")
-        val k2 = FrameHmac.deriveKey("device-B", "device-A")
+    fun `派生会话密钥与设备 ID 顺序无关`() {
+        val n1 = "0123456789abcdef0123456789abcdef"
+        val n2 = "fedcba9876543210fedcba9876543210"
+        val k1 = FrameHmac.deriveSessionKey("device-A", n1, "device-B", n2)
+        val k2 = FrameHmac.deriveSessionKey("device-B", n2, "device-A", n1)
         assertEquals(FrameHmac.KEY_SIZE, k1.size)
         assertArrayEquals(k1, k2)
+    }
+
+    // ------------------------------------------------- 单帧上限边界（B2 收紧后已按用户决策恢复 16MB，边界用例保留）
+
+    @Test
+    fun `恰好 MAX_LEN 的帧可编码解码`() {
+        val pathBytes = Paths.PING.toByteArray(Charsets.UTF_8)
+        val body = ByteArray(FrameCodec.MAX_LEN - pathBytes.size) { 0x61 }
+        val bytes = FrameCodec.encode(Paths.PING, body)
+        val frame = FrameCodec.read(ByteArrayInputStream(bytes))
+        assertEquals(FrameCodec.MAX_LEN, pathBytes.size + frame.body.size)
+        assertEquals(body.size, frame.body.size)
+    }
+
+    @Test
+    fun `超过 MAX_LEN 一字节编码被拒`() {
+        val pathBytes = Paths.PING.toByteArray(Charsets.UTF_8)
+        val body = ByteArray(FrameCodec.MAX_LEN - pathBytes.size + 1)
+        try {
+            FrameCodec.encode(Paths.PING, body)
+            fail("超上限应抛 IllegalArgumentException")
+        } catch (e: IllegalArgumentException) {
+            assertTrue(e.message!!.contains("len"))
+        }
+    }
+
+    @Test
+    fun `读取时 len 超过上限判定为失步`() {
+        val bytes = FrameCodec.encode(Paths.PING)
+        val over = FrameCodec.MAX_LEN + 1
+        bytes[4] = ((over ushr 24) and 0xFF).toByte()
+        bytes[5] = ((over ushr 16) and 0xFF).toByte()
+        bytes[6] = ((over ushr 8) and 0xFF).toByte()
+        bytes[7] = (over and 0xFF).toByte()
+        try {
+            FrameCodec.read(ByteArrayInputStream(bytes))
+            fail("len 超上限应抛 ProtocolException")
+        } catch (e: ProtocolException) {
+            assertTrue(e.message!!.contains("len"))
+        }
+    }
+
+    @Test
+    fun `单帧上限保持 16MB 且合法剪贴板最坏帧不超上限`() {
+        assertEquals(16 * 1024 * 1024, FrameCodec.MAX_LEN)
+        // ClipGuard.MAX_CHARS = 64K 字符：4 字节 emoji 与 控制字符（经 JsonFlat 转义成 \uXXXX）
+        val emoji = JsonFlat.encode(mapOf("text" to "😀".repeat(64 * 1024)))
+        val escaped = JsonFlat.encode(mapOf("text" to "\u0001".repeat(64 * 1024)))
+        assertTrue(emoji.toByteArray(Charsets.UTF_8).size < FrameCodec.MAX_LEN)
+        assertTrue(escaped.toByteArray(Charsets.UTF_8).size < FrameCodec.MAX_LEN)
+        // 最坏形态也能真实编解码
+        val path = Paths.CLIP_TEXT
+        val payload = escaped.toByteArray(Charsets.UTF_8)
+        val bytes = FrameCodec.encode(path, payload)
+        assertEquals(payload.size, FrameCodec.read(ByteArrayInputStream(bytes)).body.size)
     }
 }
