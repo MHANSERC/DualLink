@@ -905,6 +905,8 @@ fun MirrorScreen(
         }
         item {
         // ---------------- 通知镜像（方案 §5.6.4 三层）----------------
+        // 记下白名单小节在窗口里的位置：白名单二级页以它为起点长到整屏，退回时缩回这里
+        var whitelistCardBounds by remember { mutableStateOf(Rect.Zero) }
         Spacer(Modifier.height(Spacing.gap))
         SectionCard(
             title = "通知镜像",
@@ -1068,31 +1070,35 @@ fun MirrorScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary
                 )
-        }
 
-        }
-        item {
-        // ---------------- 消息同步应用白名单（v1.1-beta5）----------------
-        // 只决定「哪些应用的通知发给对端」，本机通知栏照旧；开关关闭时行为等同 beta4。
-        // 记下这张卡在窗口里的位置：白名单页就以它为起点长到整屏，退回时缩回这里
-        var whitelistCardBounds by remember { mutableStateOf(Rect.Zero) }
-        Spacer(Modifier.height(Spacing.gap))
-        SectionCard(
-            title = "消息同步应用",
-            subtitle = "选择哪些应用的通知才镜像到另一台手机",
-            icon = rememberVectorPainter(Icons.AutoMirrored.Filled.List),
-            modifier = Modifier.onGloballyPositioned { whitelistCardBounds = it.boundsInRoot() },
-            trailing = {
-                StatusTag(if (wlEnabled) "仅同步所选 $wlCount 个" else "全部同步")
-            },
-        ) {
-                FilledTonalButton(
-                    onClick = { onOpenWhitelist(whitelistCardBounds) },
-                    modifier = Modifier.fillMaxWidth()
+                // 消息同步应用白名单（v1.1-beta5）：只决定「哪些应用的通知发给对端」，本机通知栏照旧；
+                // 开关关闭时行为等同 beta4。原先是一张独立卡片，并入本卡：它本来就是通知镜像的筛选条件。
+                HorizontalDivider()
+                Column(
+                    modifier = Modifier.onGloballyPositioned { whitelistCardBounds = it.boundsInRoot() },
+                    verticalArrangement = Arrangement.spacedBy(Spacing.tight)
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("选择要同步的应用")
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("消息同步应用", style = MaterialTheme.typography.titleSmall)
+                        StatusTag(if (wlEnabled) "仅同步所选 $wlCount 个" else "全部同步")
+                    }
+                    Text(
+                        "选择哪些应用的通知才镜像到另一台手机，本机通知栏照旧",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FilledTonalButton(
+                        onClick = { onOpenWhitelist(whitelistCardBounds) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("选择要同步的应用")
+                    }
                 }
         }
 
