@@ -7,6 +7,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -2000,6 +2001,34 @@ private fun LogPane(
 }
 
 /**
+ * 项目仓库地址（源码与更新说明的固定入口，设置页「项目地址」卡片直接展示）。
+ * 只读展示 / 外部浏览器打开，不涉及网络权限（App 本身不声明 INTERNET）。
+ */
+private const val PROJECT_URL = "https://github.com/MHANSERC/DualLink"
+
+/** 打开项目主页：交给系统浏览器；没有可处理的应用时只落日志，不让界面崩。 */
+private fun openProjectUrl(ctx: Context) {
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(PROJECT_URL))
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    val err = runCatching { ctx.startActivity(intent) }.exceptionOrNull()
+    LinkHub.log(
+        if (err == null) "已打开项目主页：$PROJECT_URL"
+        else "打开项目主页失败：${err.javaClass.simpleName}: ${err.message}"
+    )
+}
+
+/** 复制项目地址到剪贴板，方便发给自己或转给另一台手机。 */
+private fun copyProjectUrl(ctx: Context) {
+    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+    if (cm == null) {
+        LinkHub.log("剪贴板不可用，无法复制项目地址")
+    } else {
+        cm.setPrimaryClip(ClipData.newPlainText("DualLink 项目地址", PROJECT_URL))
+        LinkHub.log("项目地址已复制：$PROJECT_URL")
+    }
+}
+
+/**
  * 设置页：保活、省电设置、兼容性自检三块从主页挪到这里。
  *
  * 这三块都是「装机时做一次、排查时才回头看」的低频内容，留在主页会挤掉连接与开关。
@@ -2032,6 +2061,50 @@ private fun SettingsPane(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+        item {
+            // ---------------- 项目地址（找更新用，放设置页最顶上）----------------
+            Spacer(Modifier.height(Spacing.gap))
+            SectionCard(
+                title = "项目地址",
+                subtitle = "源码与更新包都在这里",
+                icon = painterResource(R.drawable.ic_link),
+            ) {
+                Text(
+                    PROJECT_URL,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = { openProjectUrl(ctx) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_link),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("打开主页")
+                    }
+                    OutlinedButton(
+                        onClick = { copyProjectUrl(ctx) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_content_copy),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("复制链接")
+                    }
+                }
+            }
         }
         item {
             // ---------------- 主页编辑 ----------------
@@ -2187,6 +2260,31 @@ private fun SettingsPane(
                 }
             }
         }
+    }
+}
+
+@Preview(name = "设置页 · 浅色", showBackground = true, widthDp = 360, heightDp = 800)
+@Preview(
+    name = "设置页 · 深色",
+    showBackground = true,
+    widthDp = 360,
+    heightDp = 800,
+    uiMode = Configuration.UI_MODE_NIGHT_YES
+)
+@Composable
+private fun SettingsPanePreview() {
+    DualLinkTheme(dynamicColor = false) {
+        SettingsPane(
+            batteryOk = true,
+            guide = RomGuide.Guide(
+                rom = RomGuide.Rom.HYPER_OS,
+                steps = listOf("示例省电步骤一", "示例省电步骤二"),
+                intents = emptyList(),
+                evidence = "示例机型",
+            ),
+            homeOrder = HomeLayout.defaultOrder,
+            onHomeOrderChange = {},
+        )
     }
 }
 

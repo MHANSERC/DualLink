@@ -1948,3 +1948,25 @@ RSSI 防丢在 M0 已判死：经典蓝牙 RFCOMM 连接态拿不到对端 RSSI�
   - 注入用例（9e → 2e）：`valid` 对端收到并解密 ping（98B）回 pong；`replay` / `stale` 判 `丢弃重放/陈旧帧 /ping`；`badhmac` / `tamperbody` 判 `协议失步：HMAC 校验失败` 并自动重连重建 V3 会话；`noauth` 明文帧判 `协议失步：收到未认证或未加密帧 /ping（协议 V3 要求业务帧加密并带 HMAC）` 并自动重连恢复。
   - **实测中修掉的一个竞态**：`LinkSession.attach()` 原先先启动读循环再入队本端 hello，读循环可能先收到对端 hello 并触发应用层立刻回加密帧，抢在本端 hello 之前上线，对端无密钥读到后报「帧带 HMAC 但本端没有密钥」断链（首次实测第 1 轮出现）。已改为先 `helloProvider` 入写队列（seq=1、明文）再启动 writer / reader / watchdog，修正后首轮握手直接成功。
   - 未实测：旧版 V2 包与 V3 混装的拒连（按单测版本校验与硬切断定）；身份公钥不一致（换机 / 清数据）的真机拒连路径（需清数据破坏现场，仅代码路径 + 验签单测覆盖）。
+
+## 未发布（设置页顶部加「项目地址」卡片，2026-12-17）
+
+### 背景
+
+方便用户以后找更新：把项目仓库地址放在设置页最上方，随时能打开或复制。
+
+### 改动
+
+- `MainActivity.kt`：
+  - 新增常量 `PROJECT_URL = "https://github.com/MHANSERC/DualLink"`。
+  - `SettingsPane` 顶部（「设置」标题下方、主页编辑之前）新增 `SectionCard`「项目地址」：图标 `ic_link`、副标题「源码与更新包都在这里」、主色显示 URL；内容区两个按钮——`FilledTonalButton`「打开主页」（`ACTION_VIEW` 交给系统浏览器，失败只落日志不崩）与 `OutlinedButton`「复制链接」（写剪贴板并在日志面板提示）。
+  - 新增 `openProjectUrl(ctx)` / `copyProjectUrl(ctx)` 两个辅助函数。
+  - 补充 `SettingsPane` 浅色 / 深色 `@Preview`（示例 `RomGuide.Guide` + `HomeLayout.defaultOrder`）。
+  - 未改 Manifest / 依赖 / 只读文件 / 版本号；App 仍不声明 `INTERNET`（仅外部浏览器打开链接）。
+- `README.md`：功能现状表「主页编辑」行后补一条本项目地址入口说明（设置页顶部，可打开 / 复制）。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest` 通过（app 65 例全过）。
+- 双机（`9e1d07a6` / `2edfbb59`）装新 debug 包：9e 设置页实测卡片位于页面最上方（`.shots/settings-project-url.png`，深色主题）；点「复制链接」日志「项目地址已复制：https://github.com/MHANSERC/DualLink」；点「打开主页」日志「已打开项目主页：…」并拉起系统浏览器入口（HyperOS 首次弹跨应用确认框 `ConfirmStartActivity`，属 ROM 正常行为）。
+- 两机恢复前台后 V3 链路保持已连接，加密心跳正常（RTT 171 / 441ms）。
