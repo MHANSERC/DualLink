@@ -33,9 +33,19 @@ object Prefs {
     private const val K_TRUSTED_PEERS = "trusted_peer_ids"
     private const val K_PEER_NAMES = "peer_names"
 
+    // 对端身份公钥绑定（协议 V3 / C 档，K-01 / K-02）：deviceId -> 身份公钥 SPKI 的 Base64。
+    // 首次握手按 TOFU 记下，之后同一 deviceId 必须出示同一把身份公钥并通过验签；
+    // 与信任列表一样属于 sharedpref 域（已在 R3 备份排除范围内），随「解除绑定」一起清空。
+    private const val K_PEER_IDENTITY_KEYS = "peer_identity_keys"
+
     // 通知震动开关（M0 #7 之后新增）：本机收到镜像通知时要不要震动。
     // 单端意愿，不同步对端；默认开，保持和原来行为一致。
     private const val K_NOTIF_HAPTIC = "notif_haptic"
+
+    // 聊天头像角标总开关（2026-12-17）：镜像通知大图标右下角的会话头像角标。
+    // 单端意愿，不同步对端；默认开（保持现有行为）。
+    // 关掉后本机发通知不再提取/传输会话头像，收镜像通知也不再画头像角标（来源 App 图标保留）。
+    private const val K_NOTIF_AVATAR_BADGE = "notif_avatar_badge"
 
     // 首启「开始界面」是否已走过（用户点过「进入 DualLink」或「稍后设置」）。
     // 只决定要不要再自动进引导页，不代表权限一定已授予——权限状态每次进页面实时查。
@@ -184,6 +194,33 @@ object Prefs {
         set(v) = sp(this).edit().putStringSet(K_TRUSTED_PEERS, v).apply()
 
     /**
+     * 对端 deviceId → 已绑定的身份公钥（SPKI Base64，协议 V3 TOFU）。
+     *
+     * 用 StringSet 存 "deviceId\u0001base64"（deviceId 是十六进制串、Base64 不含控制符，分隔无歧义）。
+     * 找不到条目 / 解码失败 / 格式非法都按「未绑定 / 不匹配」处理，由调用方拒连。
+     */
+    var Context.peerIdentityKeys: Map<String, String>
+        get() = sp(this).getStringSet(K_PEER_IDENTITY_KEYS, emptySet())
+            ?.mapNotNull { e ->
+                val i = e.indexOf('\u0001')
+                if (i <= 0 || i >= e.length - 1) null else e.substring(0, i) to e.substring(i + 1)
+            }
+            ?.toMap() ?: emptyMap()
+        set(v) = sp(this).edit()
+            .putStringSet(K_PEER_IDENTITY_KEYS, v.map { "${it.key}\u0001${it.value}" }.toSet())
+            .apply()
+
+    /** 记下对端身份公钥绑定（TOFU）。空 deviceId / 空公钥一律不落库，避免写入不可用条目。 */
+    fun Context.rememberPeerIdentityKey(id: String, publicKeyBase64: String) {
+        val pid = id.trim()
+        val key = publicKeyBase64.trim()
+        if (pid.isEmpty() || key.isEmpty()) return
+        val cur = peerIdentityKeys
+        if (cur[pid] == key) return
+        peerIdentityKeys = cur + (pid to key)
+    }
+
+    /**
      * 对端 deviceId → 对端设备名（蓝牙名，如「泠的Xiaomi 17 Max」）。
      *
      * 蓝牙名只在连接期拿得到（BluetoothDevice.name），断链后本机不一定还持有这台设备的
@@ -218,10 +255,14 @@ object Prefs {
      * 必须连 `peer_device_id` 与 `peer_mac` 一起清：只清信任列表的话，
      * 准入判定的 TOFU 分支会因为「历史 lastPeerId 存在且不是这台」继续拒绝新设备，
      * 反而把用户锁死。
+     *
+     * 协议 V3 起还要清 `peer_identity_keys`：对端身份公钥（TOFU 绑定）与信任列表同生命周期，
+     * 只清其一会出现「deviceId 已信任、旧公钥却还在」的半残状态。
      */
     fun Context.resetPeerBinding() {
         sp(this).edit()
             .remove(K_TRUSTED_PEERS)
+            .remove(K_PEER_IDENTITY_KEYS)
             .remove(K_PEER_NAMES)
             .remove(K_PEER_ID)
             .remove(K_PEER_MAC)
@@ -236,6 +277,14 @@ object Prefs {
     var Context.notifHaptic: Boolean
         get() = sp(this).getBoolean(K_NOTIF_HAPTIC, true)
         set(v) = sp(this).edit().putBoolean(K_NOTIF_HAPTIC, v).apply()
+
+    /**
+     * 聊天头像角标总开关。默认开，只影响本机，不同步对端。
+     * 关闭后：本机发送通知时不提取/不携带会话头像；接收镜像通知时不画头像角标（来源 App 图标照常显示）。
+     */
+    var Context.notifAvatarBadge: Boolean
+        get() = sp(this).getBoolean(K_NOTIF_AVATAR_BADGE, true)
+        set(v) = sp(this).edit().putBoolean(K_NOTIF_AVATAR_BADGE, v).apply()
 
     // ---- 首启「开始界面」----
 

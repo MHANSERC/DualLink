@@ -12,6 +12,7 @@ import android.util.Log
 import com.duallink.app.link.LinkHub
 import com.duallink.app.media.MediaBridge
 import com.duallink.app.module.ModuleRegistry
+import com.duallink.app.prefs.Prefs.notifAvatarBadge
 import com.duallink.proto.NotifPayload
 
 /**
@@ -145,6 +146,18 @@ class NotifListenerService : NotificationListenerService() {
 
     private val main = Handler(Looper.getMainLooper())
 
+    /**
+     * 头像校准：最近一次已发载荷快照（按通知 key，LRU 上限 [NotifCalibration.MAX_TRACKED]）。
+     * 只在通知到达后的短窗口内使用，不落盘、不常驻增长。
+     */
+    private val calibLock = Any()
+    private val lastPayloads = object : LinkedHashMap<String, NotifPayload>(8, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, NotifPayload>,
+        ): Boolean = size > NotifCalibration.MAX_TRACKED
+    }
+    private val pendingCalibs = HashMap<String, Runnable>()
+
     override fun onCreate() {
         super.onCreate()
         instance = this
@@ -152,6 +165,11 @@ class NotifListenerService : NotificationListenerService() {
 
     override fun onDestroy() {
         instance = null
+        main.removeCallbacksAndMessages(null)
+        synchronized(calibLock) {
+            pendingCalibs.clear()
+            lastPayloads.clear()
+        }
         super.onDestroy()
     }
 
@@ -181,15 +199,78 @@ class NotifListenerService : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
-        val payload = buildPayload(sbn) ?: return
+        val raw = buildPayload(sbn) ?: return
+        // 同一 key 的更新若 postTime 没变但内容变了（微信会出现），顺延 ts 防对端去重丢弃
+        val payload = alignWithPrevious(raw)
         LinkHub.onLocalNotification(payload)
+        scheduleAvatarCalibration(payload)
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
+        cancelAvatarCalibration(sbn.key)
         val payload = buildPayload(sbn) ?: return
         // 消除帧和镜像帧走同一套方向开关：没发出去过的通知，对端根本没有，
         // 发消除帧是空转。对端 cancel 是幂等的，不会出错只会白跑。
-        LinkHub.onLocalNotificationRemoved(payload)
+        // 消除帧只靠 id 定位，不需要带会话头像 / 来源图标（省掉提取开销与几十 KB 帧体）
+        LinkHub.onLocalNotificationRemoved(payload.copy(avatar = "", appIcon = ""))
+    }
+
+    /** 同 key 更新去重校准：ts 未变但内容变了就顺延 ts，并记录本次已发快照。 */
+    private fun alignWithPrevious(p: NotifPayload): NotifPayload {
+        val prev = synchronized(calibLock) { lastPayloads[p.id] }
+        val out = if (prev != null && NotifCalibration.shouldBumpTs(prev, p)) {
+            val fixed = p.copy(ts = NotifCalibration.bumpedTs(prev, p))
+            LinkHub.log("头像校准：${p.app} 同 ts 内容有变，ts 顺延 ${prev.ts}→${fixed.ts} 防对端去重丢弃")
+            fixed
+        } else {
+            p
+        }
+        synchronized(calibLock) { lastPayloads[out.id] = out }
+        return out
+    }
+
+    /**
+     * 延迟复查活跃通知：微信偶发「正文已更新、大图标还是上一条消息的头像」，
+     * 等应用把通知字段补齐后重读一次，发现与已发快照不同就补发修正帧（ts 顺延防去重丢弃）。
+     * 只对聊天软件（可能带头像）排程；通知已撤销则不再补发。
+     */
+    private fun scheduleAvatarCalibration(p: NotifPayload) {
+        if (!NotifAvatar.isChatPkg(p.pkg)) return
+        // 头像角标总开关关闭时无需延迟复查（本次载荷也没带头像）
+        if (!applicationContext.notifAvatarBadge) return
+        val key = p.id
+        val task = Runnable { calibrateAvatar(key) }
+        synchronized(calibLock) {
+            pendingCalibs.put(key, task)?.let { main.removeCallbacks(it) }
+            main.postDelayed(task, NotifCalibration.DELAY_MS)
+        }
+    }
+
+    private fun cancelAvatarCalibration(key: String) {
+        synchronized(calibLock) {
+            pendingCalibs.remove(key)?.let { main.removeCallbacks(it) }
+            lastPayloads.remove(key)
+        }
+    }
+
+    private fun calibrateAvatar(key: String) {
+        // 延迟窗口内用户可能刚把总开关关掉：关掉就不补发了
+        if (!applicationContext.notifAvatarBadge) return
+        val last = synchronized(calibLock) {
+            pendingCalibs.remove(key)
+            lastPayloads[key]
+        } ?: return
+        val active = runCatching { activeNotifications }.getOrNull()
+            ?.firstOrNull { it.key == key } ?: return
+        val fresh = buildPayload(active) ?: return
+        if (!NotifCalibration.needsCorrection(last, fresh)) return
+        val corrected = fresh.copy(ts = NotifCalibration.bumpedTs(last, fresh))
+        synchronized(calibLock) { lastPayloads[key] = corrected }
+        LinkHub.log(
+            "头像校准：${fresh.app}「${fresh.title}」活跃通知已变化" +
+                "（头像 ${last.avatar.length}B→${fresh.avatar.length}B），补发修正帧"
+        )
+        LinkHub.onLocalNotification(corrected)
     }
 
     /**
@@ -239,6 +320,15 @@ class NotifListenerService : NotificationListenerService() {
             cat = n.category.orEmpty(),
             ts = sbn.postTime,
             dismissible = sbn.isClearable,
+            // 只有聊天软件才带会话头像（QQ/微信/短信的 largeIcon 就是头像）；失败返回空串
+            // 总开关关闭后本机不再提取/传输头像（连缩放编码都省掉）
+            avatar = if (applicationContext.notifAvatarBadge) {
+                NotifAvatar.encodeFromExtras(this, sbn.packageName, extras)
+            } else {
+                ""
+            },
+            // 来源 App 图标：接收端本机没装来源 App 时兜底，避免回退成 DualLink 自己的图标
+            appIcon = NotifAppIcon.encode(this, sbn.packageName),
         )
     }
 

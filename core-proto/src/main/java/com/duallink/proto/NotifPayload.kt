@@ -15,6 +15,17 @@ data class NotifPayload(
     val cat: String = "",
     val ts: Long = 0L,
     val dismissible: Boolean = true,
+    /**
+     * 会话头像：聊天软件通知大图标（Notification.EXTRA_LARGE_ICON）压成的小图，
+     * Base64(PNG) 字符串，缺省/空串表示没有头像（非聊天软件或旧版对端）。
+     * 接收端把它合成到来源 App 图标右下角角标位置，避免新增二进制协议字段。
+     */
+    val avatar: String = "",
+    /**
+     * 来源 App 图标：发送端把来源应用图标压成的小图（Base64 PNG），缺省/空串表示未携带（旧版对端）。
+     * 接收端本机没装来源 App（如备用机没装微信）时用它兜底，避免回退成 DualLink 自己的图标。
+     */
+    val appIcon: String = "",
 ) {
 
     fun toJson(): String = JsonFlat.encode(
@@ -28,6 +39,8 @@ data class NotifPayload(
             "cat" to cat,
             "ts" to ts,
             "dismissible" to dismissible,
+            "avatar" to avatar,
+            "appIcon" to appIcon,
         )
     )
 
@@ -53,6 +66,9 @@ data class NotifPayload(
                 cat = m.str("cat"),
                 ts = m.long("ts"),
                 dismissible = m.bool("dismissible", true),
+                // 旧版对端不带 avatar / appIcon 字段：缺省空串，接收端按「无头像 / 回退图标」处理
+                avatar = m.str("avatar"),
+                appIcon = m.str("appIcon"),
             )
         }
     }

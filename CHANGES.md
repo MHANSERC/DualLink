@@ -1807,7 +1807,7 @@ RSSI 防丢在 M0 已判死：经典蓝牙 RFCOMM 连接态拿不到对端 RSSI�
 - **A2 回退**：`ClipModule.KEY_AUTO_APPLY` 默认值恢复 `true`（收到即自动写入接收端剪贴板）；说明页 / README / `ClipSync`、`LinkHub`、`LinkService` 文案恢复「默认收到即写」口径。
 - **A3 回退**：移除 5 类新增拦截规则（64 位十六进制私钥、`0x`+40 位地址、12/24 词助记词、`Bearer` 令牌、纯 4~8 位验证码）与 `clip/Bip39Words.kt` 词表、对应单测；**保留** `ClipGuard.MAX_TTL_MS` 60 分钟上限与 `ClipModule.ttlMs()` 上界引用（默认 5 分钟、1/5/15 档不变）。
 - **凭据过滤默认关闭**：`ClipModule.KEY_FILTER_SENSITIVE` 默认值 `true` → `false`（与用户当前现场一致：剪贴板默认不拦任何内容，要拦凭据请手动打开开关）；设置项 summary 与说明页「安全与隐私」同步。
-- 仍保留的 v1.1 加固：A1（`ClipGrabActivity` `exported=false`）、A4（`handleDebugInject` debuggable 早退）、B1（会话 nonce 混合）、B2（单帧上限 512KB）。
+- 当时保留的 v1.1 加固：A1（`ClipGrabActivity` `exported=false`）、A4（`handleDebugInject` debuggable 早退）、B1（会话 nonce 混合）、B2（单帧上限 512KB，**随后亦按用户决策撤销**，见下方「修正（单帧上限恢复 16MB）」；最终保留 A1 / A4 / B1）。
 
 ### 验证
 
@@ -1823,3 +1823,191 @@ RSSI 防丢在 M0 已判死：经典蓝牙 RFCOMM 连接态拿不到对端 RSSI�
 - 原 B2 记录保留不删。`FrameCodecTest` 的单帧上限边界用例保留（恰好 MAX_LEN 可编解码 / 超一字节编码被拒 / 读取 len 超上限判失步 / 合法剪贴板最坏帧不超上限），新增断言 `MAX_LEN == 16MB`。
 - 保留的加固：A1（`ClipGrabActivity` `exported=false`）、A4（`handleDebugInject` debuggable 早退）、B1（会话 nonce 混合）。
 - 验证：`./gradlew assembleDebug :app:testDebugUnitTest :core-proto:test` 通过（app 51 例、core-proto 52 例全过）。
+
+## 未发布（镜像通知彩色图标：来源 App 图标 + 聊天会话头像角标，2026-12-17）
+
+### 背景
+
+镜像通知卡上只显示系统单色 `smallIcon`，看不出是哪个 App 来的。`smallIcon` 被系统强制按单色模板渲染（彩色全丢），自定义 `RemoteViews` 又会吃掉系统原生 `InboxStyle` 的「更多 / 展开」入口（此前踩过并被用户投诉），因此采用方案 B：**只补 `setLargeIcon` 彩色合成图**，`smallIcon` / `InboxStyle` / 点击 / 展开 / 去重 / 对账逻辑全部不动，可回退。
+
+### 改动
+
+- 新增 `notif/NotifIcon.kt`：合成 64dp 彩色 largeIcon。底图为来源 App 图标（圆角方形铺满；本机未安装该 App 时回退 DualLink 自身图标）；仅当载荷带会话头像时，右下角叠一个白边圆形头像角标（居中裁方、圆形裁剪）。**非聊天软件 / 旧版对端不带头像 / 头像解析失败：只画来源 App 图标，不叠任何角标**。结果按 `包名|头像长度|头像哈希|像素尺寸` 做 LruCache（上限 4MB）。
+- 新增 `notif/NotifAvatar.kt`：发送端只对聊天软件（QQ `com.tencent.mobileqq`、微信 `com.tencent.mm`、信息 `com.android.mms`）从通知 `EXTRA_LARGE_ICON`（Bitmap 或 Icon）提取会话头像，居中裁方缩到 96px 编码为 Base64：优先 PNG，超 24KB 转白底 JPEG，仍超降 64px，再超放弃（空串，接收端按无头像处理）。接收端解码有 40KB 字符串上限、512px 边长上限与异常兜底。
+- `core-proto/NotifPayload.kt`：新增可选字段 `avatar`（Base64 字符串，缺省 `""`）。旧版对端不带该字段 → 新接收端为空串、按无头像渲染；新版对端带该字段 → 旧接收端按未知键忽略（`JsonFlat` 本就忽略未读取的键），双向兼容。
+- `notif/NotifListenerService.kt`：`buildPayload` 附带 `avatar = NotifAvatar.encodeFromExtras(...)`；消除帧（`/notif/remove`）显式清空 `avatar`，不背几十 KB 图片。
+- `notif/NotifRenderer.kt`：`post()` 只加一行 `NotifIcon.largeIcon(ctx, p.pkg, p.avatar)?.let { builder.setLargeIcon(it) }`。
+- 未改 Manifest、依赖、只读文件、版本号。
+
+### 测试与验证
+
+- `./gradlew assembleDebug :app:testDebugUnitTest :core-proto:test`：`BUILD SUCCESSFUL`（app 57 例全过，基础 51 例 + 新增 `NotifAvatarTest` 4 例 + `NotifAppIconTest` 2 例；core-proto 54 例全过，`JsonFlatTest` 新增 2 例：头像/来源图标字段往返原样保留 / 旧版帧无 avatar、appIcon 字段默认空串）。
+- 原型与正式实现真机验证（双机 debug 包，`9e1d07a6` Xiaomi 17 Max / HyperOS 3，`2edfbb59` Redmi / ColorOS 17）：
+  - 两 ROM 均渲染 `largeIcon` 彩色图（通知卡右侧）；ColorOS 同 App 多条通知折叠成组时，组摘要卡只显示 App 小图标，点开展开分组后单条卡片显示彩色 largeIcon。
+  - 真实 QQ 活跃通知提取头像成功（9e 27,500B / 2e 25,252B Base64）；本机渲染 QQ 卡片为「QQ 企鹅 + 右下圆形头像角标」（截图 `D:/安卓互联/.shots/proto-largeicon/9e-v2-qq-avatar.png`、`2e-v2-qq-avatar.png`）。
+  - 真实链路端到端（`2edfbb59` SECONDARY → `9e1d07a6` PRIMARY）：QQ 通知带 avatar 帧发出，接收端日志 `← 收到通知 QQ：note12turbo｜根本就`，通知卡显示 QQ 企鹅 + 头像角标（`9e-v2-e2e-qq.png`）。
+  - 非聊天软件（WorkBuddy 真实通知）：只显示来源 App 图标，无额外角标（`9e-v2b-nonchat.png`）；微信无活跃通知时纯微信图标（`9e-v2b-wechat.png`）；未安装包回退 DualLink 图标（`9e-v2b-missing.png`）。
+  - 已知未测：微信 / 短信真实新消息的头像提取（当前无活跃通知可测，逻辑与 QQ 相同；若 `largeIcon` 为空会自动退化为纯图标，不会出错）。
+  - 临时验证钩子（`debug_inject` 的 `probe|` / `avatarsend|` 分支与 `debugPayloadFromActiveFor`）已全部移除；双机最终装入的是清理后的 debug 包。prefs 残留原型键 `proto_large_icon_style`（正式代码不读取，无害）。
+
+### 补充：接收端未安装来源 App 时的图标兜底（2026-12-17 晚，微信场景）
+
+- 现象：9e（PRIMARY，已装微信）→ 2e（SECONDARY，未装微信）镜像微信通知时，卡片底图回退成 DualLink 图标（会话头像角标已正常出现），看起来像「微信没识别成功」。
+- 原因：接收端 `PackageManager.getApplicationIcon("com.tencent.mm")` 在未安装该 App 的设备上取不到图标，按原逻辑回退 DualLink 自身图标。
+- 修复：`NotifPayload` 再新增可选字段 `appIcon`（Base64 PNG，缺省空串，旧对端互通规则同 `avatar`）。发送端新增 `notif/NotifAppIcon.kt`：取来源 App 图标（含自适应图标）画成 96px、PNG、按包名 LruCache 8 项，超 24KB 降 64px，Base64 上限 40KB，接收端解码限 512px 边长防炸。接收端 `NotifIcon` 底图优先级：本机已装 App 图标 → 载荷 `appIcon` → DualLink 自身图标；`onNotificationRemoved` 同时清空 `avatar` 与 `appIcon`。非聊天软件仍不叠头像角标（只影响底图来源图标是否真实）。
+- 测试：`./gradlew assembleDebug :app:testDebugUnitTest :core-proto:test` 通过（app 57 例、core-proto 54 例）。新增 `NotifAppIconTest` 2 例（长度上限边界、24KB 膨胀余量）；`JsonFlatTest` 头像/图标往返与旧帧缺省断言同步更新。
+- 真机：2e 未装微信场景，9e 发出带真实微信图标（appIcon=5648B）与会话头像的微信结构通知 → 2e 收到后卡片显示微信绿色图标 + 右下圆形头像角标（`2e-v3-wechat-appicon-expanded.png`）；QQ 等已有路径不受影响。微信真实新消息端到端待下次收到微信消息时复核（本次测试时 9e 的微信活跃通知已消失，故用同结构测试帧验证图标/头像/链路）。
+
+### 补充：会话头像校准（2026-12-17 晚）
+
+- 现象：微信偶发「标题/正文已是新消息、大图标还是上一条消息的头像」，短时间内重试又正常。
+- 校准（新增 `notif/NotifCalibration.kt`，改动 `NotifListenerService`）：
+  1. **同 ts 更新顺延**：同一通知 key 的新帧若 `ts` 未变但内容（头像 / 来源图标 / 标题 / 正文 / 大文本）变了，发送端把 `ts` 顺延（`prev.ts + 1`），避免对端按 `pkg|id|ts` 去重键当成重复帧丢掉（旧头像残留的直接原因之一）。
+  2. **延迟复查**：聊天软件通知到达后延迟 350ms 复查一次系统活跃通知（`activeNotifications`），若与最近已发快照内容不同，补发修正帧（`ts` 顺延保证对端受理）；通知已被划掉/撤销则跳过。快照按通知 key 存在内存 LRU（上限 16 条），不落盘、不常驻增长；`onDestroy` / `onNotificationRemoved` 清理。
+- 测试：新增 `NotifCalibrationTest` 8 例（内容差异判据、同 ts 顺延、ts 倒退顺延、新 ts 不倒退、延迟复查判据）；`./gradlew assembleDebug :app:testDebugUnitTest :core-proto:test` 通过（app 65 例、core-proto 54 例全过）。
+- 耗电评估：无新增后台服务、轮询、定时任务或唤醒锁；只在既有「通知到达」事件上多几毫秒图片处理（头像提取/缩放/编码）与每条聊天通知一次 350ms 后的单次复查（一次 `activeNotifications` 读取 + 内容比较），增量耗电可忽略，故不加开关。
+
+### 补充：聊天头像角标总开关（2026-12-17 晚，按用户要求增加）
+
+- 设置位置：主页「通知镜像」卡片内、紧随「收到镜像通知时震动」下方，新增 `SwitchRow("显示聊天头像角标")`，副文案「关闭后本机不提取、不显示聊天会话头像，只保留来源 App 图标」。
+- 存储：`Prefs.notifAvatarBadge`（键 `notif_avatar_badge`，默认 `true`，本机偏好不同步对端）。
+- 生效范围：**本机双端收口**——发送端 `NotifListenerService.buildPayload` 开关关闭时不再提取/编码头像（`avatar=""`），并跳过头像校准的延迟复查；接收端 `NotifRenderer.post` 开关关闭时忽略载荷头像（`avatar=""`），只画来源 App 图标（来源图标 / `appIcon` 兜底不受影响）。
+- 测试：`assembleDebug :app:testDebugUnitTest :core-proto:test` 通过（app 65 例、core-proto 54 例，全过）。
+- 真机（`9e1d07a6`，debug 包）：通知镜像卡片可见开关且默认开；发送测试用聊天载荷（合成红包头像）开→卡片为微信图标 + 头像角标（`9e-toggle-on.png`）；点开关→落盘 `notif_avatar_badge=false`、系统开关态变 false→再发同载荷卡片只剩微信图标无角标（`9e-toggle-off.png`）；再点回开→落盘 `true`，现场恢复默认开启。临时验证钩子已删净，双机最终装清理后的 debug 包。
+
+## 未发布（音乐控制按钮改版 + 音量 ±1 移到音量条两侧，2026-12-17 晚）
+
+### 改动
+
+- `ui/components/Buttons.kt` `MediaTransportRow` 改为纯图标按钮组（按用户定稿的圆按钮 + 深色圆角主按钮样式，不再分段胶囊、不再带文字）：
+  - 上一首 / 下一首：56dp 圆形，`surfaceContainerHighest` 底 + `onSurface` 图标（32dp）；禁用态统一 `onSurface` 12% 容器 + 38% 图标；
+  - 播放 / 暂停：100×56dp、`RoundedCornerShape(18dp)`，`inverseSurface` 深色底 + `inverseOnSurface` 图标（34dp），深色模式自动反转为浅底深图标；保留美术模块的发光描边（`glow`）与播放中能量律动（`pulsing`），播放/暂停切换仍走快规格 `AnimatedContent`；
+  - 播放图标改用 `R.drawable.ic_play`（与 `ic_pause` / `ic_skip_*` 同一套 24dp 自绘矢量），移除未再使用的 `Icons.Filled.PlayArrow` 导入。
+- `MainActivity.kt` 音量区：
+  - `−1` / `+1` 从标题行右侧移到 `Slider` 左右两侧（`[−1] —— 滑条 —— [+1]`）；
+  - 移除滑块左侧 `ic_volume_down` 小图标与右侧 `%` 文本；标题「对端音量 xx%」改用 `volDraft` 实时显示拖动百分比（对端尚未上报时保持原提示）。
+- `MainActivity.kt` `mediaLine`：去掉行首「▶ / ⏸」emoji 前缀（部分 ROM 渲染成橙色方块图标，按用户要求删除）；播放/暂停状态由「对端正在播放 / 对端已暂停」与中间按钮表达，「本机：」行同步生效。
+- `MainActivity.kt` 音乐控制卡片文案整理（按用户要求）：删除副标题「① 总开关（与通知镜像互相独立）」；「② 控制方向」改为「控制方向」；删除「③ 单方向开关」小标题（两个单向开关保留）；底部状态行两句按用户要求对调：本机可控制对端时显示「本机可以被对端控制播放」，仅对端可控制本机时显示「本机可以控制对端播放」。
+
+## 未发布（删除「内置空模块」，2026-12-17 晚）
+
+### 改动
+
+- 按用户要求彻底删除 P-1 验收样张模块（id `builtin_empty`，非隐藏）：
+  - 删除 `app/src/main/java/com/duallink/app/module/builtin/EmptyBuiltinModule.kt`；
+  - `ModuleRegistry.BUILTIN_FACTORIES` 移除该注册项，模块页现在只剩 5 个真实内置模块：电量看板 / 剪贴板同步 / 防丢报警 / 靠近自动静音 / 美术；
+  - `ModuleDetailScreen` / `ModuleListScreen` 的 `@Preview` 依赖改为各自文件内的 private 假模块（id `preview_module`，名称「示例模块」；详情预览覆盖 SWITCH / TEXT / CHOICE 三种控件），不参与正式注册表。
+- 兼容性：对端若仍持有旧版发来的 `/m/builtin_empty/*` 帧，注册表会按「未登记的模块，已丢弃」处理；设备 prefs 里残留的 `module_setting/builtin_empty/*` 旧键不再被读取，无害。
+
+### 验证
+
+- `./gradlew assembleDebug :app:testDebugUnitTest :core-proto:test` 通过（app 65 例、core-proto 54 例全过）。
+- 真机 `9e1d07a6` 打开底部「模块」页，uiautomator 列表确认只剩 5 个真实模块、无「内置空模块」（`.shots/music-icons/modules-after.png`）；双机已装新 debug 包。
+
+### 验证
+
+- `./gradlew assembleDebug :app:testDebugUnitTest :core-proto:test` 通过（app 65 例、core-proto 54 例全过）。
+- 真机 `9e1d07a6` 浅色 / 深色模式截图核对（`.shots/music-icons/home-light.png`、`home-dark.png`）：浅色下两侧浅灰圆 + 深色图标、中间深色圆角矩形 + 白色播放图标，音量 ±1 分列滑条左右；深色模式配色自动反转、美术发光描边保留。双机已装新 debug 包；未改协议、依赖、Manifest、只读文件。
+
+## 未发布（协议 V3 · C 档加固：ECDH + Keystore 身份密钥 + AES-GCM 载荷加密，2026-12-17）
+
+### 背景
+
+安全文档里 K-01 / K-02 / K-06 / K-14 的彻底方案（C 档）：每会话临时 ECDH 协商密钥 + AndroidKeyStore 长期身份密钥 + AES-256-GCM 载荷加密。此前 V2 的会话 HMAC 密钥只由双方 deviceId 与 nonce 派生，而二者在 `/hello` 里明文可见；通知 / 剪贴板 / 媒体载荷在应用层明文，只靠蓝牙链路加密。本轮把 C 档做成协议 V3，`FLAG_ENCRYPTED` 不再是空位。
+
+### 改动
+
+- **协议 V3（硬切，与 V2 不互通；双端必须同一构建）**：
+  - `core-proto/FrameCodec.kt`：`VERSION = 3`。`encode(..., aeadKey)` 用 AES-256-GCM 加密 body（密文后附 16B tag），IV = `seq(4B BE) || nonce(8B BE)`（正好 12B，不加字段），AAD = 帧头 22B || path；带 HMAC 时 HMAC 覆盖密文态（帧头 22B + path + body 字段）。`read(..., aeadKey)` 先验 HMAC 再 GCM 解密；缺 `aeadKey` / GCM 认证失败抛 `ProtocolException`；传 `FLAG_ENCRYPTED` 但无 `aeadKey` 编码侧 `require` 拒绝（不允许假加密帧）。`MAX_LEN` 保持 16MB（按用户决策）。新增常量 `GCM_TAG_SIZE=16`、`GCM_IV_SIZE=12`。
+  - `core-proto/HandshakeCrypto.kt`（新）：P-256（secp256r1）临时 ECDH（`generateEphemeral` / `parsePublicKey` 校验长度、P-256 曲线参数、点在曲线上且非无穷远点 / `sharedSecret`）；`helloSignaturePayload` = `"DualLink/HELLO/v3"` + 长度前缀(deviceId, nonce, eph)；`verifyHelloSignature`（SHA256withECDSA）；对称 `buildTranscript`（两端 `(deviceId, nonce, eph, idPub)` 按字典序排序）；`deriveSessionKeys` = HKDF-SHA256（salt = SHA-256(transcript)，info = `"DualLink/V3/session-keys"`，64B → `hmacKey` 32B + `aeadKey` 32B）；`hkdfSha256`（RFC 5869）；`deriveSession` 一步完成。
+  - `core-proto/IdentityKey.kt`（新）：`IdentityKey` 接口（公钥 SPKI + `sign`）、`IdentityKeys.fingerprintHex / shortFingerprint`。
+  - `app/security/IdentityKeyStore.kt`（新）：AndroidKeyStore 别名 `duallink_identity_v1`，EC P-256、`PURPOSE_SIGN|VERIFY`、摘要仅 SHA-256、不要求用户认证；懒加载缓存；失败返回 null 并落日志，**不降级软件密钥**；读出公钥再用 `HandshakeCrypto.isValidPublicKey` 复核；每次签名新建 `Signature("SHA256withECDSA")`。
+  - `app/link/LinkHub.kt`：`buildHello` 升 `v=3`，新增 `eph`（临时公钥）/ `idPub`（身份公钥）/ `sig`（身份签名）Base64 字段，失败发空串并日志；`onPeerHello` 在 `admitPeer` **之前**解析并校验 eph / idPub / 验签（缺或错一律 `rejectPeer`，不写信任列表 / 不写绑定）；`admitPeer` 后做身份公钥 TOFU 绑定（`Prefs.peerIdentityKeys`：首次记录并日志「首次绑定对端身份密钥 xxxx」，之后不一致拒连并提示换机 / 清数据 / 疑似中间人）；随后 `session?.establishCrypto(...)` 失败即 `rejectPeer`；握手完成日志加身份短指纹。
+  - `app/link/LinkSession.kt`：单字段 `sessionKeys: HandshakeCrypto.SessionKeys?`（@Volatile 一次赋值）+ `ephemeral` 临时密钥对；`attach()` 每会话重新生成临时密钥与会话 nonce；`localEphemeralSpki / localEphemeralBase64`；`localIdentityProvider` 注入点；`establishCrypto(peerDeviceId, peerNonce, peerEphemeralSpki, peerIdentitySpki): Boolean` 走 `HandshakeCrypto.deriveSession`，失败返回 false（不退回静态派生）；`send()` 非 `/hello` 必须密钥就绪并带 `hmacKey + aeadKey`；读循环按当前快照读取，非 `/hello` 帧必须同时 `isAuthenticated && isEncrypted`（否则 `ProtocolException` 断链）；`dispatch` 在 `sessionKeys` 已建立后忽略重复 / 重放的 hello；`replyPong` 无密钥丢弃、直写与回退都带两把密钥；`injectAttack` 适配加密帧（valid / stale / badhmac / tamperbody 带 aead，noauth 为明文无密钥帧）；`closeSocketQuietly` 清 keys + ephemeral。
+  - `app/link/LinkService.kt`：注入 `localIdentityProvider = { IdentityKeyStore.get() }`。
+  - `app/prefs/Prefs.kt`：新增 `peer_identity_keys`（`deviceId\u0001Base64(SPKI)` 的 StringSet）、`peerIdentityKeys`、`rememberPeerIdentityKey`；`resetPeerBinding()` 同步清身份绑定。
+  - 未改 Manifest、依赖、只读文件、版本号。
+
+### 边界
+
+- **版本硬切**：V2 对端（beta9 及更早）在帧头版本校验即被拒（`协议版本不匹配：期望 3`）；V3 双端必须同包。
+- `/hello` 本身仍明文（内含 deviceId、nonce、eph、idPub、sig；不含任何业务载荷）；业务帧全部加密 + HMAC。
+- 首次配对仍为 TOFU：首次见到某 deviceId 时记下其身份公钥，之后强绑定；不提供带外指纹核对。
+- 清除应用数据 / 卸载重装会丢 Keystore 身份密钥 → 对端身份绑定不一致而拒连，需在本机首页点「解除绑定」后重新配对。
+- 重放 / 重绑：每会话临时 ECDH 密钥对与会话 nonce 都重生成（前向保密 + 跨会话重放作废）；握手完成后忽略重复 hello。
+
+### 验证
+
+- 单测：`./gradlew assembleDebug :app:testDebugUnitTest :core-proto:test` `BUILD SUCCESSFUL`（app 65 例、core-proto 80 例全过）。
+  - `FrameCodecTest` 30 例（新增 11 例加密相关：加密 + HMAC 往返与长度含 tag/HMAC、线上字节不含明文、空 body 加密、缺载荷密钥、错误密钥、密文篡改 GCM 失败、带 HMAC 篡改先被 HMAC 拦、seq 改导致 IV/AAD 变、半包、aeadKey 长度、同明文不同 IV 密文不同）。
+  - `HandshakeCryptoTest` 15 例（RFC 5869 测试向量 1 / 3、HKDF 长度越界、两端派生一致、换临时公钥 / 任一握手字段即换密钥、摘要与传参顺序无关、畸形公钥 / 篡改点 / 非 P-256 曲线拒绝、非法公钥派生抛异常、签名验签各字段篡改失败、长度前缀防歧义、指纹）。
+- 真机双机（`9e1d07a6` Xiaomi 17 Max / HyperOS 3 ↔ `2edfbb59` Redmi Note 12 Turbo / ColorOS 17，同 debug 包）：
+  - 首次握手：两端日志 `身份密钥就绪｜指纹 …（AndroidKeyStore P-256）`（9e=446bde8dcd574ee3、2e=7f8c43a38da967c1）、`首次绑定对端身份密钥 …`、`会话密钥已建立｜…｜P-256 ECDH + HKDF（协议 V3）`、`握手完成｜…｜身份 …`；重启进程重连不再出现「首次绑定」（绑定复用、指纹一致）。
+  - 加密心跳：空闲 15s ping/pong（直写 pong）正常，多次 RTT 186~394ms，无协议错误。
+  - 加密通知镜像：2e 临时把 `com.android.shell` 加入白名单后 `cmd notification post` → 9e 日志 `← 收到通知 Shell：V3测试通知｜…`；测试后 2e 的 `duallink_prefs.xml` 已按备份原样写回（2760B、白名单无 shell）。
+  - 注入用例（9e → 2e）：`valid` 对端收到并解密 ping（98B）回 pong；`replay` / `stale` 判 `丢弃重放/陈旧帧 /ping`；`badhmac` / `tamperbody` 判 `协议失步：HMAC 校验失败` 并自动重连重建 V3 会话；`noauth` 明文帧判 `协议失步：收到未认证或未加密帧 /ping（协议 V3 要求业务帧加密并带 HMAC）` 并自动重连恢复。
+  - **实测中修掉的一个竞态**：`LinkSession.attach()` 原先先启动读循环再入队本端 hello，读循环可能先收到对端 hello 并触发应用层立刻回加密帧，抢在本端 hello 之前上线，对端无密钥读到后报「帧带 HMAC 但本端没有密钥」断链（首次实测第 1 轮出现）。已改为先 `helloProvider` 入写队列（seq=1、明文）再启动 writer / reader / watchdog，修正后首轮握手直接成功。
+  - 未实测：旧版 V2 包与 V3 混装的拒连（按单测版本校验与硬切断定）；身份公钥不一致（换机 / 清数据）的真机拒连路径（需清数据破坏现场，仅代码路径 + 验签单测覆盖）。
+
+## 未发布（设置页顶部加「项目地址」卡片，2026-12-17）
+
+### 背景
+
+方便用户以后找更新：把项目仓库地址放在设置页最上方，随时能打开或复制。
+
+### 改动
+
+- `MainActivity.kt`：
+  - 新增常量 `PROJECT_URL = "https://github.com/MHANSERC/DualLink"`。
+  - `SettingsPane` 顶部（「设置」标题下方、主页编辑之前）新增 `SectionCard`「项目地址」：图标 `ic_link`、副标题「源码与更新包都在这里」、主色显示 URL；内容区两个按钮——`FilledTonalButton`「打开主页」（`ACTION_VIEW` 交给系统浏览器，失败只落日志不崩）与 `OutlinedButton`「复制链接」（写剪贴板并在日志面板提示）。
+  - 新增 `openProjectUrl(ctx)` / `copyProjectUrl(ctx)` 两个辅助函数。
+  - 补充 `SettingsPane` 浅色 / 深色 `@Preview`（示例 `RomGuide.Guide` + `HomeLayout.defaultOrder`）。
+  - 未改 Manifest / 依赖 / 只读文件 / 版本号；App 仍不声明 `INTERNET`（仅外部浏览器打开链接）。
+- `README.md`：功能现状表「主页编辑」行后补一条本项目地址入口说明（设置页顶部，可打开 / 复制）。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest` 通过（app 65 例全过）。
+- 双机（`9e1d07a6` / `2edfbb59`）装新 debug 包：9e 设置页实测卡片位于页面最上方（`.shots/settings-project-url.png`，深色主题）；点「复制链接」日志「项目地址已复制：https://github.com/MHANSERC/DualLink」；点「打开主页」日志「已打开项目主页：…」并拉起系统浏览器入口（HyperOS 首次弹跨应用确认框 `ConfirmStartActivity`，属 ROM 正常行为）。
+- 两机恢复前台后 V3 链路保持已连接，加密心跳正常（RTT 171 / 441ms）。
+
+## 未发布（移除音乐播放律动灯光，2026-12-17）
+
+### 背景
+
+用户要求删掉主页「音乐控制」卡片播放/暂停键上的律动灯光（播放中贴边随机起伏的能量柔光）。
+
+### 改动
+
+- `ui/components/Buttons.kt`：`MediaTransportRow` 移除 `pulsing` 参数及其 `energyBorder(active = true)` 律动分支，播放/暂停键固定为静态外观（美术模块「能量发光」开启时仍保留原静态描边与同色投影）；KDoc 同步。
+- `MainActivity.kt`：音乐控制卡片调用 `MediaTransportRow` 时不再传 `pulsing`（原来按 `CONNECTED && peerMediaState.playing && homeVisible` 计算）；`homeVisible` 仍供电量看板使用，保留。
+- `module/builtin/ArtModule.kt`：模块说明里「充电、播放时…能量律动」改为「充电时…能量律动」（summary 与「开关与三项设置」两处）。
+- `README.md`：美术皮肤一行同步去掉「对端播放时边线柔光律动」。
+- 未改 Manifest / 依赖 / 只读文件 / 版本号；充电律动（电量看板）与连接按钮逻辑不动。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest` 通过（app 65 例全过）。
+
+## v1.1-RC（versionCode 11，2026-12-17）
+
+首个 RC：在 v1.1-beta9 基础上，合入协议 V3 加密加固、镜像通知彩色图标、音乐控制改版、主页编辑与项目地址卡片等本日全部改动，并移除音乐播放律动灯光。
+
+### 相对 v1.1-beta9 的主要变化
+
+- **协议 V3 · C 档加固（重点）**：每会话临时 P-256 ECDH + HKDF-SHA256 派生 `hmacKey` / `aeadKey`；AndroidKeyStore 长期身份密钥（别名 `duallink_identity_v1`）+ `/hello` 身份签名 + TOFU 身份公钥绑定（`peer_identity_keys`）；所有业务帧 AES-256-GCM 加密并带 HMAC（IV=seq‖nonce，AAD=帧头‖path）。收口 K-01 / K-02 / K-06 / K-14。**V3 硬切，与 V2 不互通，双端必须同包**；清数据 / 重装丢身份密钥后需「解除绑定」重配。
+- **镜像通知彩色图标**：来源 App 图标 + 聊天会话头像角标（QQ / 微信 / 信息），未装来源 App 时用发送端随帧携带的 `appIcon` 兜底；「显示聊天头像角标」总开关（默认开）；350ms 延迟头像校准 + 同 ts 顺延。
+- **音乐控制**：播放控制改为圆按钮 + 深色圆角主按钮（纯图标）；音量 ±1 档移到滑条两侧；去掉状态行首 emoji；播放/暂停键不再随播放起能量律动（充电律动保留）。
+- **新增内置模块**：低电量提醒 / 电量看板（#17）、防丢报警（#20）、靠近自动静音（#21）、剪贴板同步（收到即自动写入，凭据过滤默认关）；删除验收样张「内置空模块」，模块页只留 5 个真实模块。
+- **主页与设置**：设置 → 主页编辑（长按拖动排序 + 落位动画）；设置页顶部新增「项目地址」卡片（`https://github.com/MHANSERC/DualLink`，可打开 / 复制）；通知镜像卡并入「消息同步应用」；设置独立进底部胶囊导航；二级页缩放转场；镜像通知会话历史页。
+- **首启引导**：5 步合一（角色 → 蓝牙权限 → 配对与连接 → 通知使用权 → 电池与后台）。
+- **美术皮肤（energy）**：可整体开关；状态圆点 / 主按钮发光、卡片叠层、充电边线律动；说明文案同步去掉播放律动。
+- **安全**：保留 A1（`ClipGrabActivity` 不导出）、A4（非 debuggable 包忽略 `debug_inject`）、B1（会话 nonce 混入密钥）；按用户决策回退 A2 / A3（剪贴板默认收到即写、不做内容拦截）与 B2（单帧上限保持 16MB）；单帧上限 16MB。
+- **修复**：release 包电量看板不刷新；二级页慢速轻扫不滚动；防丢通知渠道换新 ID；剪贴板透明页吃触摸 / 过早判失败；握手帧竞态（attach 先入队 hello 再启动读循环）。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest :core-proto:test`：BUILD SUCCESSFUL（app 65 例、core-proto 80 例全过）。
+- `assembleRelease`（R8）通过；产物 zipalign + debug keystore 签名 `DualLink_1.1-RC.apk`。
+- 双机（`9e1d07a6` Xiaomi 17 Max / HyperOS 3 ↔ `2edfbb59` Redmi Note 12 Turbo / ColorOS 17）实测：协议 V3 握手 / 身份提交 / TOFU 复用、加密心跳、加密通知镜像、`valid / replay / stale / badhmac / tamperbody / noauth` 六类注入与自动重连、设置页项目地址卡片打开 / 复制、移除音乐律动后界面渲染。
+- 未真机覆盖：旧 V2 包混装拒连、身份公钥不一致拒连路径（均以单测 / 代码路径判定）。

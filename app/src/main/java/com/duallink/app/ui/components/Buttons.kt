@@ -10,7 +10,9 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -20,8 +22,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -35,12 +37,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role as SemanticsRole
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.duallink.app.R
@@ -216,14 +220,16 @@ fun <T> SegmentedChoiceRow(
 }
 
 /**
- * 媒体传输胶囊组：上一首 / 播放暂停（主，energy 点亮）/ 下一首。
+ * 媒体传输按钮组：上一首（浅灰圆形）/ 播放暂停（深色圆角矩形）/ 下一首（浅灰圆形）。
  *
- * 形状用 SegmentedButtonDefaults.itemShape 连成一颗胶囊（两端全圆、中间小圆角），
- * 层级靠填充区分：中间填充 primary，两侧 tonal。
- * 播放/暂停的图标与文案随 playing 切换，用快规格 AnimatedContent —— 高频切换不该拖沓。
+ * 视觉按用户定稿（只放图标不放文字）：
+ *  - 两侧：圆形按钮 + 深色图标；禁用态统一退回 onSurface 12% 容器 + 38% 图标；
+ *  - 中间：深色圆角矩形（主题反转色 inverseSurface / inverseOnSurface，深色模式自动反转为浅底深图标）。
+ * 颜色全部取 MaterialTheme.colorScheme，深浅色与动态取色下都成立。
  *
- * [pulsing] 由调用方传入「此刻确实在播放、且页面看得见」：为 true 时中间的播放/暂停按钮
- * 边线换成贴着边线向内晕开的能量律动（美术模块开启且「能量发光」打开时才画）。
+ * 美术模块开启且「能量发光」打开时，中间按钮外沿保留静态发光描边与同色投影；
+ * 播放中不再叠加律动灯光（2026-12-17 按用户要求移除，播放/暂停键保持静态外观）。
+ * 播放/暂停图标随 playing 切换，用快规格 AnimatedContent —— 高频切换不该拖沓。
  */
 @Composable
 fun MediaTransportRow(
@@ -232,38 +238,49 @@ fun MediaTransportRow(
     onPrev: () -> Unit,
     onToggle: () -> Unit,
     onNext: () -> Unit,
-    pulsing: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val count = 3
-    val padding = PaddingValues(horizontal = 10.dp)
+    val scheme = MaterialTheme.colorScheme
+    val art = LocalArt.current
+    val energy = LocalEnergy.current
+    val centerShape = RoundedCornerShape(18.dp)
+    val glowing = art.enabled && art.glow && enabled
+    val glowShadow = if (glowing) {
+        Modifier.shadow(
+            elevation = 10.dp,
+            shape = centerShape,
+            clip = false,
+            ambientColor = energy.primary,
+            spotColor = energy.primary,
+        )
+    } else {
+        Modifier
+    }
+    val rim = if (glowing) Modifier.border(1.5.dp, energy.rimBrush(), centerShape) else Modifier
+    val centerContainer = if (enabled) scheme.inverseSurface else scheme.onSurface.copy(alpha = 0.12f)
+    val centerContent = if (enabled) scheme.inverseOnSurface else scheme.onSurface.copy(alpha = 0.38f)
+
     Row(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        FilledTonalButton(
+        TransportRoundButton(
             onClick = onPrev,
             enabled = enabled,
-            shape = SegmentedButtonDefaults.itemShape(index = 0, count = count),
-            contentPadding = padding,
-            modifier = Modifier.weight(1f),
-        ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_skip_previous),
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-            )
-            Spacer(Modifier.width(4.dp))
-            Text("上一首")
-        }
+            iconRes = R.drawable.ic_skip_previous,
+            contentDescription = "上一首",
+        )
 
-        EnergyButton(
-            onClick = onToggle,
-            enabled = enabled,
-            shape = SegmentedButtonDefaults.itemShape(index = 1, count = count),
-            contentPadding = padding,
-            pulsing = pulsing,
-            modifier = Modifier.weight(1f),
+        Box(
+            modifier = Modifier
+                .size(width = 100.dp, height = 56.dp)
+                .then(glowShadow)
+                .clip(centerShape)
+                .background(centerContainer)
+                .then(rim)
+                .clickable(enabled = enabled, role = SemanticsRole.Button, onClick = onToggle),
+            contentAlignment = Alignment.Center,
         ) {
             // transitionSpec 不是 @Composable 作用域，spec 必须先在组合里取出来
             val fastSpatial = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
@@ -276,43 +293,51 @@ fun MediaTransportRow(
                 },
                 label = "play-pause",
             ) { isPlaying ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (isPlaying) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_pause),
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text("暂停")
-                    } else {
-                        Icon(
-                            imageVector = Icons.Filled.PlayArrow,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text("播放")
-                    }
-                }
+                Icon(
+                    painter = painterResource(
+                        if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play
+                    ),
+                    contentDescription = if (isPlaying) "暂停" else "播放",
+                    tint = centerContent,
+                    modifier = Modifier.size(34.dp),
+                )
             }
         }
 
-        FilledTonalButton(
+        TransportRoundButton(
             onClick = onNext,
             enabled = enabled,
-            shape = SegmentedButtonDefaults.itemShape(index = 2, count = count),
-            contentPadding = padding,
-            modifier = Modifier.weight(1f),
-        ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_skip_next),
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
+            iconRes = R.drawable.ic_skip_next,
+            contentDescription = "下一首",
+        )
+    }
+}
+
+/** 媒体控制两侧的圆形按钮：56dp 圆形浅灰底 + 深色图标，只放图标不放文字。 */
+@Composable
+private fun TransportRoundButton(
+    onClick: () -> Unit,
+    enabled: Boolean,
+    iconRes: Int,
+    contentDescription: String,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Box(
+        modifier = Modifier
+            .size(56.dp)
+            .clip(CircleShape)
+            .background(
+                if (enabled) scheme.surfaceContainerHighest else scheme.onSurface.copy(alpha = 0.12f)
             )
-            Spacer(Modifier.width(4.dp))
-            Text("下一首")
-        }
+            .clickable(enabled = enabled, role = SemanticsRole.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painter = painterResource(iconRes),
+            contentDescription = contentDescription,
+            tint = if (enabled) scheme.onSurface else scheme.onSurface.copy(alpha = 0.38f),
+            modifier = Modifier.size(32.dp),
+        )
     }
 }
 

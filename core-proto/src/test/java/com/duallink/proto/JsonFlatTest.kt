@@ -102,4 +102,28 @@ class JsonFlatTest {
         assertEquals("", back.cat)
         assertEquals(p.dedupKey(), back.dedupKey())
     }
+
+    @Test
+    fun `会话头像字段往返后原样保留`() {
+        val b64 = "iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAYAAADimHc4+/=="
+        val icon = "iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAYAAADimHc4AQ=="
+        val p = NotifPayload(
+            id = "0|com.tencent.mobileqq|515", pkg = "com.tencent.mobileqq", app = "QQ",
+            title = "群友", text = "你好", ts = 100L, avatar = b64, appIcon = icon,
+        )
+        val back = NotifPayload.fromJson(p.toJson())
+        assertEquals(b64, back.avatar)
+        assertEquals(icon, back.appIcon)
+        assertEquals(p, back)
+    }
+
+    @Test
+    fun `旧版对端不带头像字段时默认空串`() {
+        val oldJson = """{"id":"0|com.tencent.mm|1","pkg":"com.tencent.mm","app":"微信","title":"张三","text":"在吗","big":"","cat":"","ts":500,"dismissible":true}"""
+        val p = NotifPayload.fromJson(oldJson)
+        assertEquals("", p.avatar)
+        assertEquals("", p.appIcon)
+        assertEquals("张三", p.title)
+        assertEquals(500L, p.ts)
+    }
 }

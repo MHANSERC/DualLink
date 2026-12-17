@@ -7,6 +7,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -152,6 +153,7 @@ import com.duallink.app.prefs.Prefs.mediaEnabled
 import com.duallink.app.prefs.Prefs.mediaPreset
 import com.duallink.app.prefs.Prefs.mirrorEnabled
 import com.duallink.app.prefs.Prefs.mirrorPreset
+import com.duallink.app.prefs.Prefs.notifAvatarBadge
 import com.duallink.app.prefs.Prefs.notifHaptic
 import com.duallink.app.prefs.Prefs.trustedPeerIds
 import com.duallink.app.prefs.Prefs.peerNames
@@ -390,6 +392,8 @@ fun MirrorScreen(
     var mediaDirSource by remember { mutableStateOf(ctx.mediaDirectionSource) }
     // 收到镜像通知时本机是否震动（本机意愿，不同步对端）
     var haptic by remember { mutableStateOf(ctx.notifHaptic) }
+    // 聊天头像角标总开关（本机意愿，不同步对端）：关掉后不发也不画会话头像角标
+    var avatarBadge by remember { mutableStateOf(ctx.notifAvatarBadge) }
     // 消息同步白名单状态（v1.1-beta5）：只用于主页卡片显示，由下面的轮询刷新
     var wlEnabled by remember { mutableStateOf(ctx.notifWhitelistEnabled) }
     var wlCount by remember { mutableStateOf(ctx.notifWhitelist.size) }
@@ -1078,6 +1082,18 @@ fun MirrorScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
+                // 聊天头像角标总开关：关掉后本机不再提取/传输会话头像，收通知也不画头像角标
+                // （来源 App 图标保留）；本机偏好，不同步对端。
+                SwitchRow("显示聊天头像角标", avatarBadge) {
+                    avatarBadge = it
+                    ctx.notifAvatarBadge = it
+                }
+                Text(
+                    "关闭后本机不提取、不显示聊天会话头像，只保留来源 App 图标",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
                 Text(
                     if (mirror) "当前：${activeDirection(myRole, p2s, s2p)}" else "已关闭，通知不再同步",
                     style = MaterialTheme.typography.bodySmall,
@@ -1122,7 +1138,6 @@ fun MirrorScreen(
         Spacer(Modifier.height(Spacing.gap))
         SectionCard(
             title = "音乐控制",
-            subtitle = "① 总开关（与通知镜像互相独立）",
             icon = painterResource(R.drawable.ic_music_note),
             trailing = {
                 Switch(
@@ -1151,10 +1166,6 @@ fun MirrorScreen(
                     playing = peerMediaState.playing,
                     enabled = linkState == LinkState.CONNECTED &&
                         mayControlPeer(myRole, mediaOn, mP2s, mS2p),
-                    // 播放律动：只有真的连着、对端确实在播、且主页此刻看得见时才跑
-                    pulsing = linkState == LinkState.CONNECTED &&
-                        peerMediaState.playing &&
-                        homeVisible.value,
                     onPrev = { LinkHub.sendMediaCmd(ctx, MediaAction.PREV) },
                     onToggle = { LinkHub.sendMediaCmd(ctx, MediaAction.TOGGLE) },
                     onNext = { LinkHub.sendMediaCmd(ctx, MediaAction.NEXT) }
@@ -1165,42 +1176,25 @@ fun MirrorScreen(
                 // 中间态没有意义。没有活动播放会话也能调（先把对端音量摆好再放歌是常见操作）。
                 val canSetVolume = linkState == LinkState.CONNECTED &&
                     mayControlPeer(myRole, mediaOn, mP2s, mS2p)
+                Text(
+                    // 百分比跟随草稿值：拖动滑块时实时变化；对端尚未上报时保持原提示
+                    if (peerMediaState.vol < 0) "对端音量（对端尚未上报）"
+                    else "对端音量 ${volDraft.toInt()}%",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                // ±1 档放在音量条左右两侧：和耳机线控走同一条系统音频流，每次正好一格。
+                // 为什么滑块之外还要这一组 —— 滑块是百分比、落到档位要四舍五入，
+                // 只想「轻一点」时拖滑块常常一下跳两格，按档微调才是音量键的手感。
                 Row(
                     Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        if (peerMediaState.vol < 0) "对端音量（对端尚未上报）"
-                        else "对端音量 ${peerMediaState.vol}%",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    // ±1 档：和耳机线控走同一条系统音频流，每次正好一格。
-                    // 为什么滑块之外还要这一组 —— 滑块是百分比、落到档位要四舍五入，
-                    // 只想「轻一点」时拖滑块常常一下跳两格，按档微调才是音量键的手感。
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilledTonalButton(
-                            onClick = { LinkHub.sendMediaCmd(ctx, MediaAction.VOL_DOWN) },
-                            enabled = canSetVolume
-                        ) { Text("−1") }
-                        FilledTonalButton(
-                            onClick = { LinkHub.sendMediaCmd(ctx, MediaAction.VOL_UP) },
-                            enabled = canSetVolume
-                        ) { Text("+1") }
-                    }
-                }
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_volume_down),
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    FilledTonalButton(
+                        onClick = { LinkHub.sendMediaCmd(ctx, MediaAction.VOL_DOWN) },
+                        enabled = canSetVolume
+                    ) { Text("−1") }
                     Slider(
                         value = volDraft,
                         onValueChange = { volDraft = it },
@@ -1211,11 +1205,14 @@ fun MirrorScreen(
                         modifier = Modifier.weight(1f),
                         enabled = canSetVolume
                     )
-                    Text("${volDraft.toInt()}%", style = MaterialTheme.typography.labelMedium)
+                    FilledTonalButton(
+                        onClick = { LinkHub.sendMediaCmd(ctx, MediaAction.VOL_UP) },
+                        enabled = canSetVolume
+                    ) { Text("+1") }
                 }
 
                 Text(
-                    "② 控制方向",
+                    "控制方向",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1255,11 +1252,6 @@ fun MirrorScreen(
                     label = "media-both-switches",
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(Spacing.tight)) {
-                        Text(
-                            "③ 单方向开关",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                         SwitchRow("主力机可控制备用机", mP2s) {
                             mP2s = it
                             ctx.primaryControlsSecondary = it
@@ -1282,8 +1274,8 @@ fun MirrorScreen(
                 Text(
                     when {
                         !mediaOn -> "已关闭：两端都不能互相控制播放"
-                        mayControlPeer(myRole, mediaOn, mP2s, mS2p) -> "本机可以控制对端播放"
-                        else -> "只有对端可以控制本机播放"
+                        mayControlPeer(myRole, mediaOn, mP2s, mS2p) -> "本机可以被对端控制播放"
+                        else -> "本机可以控制对端播放"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary
@@ -2005,6 +1997,34 @@ private fun LogPane(
 }
 
 /**
+ * 项目仓库地址（源码与更新说明的固定入口，设置页「项目地址」卡片直接展示）。
+ * 只读展示 / 外部浏览器打开，不涉及网络权限（App 本身不声明 INTERNET）。
+ */
+private const val PROJECT_URL = "https://github.com/MHANSERC/DualLink"
+
+/** 打开项目主页：交给系统浏览器；没有可处理的应用时只落日志，不让界面崩。 */
+private fun openProjectUrl(ctx: Context) {
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(PROJECT_URL))
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    val err = runCatching { ctx.startActivity(intent) }.exceptionOrNull()
+    LinkHub.log(
+        if (err == null) "已打开项目主页：$PROJECT_URL"
+        else "打开项目主页失败：${err.javaClass.simpleName}: ${err.message}"
+    )
+}
+
+/** 复制项目地址到剪贴板，方便发给自己或转给另一台手机。 */
+private fun copyProjectUrl(ctx: Context) {
+    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+    if (cm == null) {
+        LinkHub.log("剪贴板不可用，无法复制项目地址")
+    } else {
+        cm.setPrimaryClip(ClipData.newPlainText("DualLink 项目地址", PROJECT_URL))
+        LinkHub.log("项目地址已复制：$PROJECT_URL")
+    }
+}
+
+/**
  * 设置页：保活、省电设置、兼容性自检三块从主页挪到这里。
  *
  * 这三块都是「装机时做一次、排查时才回头看」的低频内容，留在主页会挤掉连接与开关。
@@ -2037,6 +2057,50 @@ private fun SettingsPane(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+        item {
+            // ---------------- 项目地址（找更新用，放设置页最顶上）----------------
+            Spacer(Modifier.height(Spacing.gap))
+            SectionCard(
+                title = "项目地址",
+                subtitle = "源码与更新包都在这里",
+                icon = painterResource(R.drawable.ic_link),
+            ) {
+                Text(
+                    PROJECT_URL,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = { openProjectUrl(ctx) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_link),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("打开主页")
+                    }
+                    OutlinedButton(
+                        onClick = { copyProjectUrl(ctx) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_content_copy),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("复制链接")
+                    }
+                }
+            }
         }
         item {
             // ---------------- 主页编辑 ----------------
@@ -2195,6 +2259,31 @@ private fun SettingsPane(
     }
 }
 
+@Preview(name = "设置页 · 浅色", showBackground = true, widthDp = 360, heightDp = 800)
+@Preview(
+    name = "设置页 · 深色",
+    showBackground = true,
+    widthDp = 360,
+    heightDp = 800,
+    uiMode = Configuration.UI_MODE_NIGHT_YES
+)
+@Composable
+private fun SettingsPanePreview() {
+    DualLinkTheme(dynamicColor = false) {
+        SettingsPane(
+            batteryOk = true,
+            guide = RomGuide.Guide(
+                rom = RomGuide.Rom.HYPER_OS,
+                steps = listOf("示例省电步骤一", "示例省电步骤二"),
+                intents = emptyList(),
+                evidence = "示例机型",
+            ),
+            homeOrder = HomeLayout.defaultOrder,
+            onHomeOrderChange = {},
+        )
+    }
+}
+
 @Composable
 private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(
@@ -2253,20 +2342,22 @@ private fun activeDirection(role: Role, p2s: Boolean, s2p: Boolean): String = wh
  * 三种情况要分清楚，否则 UI 会出现空白行让人以为坏了：
  * - 没有播放会话 → 「没有正在播放的音乐」
  * - 有会话但播放器不上报标题 → 用应用名兜底
- * - 正常 → 「▶ 歌名 — 歌手」
+ * - 正常 → 「歌名 — 歌手」
+ *
+ * 不再在行首加 ▶ / ⏸ 符号（系统 emoji 在部分 ROM 上会渲染成橙色方块图标，用户要求去掉）。
+ * 播放/暂停状态已由上方的「对端正在播放 / 对端已暂停」与中间按钮表达。
  */
 private fun mediaLine(s: MediaState): String = when {
     !s.hasSession -> "没有正在播放的音乐"
-    s.title.isEmpty() -> (if (s.playing) "▶ " else "⏸ ") + s.app.ifEmpty { "未知应用" }
-    else -> (if (s.playing) "▶ " else "⏸ ") + s.title +
-        (if (s.artist.isNotEmpty()) " — ${s.artist}" else "")
+    s.title.isEmpty() -> s.app.ifEmpty { "未知应用" }
+    else -> s.title + (if (s.artist.isNotEmpty()) " — ${s.artist}" else "")
 }
 
 /**
  * 媒体卡片的小标题：**必须跟着对端真实状态走**。
  *
  * v1.1-beta7 之前这里写死「对端正在播放」，对端暂停、甚至根本没有播放会话时仍显示"正在播放"，
- * 与下一行由 [mediaLine] 给出的 ▶ / ⏸ / 无会话文案自相矛盾。
+ * 与下一行由 [mediaLine] 给出的歌名 / 无会话文案自相矛盾。
  * 现在按 hasSession / playing 分三态，语义与 [mediaLine] 一一对应。
  */
 private fun mediaStatusLabel(s: MediaState): String = when {

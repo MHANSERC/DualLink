@@ -15,6 +15,7 @@ import java.io.InputStream
  *
  * V2 改造后本文件分两段：前 8 例是 V1 时代就有的基础用例（按 V2 帧头修正），
  * 后 6 例是 §7.7.2 新增的 seq / nonce / HMAC / 版本互斥用例。
+ * V3（C 档）起追加 AES-256-GCM 载荷加密用例（尾段）。
  */
 class FrameCodecTest {
 
@@ -106,10 +107,13 @@ class FrameCodecTest {
     }
 
     @Test
-    fun `加密标志位可读出`() {
-        val bytes = FrameCodec.encode(Paths.NOTIF_POST, "x".toByteArray(), Frame.FLAG_ENCRYPTED)
-        val frame = FrameCodec.read(ByteArrayInputStream(bytes))
-        assertTrue(frame.isEncrypted)
+    fun `带加密标志但未提供 aeadKey 编码被拒`() {
+        try {
+            FrameCodec.encode(Paths.NOTIF_POST, "x".toByteArray(), Frame.FLAG_ENCRYPTED)
+            fail("假加密帧应被拒绝")
+        } catch (e: IllegalArgumentException) {
+            assertTrue(e.message!!.contains("aeadKey"))
+        }
     }
 
     @Test
@@ -125,8 +129,8 @@ class FrameCodecTest {
     @Test
     fun `V1 帧头被拒绝 —— 版本互斥硬切`() {
         val bytes = FrameCodec.encode(Paths.PING)
-        assertEquals(2, bytes[2].toInt())          // 确认 V2
-        bytes[2] = 1                               // 伪造成 V1
+        assertEquals(3, bytes[2].toInt())          // 确认 V3
+        bytes[2] = 2                               // 伪造成 V2（旧版）
         try {
             FrameCodec.read(ByteArrayInputStream(bytes))
             fail("V1 版本应被拒绝")
@@ -261,5 +265,148 @@ class FrameCodecTest {
         val payload = escaped.toByteArray(Charsets.UTF_8)
         val bytes = FrameCodec.encode(path, payload)
         assertEquals(payload.size, FrameCodec.read(ByteArrayInputStream(bytes)).body.size)
+    }
+
+    // ------------------------------------------------- V3 加密（C 档：AES-256-GCM）
+
+    private val aeadKey = ByteArray(32) { (it + 0x21).toByte() }
+    private val wrongAeadKey = ByteArray(32) { (it + 0x71).toByte() }
+
+    @Test
+    fun `加密并带 HMAC 的帧往返一致且长度含 tag 与 HMAC`() {
+        val body = "{\"title\":\"秘密内容\"}".toByteArray()
+        val bytes = FrameCodec.encode(Paths.NOTIF_POST, body, 0, 7, 99L, key, aeadKey)
+        val frame = FrameCodec.read(ByteArrayInputStream(bytes), key, aeadKey)
+
+        assertEquals(Paths.NOTIF_POST, frame.path)
+        assertEquals(String(body), frame.bodyText())
+        assertEquals(7, frame.seq)
+        assertEquals(99L, frame.nonce)
+        assertTrue(frame.isEncrypted)
+        assertTrue(frame.isAuthenticated)
+        // len 必须把 path + 密文 + 16B GCM tag + 32B HMAC 都算进去
+        assertEquals(
+            FrameCodec.HEADER_SIZE + Paths.NOTIF_POST.toByteArray().size + body.size +
+                FrameCodec.GCM_TAG_SIZE + FrameCodec.HMAC_SIZE,
+            bytes.size,
+        )
+        assertEquals(body.size + FrameCodec.GCM_TAG_SIZE + FrameCodec.HMAC_SIZE, bytes.size - FrameCodec.HEADER_SIZE - Paths.NOTIF_POST.toByteArray().size)
+    }
+
+    @Test
+    fun `加密帧线上字节不包含明文`() {
+        val secret = "我的银行卡密码是-807193".toByteArray(Charsets.UTF_8)
+        val bytes = FrameCodec.encode(Paths.NOTIF_POST, secret, 0, 1, 7L, key, aeadKey)
+        assertFalse(indexOfSubarray(bytes, secret) >= 0)
+        // 路径明文仍可见（只有 body 加密），但正文不可见
+        assertTrue(indexOfSubarray(bytes, Paths.NOTIF_POST.toByteArray()) >= 0)
+    }
+
+    @Test
+    fun `加密帧空 body 也可往返`() {
+        val bytes = FrameCodec.encode(Paths.PING, ByteArray(0), 0, 1, 2L, key, aeadKey)
+        val frame = FrameCodec.read(ByteArrayInputStream(bytes), key, aeadKey)
+        assertEquals(0, frame.body.size)
+        assertTrue(frame.isEncrypted)
+        assertEquals(FrameCodec.GCM_TAG_SIZE, bytes.size - FrameCodec.HEADER_SIZE - Paths.PING.toByteArray().size - FrameCodec.HMAC_SIZE)
+    }
+
+    @Test
+    fun `加密帧缺少载荷密钥读取报错`() {
+        val bytes = FrameCodec.encode(Paths.NOTIF_POST, "x".toByteArray(), 0, 1, 2L, key, aeadKey)
+        try {
+            FrameCodec.read(ByteArrayInputStream(bytes), key)
+            fail("缺 aeadKey 应抛 ProtocolException")
+        } catch (e: ProtocolException) {
+            assertTrue(e.message!!.contains("载荷密钥"))
+        }
+    }
+
+    @Test
+    fun `错误载荷密钥解密认证失败`() {
+        val bytes = FrameCodec.encode(Paths.NOTIF_POST, "x".toByteArray(), 0, 1, 2L, key, aeadKey)
+        try {
+            FrameCodec.read(ByteArrayInputStream(bytes), key, wrongAeadKey)
+            fail("错误 aeadKey 应失败")
+        } catch (e: ProtocolException) {
+            assertTrue(e.message!!.contains("GCM"))
+        }
+    }
+
+    @Test
+    fun `密文篡改一字节 GCM 认证失败`() {
+        val bytes = FrameCodec.encode(Paths.NOTIF_POST, "abcd".toByteArray(), 0, 1, 2L, null, aeadKey)
+        bytes[bytes.size - 1] = (bytes[bytes.size - 1].toInt() xor 0x01).toByte()
+        try {
+            FrameCodec.read(ByteArrayInputStream(bytes), null, aeadKey)
+            fail("密文篡改应失败")
+        } catch (e: ProtocolException) {
+            assertTrue(e.message!!.contains("GCM"))
+        }
+    }
+
+    @Test
+    fun `加密帧带 HMAC 时密文篡改先被 HMAC 拦下`() {
+        val bytes = FrameCodec.encode(Paths.NOTIF_POST, "abcd".toByteArray(), 0, 1, 2L, key, aeadKey)
+        val bodyStart = FrameCodec.HEADER_SIZE + Paths.NOTIF_POST.toByteArray().size
+        bytes[bodyStart] = (bytes[bodyStart].toInt() xor 0xFF).toByte()
+        try {
+            FrameCodec.read(ByteArrayInputStream(bytes), key, aeadKey)
+            fail("HMAC 应校验失败")
+        } catch (e: ProtocolException) {
+            assertTrue(e.message!!.contains("HMAC"))
+        }
+    }
+
+    @Test
+    fun `帧头 seq 被改导致 IV 与 AAD 变化解密失败`() {
+        val bytes = FrameCodec.encode(Paths.NOTIF_POST, "abcd".toByteArray(), 0, 5, 2L, null, aeadKey)
+        bytes[10] = (bytes[10].toInt() xor 0x01).toByte()
+        try {
+            FrameCodec.read(ByteArrayInputStream(bytes), null, aeadKey)
+            fail("seq 篡改应解密失败")
+        } catch (e: ProtocolException) {
+            assertTrue(e.message!!.contains("GCM"))
+        }
+    }
+
+    @Test
+    fun `加密帧以半包方式仍能完整读出`() {
+        val body = ByteArray(1024) { (it % 251).toByte() }
+        val bytes = FrameCodec.encode(Paths.NOTIF_POST, body, 0, 3, 4L, key, aeadKey)
+        val frame = FrameCodec.read(TrickleStream(bytes), key, aeadKey)
+        assertEquals(Paths.NOTIF_POST, frame.path)
+        assertTrue(body.contentEquals(frame.body))
+    }
+
+    @Test
+    fun `aeadKey 长度必须是 32 字节`() {
+        try {
+            FrameCodec.encode(Paths.PING, aeadKey = ByteArray(16))
+            fail("错误长度应被拒")
+        } catch (e: IllegalArgumentException) {
+            assertTrue(e.message!!.contains("aeadKey"))
+        }
+    }
+
+    @Test
+    fun `同一明文不同 seq 或 nonce 密文不同`() {
+        val a = FrameCodec.encode(Paths.NOTIF_POST, "same".toByteArray(), 0, 1, 10L, key, aeadKey)
+        val b = FrameCodec.encode(Paths.NOTIF_POST, "same".toByteArray(), 0, 2, 10L, key, aeadKey)
+        val c = FrameCodec.encode(Paths.NOTIF_POST, "same".toByteArray(), 0, 1, 11L, key, aeadKey)
+        val bodyOff = FrameCodec.HEADER_SIZE + Paths.NOTIF_POST.toByteArray().size
+        assertFalse(a.copyOfRange(bodyOff, bodyOff + 5).contentEquals(b.copyOfRange(bodyOff, bodyOff + 5)))
+        assertFalse(a.copyOfRange(bodyOff, bodyOff + 5).contentEquals(c.copyOfRange(bodyOff, bodyOff + 5)))
+    }
+
+    private fun indexOfSubarray(haystack: ByteArray, needle: ByteArray): Int {
+        if (needle.isEmpty() || needle.size > haystack.size) return -1
+        outer@ for (i in 0..haystack.size - needle.size) {
+            for (j in needle.indices) {
+                if (haystack[i + j] != needle[j]) continue@outer
+            }
+            return i
+        }
+        return -1
     }
 }

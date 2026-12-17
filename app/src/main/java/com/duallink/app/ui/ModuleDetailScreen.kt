@@ -36,10 +36,11 @@ import com.duallink.app.module.Capability
 import com.duallink.app.module.CapabilityGateway
 import com.duallink.app.module.DualLinkModule
 import com.duallink.app.module.ModuleRegistry
+import com.duallink.app.module.ModuleRenderSpec
 import com.duallink.app.module.ModuleSetting
+import com.duallink.app.module.ModuleSettingType
 import com.duallink.app.module.ModuleSettings
 import com.duallink.app.module.ModuleSource
-import com.duallink.app.module.builtin.EmptyBuiltinModule
 import com.duallink.app.module.render.ModuleDeclarativeRenderer
 import com.duallink.app.prefs.Prefs.moduleCapabilities
 import com.duallink.app.ui.theme.DualLinkTheme
@@ -346,7 +347,7 @@ private fun sourceLabel(source: ModuleSource): String = when (source) {
 @Preview(name = "模块详情 · 深色", showBackground = true, uiMode = Configuration.UI_MODE_NIGHT_YES)
 @Composable
 private fun ModuleDetailContentPreview() {
-    val demo = EmptyBuiltinModule
+    val demo = PreviewDetailModule
     DualLinkTheme(dynamicColor = false) {
         ModuleDetailContent(
             module = demo,
@@ -354,7 +355,7 @@ private fun ModuleDetailContentPreview() {
             values = ModuleSettingsValuesPreview(),
             changedCount = 1,
             grantedCapabilities = emptySet(),
-            selfCheckResult = "已向 /m/builtin_empty/ping 分发自检帧：结果见「日志」页",
+            selfCheckResult = "已向 /m/preview_module/ping 分发自检帧：结果见「日志」页",
             onBack = {},
             onToggleEnabled = {},
             onSettingChange = { _, _ -> },
@@ -364,7 +365,40 @@ private fun ModuleDetailContentPreview() {
     }
 }
 
+/** 预览用假模块：覆盖 SWITCH / TEXT / CHOICE 三种声明控件，不参与正式注册表。 */
+private object PreviewDetailModule : DualLinkModule {
+    override val id: String = "preview_module"
+    override val name: String = "示例模块"
+    override val version: String = "1.0.0"
+    override val source: ModuleSource = ModuleSource.BUILTIN
+    override val settings: List<ModuleSetting> = listOf(
+        ModuleSetting(
+            key = "switch_demo",
+            title = "开关示例",
+            type = ModuleSettingType.SWITCH,
+            defaultValue = "true",
+            summary = "开关类设置项预览",
+        ),
+        ModuleSetting(
+            key = "text_demo",
+            title = "文本示例",
+            type = ModuleSettingType.TEXT,
+            defaultValue = "hello DualLink",
+            summary = "文本类设置项预览",
+        ),
+        ModuleSetting(
+            key = "choice_demo",
+            title = "选项示例",
+            type = ModuleSettingType.CHOICE,
+            defaultValue = "标准",
+            summary = "单选类设置项预览",
+            options = listOf("轻量", "标准", "详细"),
+        ),
+    )
+    override val render: ModuleRenderSpec = ModuleRenderSpec(title = "示例模块", supported = false)
+}
+
 /** 预览用的设置初值：直接按声明取默认值，不读 Context。 */
 @Composable
 private fun ModuleSettingsValuesPreview(): Map<String, String> =
-    remember { EmptyBuiltinModule.settings.associate { it.key to it.defaultValue } }
+    remember { PreviewDetailModule.settings.associate { it.key to it.defaultValue } }

@@ -9,8 +9,9 @@ import android.os.SystemClock
 import android.util.Log
 import com.duallink.proto.Frame
 import com.duallink.proto.FrameCodec
-import com.duallink.proto.FrameHmac
 import com.duallink.proto.FrameSequence
+import com.duallink.proto.HandshakeCrypto
+import com.duallink.proto.IdentityKey
 import com.duallink.proto.JsonFlat
 import com.duallink.proto.Paths
 import com.duallink.proto.ProtocolException
@@ -118,6 +119,13 @@ class LinkSession(
      */
     var localDeviceIdProvider: (() -> String)? = null
 
+    /**
+     * V3（C 档）：本机身份密钥注入点（AndroidKeyStore 托管）。
+     *
+     * 握手摘要需要双方的 `idPub`，本端这一半由它提供；为空 / 取不到时 [establishCrypto] 直接失败。
+     */
+    var localIdentityProvider: (() -> IdentityKey?)? = null
+
     /** K-05：发送侧 seq / nonce 发生器（§7.7.2）。 */
     private val sequence = FrameSequence()
 
@@ -125,13 +133,20 @@ class LinkSession(
     private val replayGuard = ReplayGuard()
 
     /**
-     * K-05：当前会话的 HMAC 密钥，null = 尚未协商（只能发明文 /hello）。
+     * V3（C 档）：当前会话的密钥对（HMAC + AEAD），null = 尚未协商完成（只允许收发明文 /hello）。
      *
-     * 不落盘：由双方 deviceId 与各自会话 nonce 共同派生（v1.1 B1），够用于「挡住链路上的
-     * 第三方明文注入」和「跨会话重放」，但挡不住已准入对端伪造 —— 见方案 §7.7.4 已知局限。
+     * 由 P-256 临时 ECDH 共享秘密 + 握手摘要经 HKDF-SHA256 派生（[HandshakeCrypto.deriveSession]），
+     * 不落盘、断链即弃；整对象一次赋值，读路径取一次快照，不会读到「HMAC 已换、AEAD 还没换」的中间态。
      */
     @Volatile
-    private var hmacKey: ByteArray? = null
+    private var sessionKeys: HandshakeCrypto.SessionKeys? = null
+
+    /**
+     * V3（C 档）：本轮 socket 的临时 ECDH 密钥对（每次 [attach] 重新生成，断链即弃）。
+     * 公钥随本端 /hello 的 `eph` 发出；私钥只在内存，用于与对端临时公钥算共享秘密。
+     */
+    @Volatile
+    private var ephemeral: HandshakeCrypto.EphemeralKeyPair? = null
 
     /**
      * v1.1 B1：本会话的随机 nonce（32 位小写 hex）。
@@ -145,6 +160,14 @@ class LinkSession(
 
     /** 只读暴露给应用层组 /hello（[com.duallink.app.link.LinkHub.buildHello]）。 */
     val localSessionNonce: String get() = sessionNonce
+
+    /** V3：本会话临时 ECDH 公钥（SPKI）；尚未生成时为空数组。供 /hello 的 `eph` 字段签名与发送。 */
+    val localEphemeralSpki: ByteArray
+        get() = ephemeral?.publicKeySpki ?: ByteArray(0)
+
+    /** V3：本会话临时 ECDH 公钥（标准 Base64），供 /hello 的 `eph` 字段。 */
+    val localEphemeralBase64: String
+        get() = ephemeral?.publicKeyBase64.orEmpty()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val writeQueue = Channel<ByteArray>(Channel.UNLIMITED)
@@ -217,10 +240,11 @@ class LinkSession(
             Log.w(TAG, "未连接，丢弃 $path")
             return
         }
-        // K-05：/hello 是密钥协商帧，对端收到它之前没有密钥，必须明文发；
-        // 其余路径在密钥未就绪时一律丢弃 —— 宁可不发，也不发能被第三方注入的明文。
-        val key = if (path == Paths.HELLO) null else hmacKey
-        if (key == null && path != Paths.HELLO) {
+        // V3：/hello 是密钥协商帧（携带 eph / idPub / sig），对端收到它之前没有密钥，必须明文发；
+        // 其余路径一律加密 + HMAC，密钥未就绪时丢弃 —— 宁可不发，也不发明文业务帧。
+        val isHello = path == Paths.HELLO
+        val k = if (isHello) null else sessionKeys
+        if (!isHello && k == null) {
             Log.w(TAG, "会话密钥未就绪，丢弃 $path（等 /hello 协商完成）")
             return
         }
@@ -230,7 +254,8 @@ class LinkSession(
                 body = body,
                 seq = sequence.nextSeq(),
                 nonce = sequence.nextNonce(),
-                hmacKey = key,
+                hmacKey = k?.hmacKey,
+                aeadKey = k?.aeadKey,
             )
             if (writeQueue.trySend(frame).isSuccess) {
                 writeSignal.trySend(Unit)
@@ -243,33 +268,61 @@ class LinkSession(
     fun sendText(path: String, text: String) = send(path, text.toByteArray())
 
     /**
-     * K-05 + v1.1 B1：收到对端 /hello 且应用层准入通过后，建立本会话的 HMAC 密钥（§7.7.4）。
+     * V3（C 档）：收到对端 /hello 且应用层验签 / TOFU 通过后，建立本会话的两把密钥。
      *
-     * 密钥 = SHA-256("DualLink/HMAC/v2" || 按 deviceId 排序的双方 (deviceId, 会话 nonce))：
-     * 本端 nonce 在 [attach] 新会话时生成、随本端 /hello 发出去；对端 nonce 来自对端 /hello。
+     * 共享秘密 = ECDH(本端临时私钥, 对端临时公钥)；以完整握手摘要为 salt 走 HKDF-SHA256，
+     * 派生 `hmacKey`（帧尾 HMAC）与 `aeadKey`（AES-256-GCM）。本端 nonce / 临时密钥每次
+     * [attach] 重新生成；对端字段来自其 /hello。
      *
-     * 任一侧 deviceId 或 nonce 缺失 / 格式非法就断链：不「装个空密钥继续跑」（会造成
-     * 链路显示已连接、数据帧全被对端丢弃的静默半残状态），也**不退回旧的静态派生**
-     * （那等于给「伪造一个不带 nonce 的 hello」这种降级攻击留门）。
+     * 任一侧字段缺失 / 非法（含对端公钥不在 P-256 曲线上）一律返回 false，绝不退回静态派生；
+     * 调用方（LinkHub）必须据此断开链路。
+     *
+     * @return true = 密钥就绪；false = 协商失败（参数非法 / 本端临时密钥或身份密钥缺失）
      */
-    fun establishCrypto(peerDeviceId: String, peerNonce: String) {
+    fun establishCrypto(
+        peerDeviceId: String,
+        peerNonce: String,
+        peerEphemeralSpki: ByteArray,
+        peerIdentitySpki: ByteArray,
+    ): Boolean {
         val mine = localDeviceIdProvider?.invoke().orEmpty().trim()
         val peerId = peerDeviceId.trim()
         val myNonce = sessionNonce
         val otherNonce = peerNonce.trim()
-        if (mine.isEmpty() || peerId.isEmpty() ||
-            !SessionNonce.isValid(myNonce) || !SessionNonce.isValid(otherNonce)
+        val localEph = ephemeral
+        val localIdentitySpki = localIdentityProvider?.invoke()?.publicKeySpki
+        if (localEph == null || mine.isEmpty() || peerId.isEmpty() ||
+            !SessionNonce.isValid(myNonce) || !SessionNonce.isValid(otherNonce) ||
+            !HandshakeCrypto.isValidPublicKey(peerEphemeralSpki) ||
+            !HandshakeCrypto.isValidPublicKey(peerIdentitySpki) ||
+            !HandshakeCrypto.isValidPublicKey(localIdentitySpki)
         ) {
             Log.w(
                 TAG,
                 "会话密钥协商失败：本机 deviceId=${maskId(mine)} 对端=${maskId(peerId)} " +
-                    "本端 nonce ${myNonce.length} 位 对端 nonce ${otherNonce.length} 位"
+                    "本端/对端 nonce ${myNonce.length}/${otherNonce.length} 位 " +
+                    "本端临时密钥=${localEph != null} 身份公钥=${localIdentitySpki != null}"
             )
-            dropPeer("会话密钥协商失败：deviceId 或会话 nonce 缺失/非法，已断开")
-            return
+            return false
         }
-        hmacKey = FrameHmac.deriveSessionKey(mine, myNonce, peerId, otherNonce)
-        Log.i(TAG, "会话密钥已建立｜本机 ${maskId(mine)}｜对端 ${maskId(peerId)}｜已混入会话 nonce")
+        val keys = try {
+            HandshakeCrypto.deriveSession(
+                local = localEph,
+                localDeviceId = mine,
+                localNonce = myNonce,
+                localIdPubSpki = localIdentitySpki!!,
+                peerDeviceId = peerId,
+                peerNonce = otherNonce,
+                peerEphSpki = peerEphemeralSpki,
+                peerIdPubSpki = peerIdentitySpki,
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "会话密钥协商失败：${e.javaClass.simpleName}: ${e.message}")
+            return false
+        }
+        sessionKeys = keys
+        Log.i(TAG, "会话密钥已建立｜本机 ${maskId(mine)}｜对端 ${maskId(peerId)}｜P-256 ECDH + HKDF（协议 V3）")
+        return true
     }
 
     /** K-05（§K-12）：日志只露前 6 位，不写完整 deviceId。 */
@@ -291,11 +344,13 @@ class LinkSession(
      * @param kind valid / replay / stale / noauth / badhmac
      */
     fun injectAttack(kind: String): String {
-        val key = hmacKey
-        if (state != LinkState.CONNECTED || key == null) {
-            Log.w(TAG, "注入跳过：链路未就绪（state=$state，密钥=${key != null}）")
+        val k = sessionKeys
+        if (state != LinkState.CONNECTED || k == null) {
+            Log.w(TAG, "注入跳过：链路未就绪（state=$state，密钥=${k != null}）")
             return "跳过：链路未就绪"
         }
+        val key = k.hmacKey
+        val aead = k.aeadKey
         // 探针体给真实 T1，对端才会走 replyPong 分支，日志可观测
         val probeBody = "$PROBE_MAGIC|${SystemClock.elapsedRealtimeNanos()}|0|0"
         val result = when (kind) {
@@ -306,6 +361,7 @@ class LinkSession(
                     seq = sequence.nextSeq(),
                     nonce = sequence.nextNonce(),
                     hmacKey = key,
+                    aeadKey = aead,
                 )
                 lastInjected = bytes
                 if (rawWrite(bytes)) "已注入合法帧（${bytes.size}B）" else "写失败"
@@ -325,18 +381,20 @@ class LinkSession(
                     seq = 1,
                     nonce = sequence.nextNonce(),
                     hmacKey = key,
+                    aeadKey = aead,
                 )
                 if (rawWrite(bytes)) "已注入 seq 回退帧（seq=1）" else "写失败"
             }
 
             "noauth" -> {
-                // 不带 HMAC 的明文帧：模拟链路上的第三方注入
+                // 不带 HMAC、不加密的明文帧：模拟链路上的第三方明文注入（协议 V3 必拒）
                 val bytes = FrameCodec.encode(
                     path = Paths.PING,
                     body = probeBody.toByteArray(),
                     seq = sequence.nextSeq(),
                     nonce = sequence.nextNonce(),
                     hmacKey = null,
+                    aeadKey = null,
                 )
                 if (rawWrite(bytes)) "已注入明文未认证帧" else "写失败"
             }
@@ -349,6 +407,7 @@ class LinkSession(
                     seq = sequence.nextSeq(),
                     nonce = sequence.nextNonce(),
                     hmacKey = key,
+                    aeadKey = aead,
                 )
                 bytes[bytes.size - 1] = (bytes[bytes.size - 1].toInt() xor 0xFF).toByte()
                 if (rawWrite(bytes)) "已注入 HMAC 篡改帧" else "写失败"
@@ -362,6 +421,7 @@ class LinkSession(
                     seq = sequence.nextSeq(),
                     nonce = sequence.nextNonce(),
                     hmacKey = key,
+                    aeadKey = aead,
                 )
                 val bodyOffset = FrameCodec.HEADER_SIZE + Paths.PING.length
                 bytes[bodyOffset] = (bytes[bodyOffset].toInt() xor 0xFF).toByte()
@@ -504,10 +564,13 @@ class LinkSession(
         attachedAt = now()
         drainQueue()
 
-        // K-05 + v1.1 B1：新 socket = 新会话。旧密钥、旧序号、旧重放窗口、旧会话 nonce 一律作废，
-        // 否则重连后对端会用新密钥收到的帧被判「序号回退」而整批丢弃。
-        // 会话 nonce 每次新会话重新生成：混进密钥派生后，上个会话抓到的合法帧直接作废。
-        hmacKey = null
+        // V3（C 档）：新 socket = 新会话。旧密钥、旧临时密钥、旧序号、旧重放窗口、旧会话 nonce
+        // 一律作废，否则重连后对端会用新密钥收到的帧被判「序号回退」而整批丢弃。
+        // 临时 ECDH 密钥对与会话 nonce 每次新会话重新生成：上个会话抓到的帧在新密钥下作废。
+        sessionKeys = null
+        ephemeral = runCatching { HandshakeCrypto.generateEphemeral() }
+            .onFailure { Log.w(TAG, "本会话临时 ECDH 密钥生成失败：${it.javaClass.simpleName}: ${it.message}") }
+            .getOrNull()
         sessionNonce = SessionNonce.generate()
         sequence.reset()
         replayGuard.reset()
@@ -518,14 +581,15 @@ class LinkSession(
         setState(LinkState.CONNECTED, "已连接：$peerDeviceName")
         onPeerDevice?.invoke(s.remoteDevice)
 
+        // 握手必须先入写队列、再启动读循环：否则读循环可能先收到对端 hello 并触发
+        // 应用层立刻回帧（加密帧），这些帧会抢在本端 hello 之前落到线上，
+        // 对端读到时还没有密钥 → 按「帧带 HMAC 但本端没有密钥」断链（V3 实测踩到）。
+        // hello 明文、seq=1，先入队后启动 writer/reader，线上顺序才有保证。
+        helloProvider?.let { sendText(Paths.HELLO, it()) }
+
         writerJob = scope.launch { writerLoop() }
         readerJob = scope.launch { readerLoop(s) }
         watchdogJob = scope.launch { watchdogLoop() }
-
-        // 握手：交换 deviceId / 会话 nonce / 角色 / 方向配置 / capabilities
-        // 这一帧必须明文（send 内部对 HELLO 强制 hmacKey=null），对端靠它（本端 deviceId +
-        // 本会话 nonce）才能算出同一把密钥；attach 上面已先重置好 sessionNonce，再调 helloProvider。
-        helloProvider?.let { sendText(Paths.HELLO, it()) }
     }
 
     private suspend fun writerLoop() {
@@ -566,16 +630,19 @@ class LinkSession(
         try {
             val input = BufferedInputStream(s.inputStream)
             while (true) {
-                // 每轮取当前密钥：/hello 到达前是 null（只能读明文 hello），
-                // 应用层准入通过、establishCrypto() 之后才要求 AUTH 位。
-                val frame = FrameCodec.read(input, hmacKey)
+                // 每轮取当前密钥快照：/hello 到达前是 null（只能读明文 hello），
+                // 应用层验签通过、establishCrypto() 之后才要求 AUTH + ENCRYPTED 位。
+                val k = sessionKeys
+                val frame = FrameCodec.read(input, k?.hmacKey, k?.aeadKey)
                 // 读到完整一帧才更新存活时间：半帧卡住不能算「链路活着」。
                 lastRxAt = now()
 
-                // K-05：非 /hello 的帧必须带有效 HMAC —— 否则就是链路上的第三方
-                // 明文注入（或对端还没升级到 V2）。按协议失步走关会话重连。
-                if (frame.path != Paths.HELLO && !frame.isAuthenticated) {
-                    throw ProtocolException("收到未认证帧 ${frame.path}，疑似第三方注入")
+                // V3（C 档）：非 /hello 的帧必须同时带有效 HMAC 且载荷加密 —— 否则就是链路上的
+                // 第三方明文注入（或旧版对端）。按协议失步走关会话重连。
+                if (frame.path != Paths.HELLO && (!frame.isAuthenticated || !frame.isEncrypted)) {
+                    throw ProtocolException(
+                        "收到未认证或未加密帧 ${frame.path}（协议 V3 要求业务帧加密并带 HMAC）"
+                    )
                 }
 
                 // K-05：重放 / 乱序帧只丢弃本帧，不关会话 —— 关会话等于给攻击者
@@ -620,6 +687,11 @@ class LinkSession(
             }
 
             Paths.HELLO -> {
+                // V3：本会话密钥已建立后忽略重复 / 重放的 hello，防止中途被旧 hello 重置密钥
+                if (sessionKeys != null) {
+                    Log.w(TAG, "忽略重复 / 重放的 hello（本会话密钥已建立）")
+                    return
+                }
                 val map = runCatching { JsonFlat.decode(frame.bodyText()) }.getOrNull()
                 if (map != null) onPeerHello?.invoke(map) else Log.w(TAG, "hello 解析失败")
             }
@@ -674,6 +746,12 @@ class LinkSession(
      * 2. 持有 pipeLock —— socket 是单写者通道，必须与 writerLoop 互斥。
      */
     private fun replyPong(body: String) {
+        // V3：非 /hello 帧一律加密 + HMAC，密钥未就绪时不能发明文 pong
+        val keys = sessionKeys
+        if (keys == null) {
+            Log.w(TAG, "会话密钥未就绪，丢弃 pong")
+            return
+        }
         val t1 = parseProbeT1(body)
         val t2 = SystemClock.elapsedRealtimeNanos()
         pipeLock.withLock {
@@ -688,7 +766,8 @@ class LinkSession(
                             body = pongBody.toByteArray(),
                             seq = sequence.nextSeq(),
                             nonce = sequence.nextNonce(),
-                            hmacKey = hmacKey,
+                            hmacKey = keys.hmacKey,
+                            aeadKey = keys.aeadKey,
                         )
                     )
                     out.flush()
@@ -708,7 +787,8 @@ class LinkSession(
                 body = (if (t1 >= 0L) "$PROBE_MAGIC|$t1|$t2|$t3b" else "").toByteArray(),
                 seq = sequence.nextSeq(),
                 nonce = sequence.nextNonce(),
-                hmacKey = hmacKey,
+                hmacKey = keys.hmacKey,
+                aeadKey = keys.aeadKey,
             )
             if (writeQueue.trySend(frame).isSuccess) {
                 writeSignal.trySend(Unit)
@@ -778,8 +858,10 @@ class LinkSession(
     }
 
     private fun closeSocketQuietly() {
-        // K-05：密钥随会话一起销毁，避免下次连接沿用旧密钥（对端已换设备时会全帧校验失败）。
-        hmacKey = null
+        // V3：密钥与临时 ECDH 密钥随会话一起销毁，避免下次连接沿用旧密钥
+        // （对端已换设备时会全帧校验失败）。
+        sessionKeys = null
+        ephemeral = null
         try { socket?.close() } catch (_: Throwable) {}
         socket = null
         output = null

@@ -53,7 +53,7 @@ object ArtModule : DualLinkModule, ModuleSwitchAware, ModuleSettingAware {
         title = "能量发光",
         type = ModuleSettingType.SWITCH,
         defaultValue = "true",
-        summary = "链路状态圆点与主按钮上的发光、渐变、叠层，以及充电、播放时贴着边线随机起伏的能量律动。关掉后只剩标准外观，状态仍然可读",
+        summary = "链路状态圆点与主按钮上的发光、渐变、叠层，以及充电时贴着边线随机起伏的能量律动。关掉后只剩标准外观，状态仍然可读",
     )
 
     private val iconHueSetting = ModuleSetting(
@@ -114,7 +114,7 @@ object ArtModule : DualLinkModule, ModuleSwitchAware, ModuleSettingAware {
                 title = "开关与三项设置",
                 lines = listOf(
                     "「启用模块」是总开关：关掉后界面回到模块加入前的样子，不留任何残留；",
-                    "能量发光 —— 链路状态圆点与两处主按钮（连接、播放/暂停）上的发光与渐变，以及充电、播放时贴着边线随机起伏的能量律动；",
+                    "能量发光 —— 链路状态圆点与两处主按钮（连接、播放/暂停）上的发光与渐变，以及充电时贴着边线随机起伏的能量律动；",
                     "图标主色 —— 卡片标题图标从灰阶改成单一主色；",
                     "环境光 —— 页面最底层一层极淡的光晕，静态不动画。",
                 ),
