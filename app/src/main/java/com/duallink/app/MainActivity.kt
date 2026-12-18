@@ -118,6 +118,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -668,7 +669,8 @@ fun MirrorScreen(
                 if (LocalArt.current.enabled) {
                     EnergyMark()
                 }
-                Text("DualLink · M0", style = MaterialTheme.typography.titleLarge)
+                // 标题跟随 @string/app_name：去掉 M0 阶段标记，之后改软件名只需改 strings.xml
+                Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge)
             }
             // 顶部状态胶囊（方案 §6.3「App 名 + 连接状态胶囊」）：energy 只点亮这一处
             LinkStatusPill(state = linkState, label = stateText(linkState))

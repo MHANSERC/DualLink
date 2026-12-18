@@ -2011,3 +2011,14 @@ RSSI 防丢在 M0 已判死：经典蓝牙 RFCOMM 连接态拿不到对端 RSSI�
 - `assembleRelease`（R8）通过；产物 zipalign + debug keystore 签名 `DualLink_1.1-RC.apk`。
 - 双机（`9e1d07a6` Xiaomi 17 Max / HyperOS 3 ↔ `2edfbb59` Redmi Note 12 Turbo / ColorOS 17）实测：协议 V3 握手 / 身份提交 / TOFU 复用、加密心跳、加密通知镜像、`valid / replay / stale / badhmac / tamperbody / noauth` 六类注入与自动重连、设置页项目地址卡片打开 / 复制、移除音乐律动后界面渲染。
 - 未真机覆盖：旧 V2 包混装拒连、身份公钥不一致拒连路径（均以单测 / 代码路径判定）。
+
+## 未发布（首页标题去掉 M0 阶段标记，标题改为跟随 app_name）
+
+### 改动
+
+- `MainActivity.kt`：首页顶部标题由硬编码 `Text("DualLink · M0")` 改为 `Text(stringResource(R.string.app_name))`，去掉 M0 阶段标记；标题与 `@string/app_name` 绑定，之后改软件名只需改 `res/values/strings.xml` 一处，桌面名与首页标题自动一致。
+- 未改 Manifest / 依赖 / 只读文件 / 版本号；`m0/RfcommM0.kt` 的 SDP 服务名 `DualLink-M0`、UUID 与日志 TAG 属内部协议标识，与显示标题无关，保持不动。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug` 通过（仅既有 Slider deprecated 警告）。
