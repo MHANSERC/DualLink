@@ -25,7 +25,7 @@ Android 双机蓝牙互通：两台安卓手机通过经典蓝牙 RFCOMM 建立�
 | 美术皮肤（energy） | 可整体开关的视觉皮肤：状态圆点 / 主按钮发光、充电时边线柔光律动（播放/暂停键不再随播放起律动灯光），关掉即回原界面 |
 | 镜像到达震动 | 通知到达时本机主动震一下（渠道震动在部分 ROM 被吞，由 App 兜底） |
 | 靠近自动静音 | 两机蓝牙已连接时，本机对会镜像的通知不响铃、不震动（系统通知音效抑制），由对端负责提醒；模块开关默认关闭 |
-| ROM 识别与保活引导 | 加权打分识别 ColorOS / HyperOS / OriginOS / Flyme / HarmonyOS / MagicOS / One UI / AOSP，逐 ROM 给出后台权限设置路径并支持深链跳转 |
+| ROM 识别与保活引导 | 加权打分识别 ColorOS / HyperOS / OriginOS / Flyme / HarmonyOS / MagicOS / One UI / myui（联想摩托罗拉）/ AOSP，逐 ROM 给出后台权限设置路径并支持深链跳转 |
 | 兼容性自检 | 生成设备/权限/链路/诊断建议四段文本报告，一键复制回传 |
 | 首启 5 步引导 | 选择角色 → 蓝牙权限 → 配对与连接 → 通知使用权（含通知发送权限）→ 电池与后台，一条向导走完；重入时直接落在第一个未完成步骤 |
 | 主页编辑 | 设置页长按拖动调整主页 5 张卡片的显示顺序（拖动中抬起、松手落位动画），顺序只存本机；消息同步应用已并入通知镜像卡片 |
@@ -112,7 +112,7 @@ Android 11+ 包可见性（`<queries>`）仅声明厂商安全中心包名与 MA
 | Xiaomi 17 Max | HyperOS 3 | 主力机 |
 | Redmi Note 12 Turbo（marble） | ColorOS 17 移植包 | 备用机 |
 
-Flyme、OriginOS、HarmonyOS、MagicOS、One UI 仅有代码分支与引导文案，待外部测试者回报（回报方式见各版本「测试说明」）。
+Flyme、OriginOS、HarmonyOS、MagicOS、One UI、myui（联想摩托罗拉）仅有代码分支与引导文案，待外部测试者回报（回报方式见各版本「测试说明」）。
 
 ## 构建
 
