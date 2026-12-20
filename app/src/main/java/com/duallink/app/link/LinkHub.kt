@@ -648,7 +648,8 @@ object LinkHub {
         appCtx?.let { MediaMirror.sync(it, s) }
         log(
             "← 对端播放：${if (s.playing) "▶" else "⏸"} " +
-                if (s.hasSession) "${s.title.ifEmpty { s.app }} — ${s.artist}" else "（无播放会话）"
+                (if (s.hasSession) "${s.title.ifEmpty { s.app }} — ${s.artist}" else "（无播放会话）") +
+                if (s.vol >= 0) "｜音量 ${s.vol}%" else "｜音量未上报"
         )
     }
 

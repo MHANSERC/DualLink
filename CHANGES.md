@@ -2022,3 +2022,51 @@ RSSI 防丢在 M0 已判死：经典蓝牙 RFCOMM 连接态拿不到对端 RSSI�
 ### 验证
 
 - `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug` 通过（仅既有 Slider deprecated 警告）。
+
+## 未发布（适配联想摩托罗拉 myui / My UX，2026-12-20）
+
+### 背景
+
+扩展 ROM 识别与保活引导到联想摩托罗拉（国行 myui、海外 My UX）。myui 的权限管理、后台运行、应用自启都绑在自带「手机管家」（`com.motorola.deviceguard`，APK 名 PrcSecurityCenter）上，且系统设置里还有「应用待机优化」「应用启动管理」两层电池限制，通用 AOSP 引导覆盖不到。
+
+### 改动
+
+- `rom/RomGuide.kt`：
+  - `Rom` 新增 `MYUI("联想摩托罗拉（myui / My UX）", "myui")`。
+  - 加权识别：系统串含 `MYUI` / `ZUI`（3 分）；包 `com.motorola.deviceguard`（2 分，国行 myui 手机管家，海外 My UX 无此包）；厂商字段 `motorola` / `lenovo` / `zuk`（1 分，海外 My UX 靠这条兜底命中）。
+  - 新增 `MYUI` 引导 6 步（文案取自摩托罗拉官方帮助中心与联想客服 FAQ）：手机管家 → 实用工具 → 后台运行（允许后台运行，旧版「后台运行智能」选「允许」）；手机管家 → 实用工具 → 应用自启 → 允许；应用管理 → DualLink → 应用的电池用量 → 允许后台使用（或 电池 → 应用待机优化 → 关「应用已优化」、待机休眠优化「无优化」）；电池 → 应用启动管理（新版「管理后台应用」）→ 自动启动 / 二次启动 / 始终允许；通知 → 应用通知 → DualLink → 允许通知与锁屏；多任务界面锁定 DualLink。
+  - 深链候选：`launchable("com.motorola.deviceguard")`（按包名启动手机管家桌面入口，内部 Activity 名逐版本变化，不走显式 comp）→ 应用详情页 → 忽略电池优化列表。新增私有 `launchable(pkg)`（ACTION_MAIN + CATEGORY_LAUNCHER + setPackage）。
+- `rom/NearbyPermGuide.kt`：`MYUI` 权限路径「设置 → 应用 → 应用管理 → DualLink → 权限 → 附近的设备」；候选沿用「应用详情页排第一 + 系统权限控制器兜底」（手机管家权限页 Activity 名未知，不猜）。
+- `AndroidManifest.xml`：`<queries>` 增加 `com.motorola.deviceguard` 包可见性声明（只加 package 查询，未动第三方 SDK 的 permission / provider / service）。
+- `README.md`：ROM 识别列表与未实测机型说明补上 myui（联想摩托罗拉）。
+- 未改依赖 / 只读文件 / 版本号。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest`：BUILD SUCCESSFUL（既有的 Slider deprecated 警告，单测全过）。
+- 真机验证：**待补测**（需联想摩托罗拉设备：核对识别依据与分值、手机管家跳转、附近设备权限页、后台保活效果）。
+
+## 未发布（修复 ColorOS 后台调音量失效：闭环相对步进 + 稀疏档位适配，2026-12-20）
+
+### 背景
+
+实测向 ColorOS 17 备用机发 `SET_VOLUME`（43% / 67% / 50%），对端 DualLink 不在前台时音量完全不变（回到前台才生效）。真机日志定位到两个事实：
+
+1. ColorOS（OPPO / 一加 / realme，Android 12+）后台会静默忽略 `setStreamVolume(..., 0)`：不抛异常、读回也不变；但 `adjustStreamVolume` 的后台步进**仍然生效**（实测 60→70）。
+2. 这台 ColorOS 的音量刻度是 `0..160`、**每档 10**（`getStreamMaxVolume` = 160），不是每档 1。第一版兜底把「目标 - 当前」当步数重复 `adjustStreamVolume(FLAG_SHOW_UI)`，一步冲到顶/底，真机表现为「会真的变音量，但只有 0% 和 100%」。
+
+### 改动
+
+- `media/MediaBridge.kt`：
+  - `setVolumePercent`：静默 `setStreamVolume` 后读回校验（`settleVolume`，最多 2×30ms）；未到位先看是否被量化 ROM 吸附到更近可达档（接受），否则走 `driveVolumeTo` 相对步进闭环逼近。
+  - 新增 `driveVolumeTo`：**不假设步长**，每次 `adjustStreamVolume` 后读回真实档位，到目标即停；穿过目标（或到头无变化）即停并取更近的一侧；第一次步进读回不动视为被 ROM 拦下。先静默步进（ColorOS 后台可行、不弹面板），静默也不行才带 `FLAG_SHOW_UI` 重试。
+  - `adjustVolumeSteps`（±1 档）：判据改为「有变化 / 已到头无变化即成功」，不再假设每步 1 档；静默步进完全不动时带 `FLAG_SHOW_UI` 重试一次。
+  - 删除上一版 `awaitVolume` / `applyVolumeWithUi`（固定步长假设的兜底）。
+- `link/LinkHub.kt`：`routeMediaState` 日志「← 对端播放」末尾补 `｜音量 xx%`（或「音量未上报」）。
+- 未改协议 / 依赖 / Manifest / 版本号。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest`：BUILD SUCCESSFUL。
+- 第一版兜底真机日志（ColorOS 后台，`2edfbb59` 22:11 实测）：`静默相对调音量未生效（60 → 70，目标 61/160，1 档）`、`带系统音量面板重试仍未生效（最终档位 0/160）` → 定位到档位粒度 10，用户反馈「会真的变音量，但是只要 100% 和 0%」。
+- 第二版已装 `2edfbb59`（22:13:44，versionCode 11），真机复测通过（用户确认；22:14:45–22:15:00 logcat）：后台状态下连续发 51% / 72% / 20% / 80% / 40%，日志依次 `静默设置媒体音量未生效（42 → 42，目标 82/160，51%）…改用相对步进逼近目标` → `静默相对步进生效：媒体音量 51% → 档位 82/160（目标 82）`，后续分别落到 112/160、32/160、132/160、62/160（最近可达档，相邻步进 10）；全程未触发 `FLAG_SHOW_UI` 面板路径。前台 / `setStreamVolume` 成功的场景不变（22:14:40 `媒体音量设为 26% → 档位 42/160`）。
