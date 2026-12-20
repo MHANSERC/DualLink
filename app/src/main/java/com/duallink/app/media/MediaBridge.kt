@@ -15,8 +15,10 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import com.duallink.app.notif.NotifListenerService
+import com.duallink.app.prefs.Prefs.mediaEnabled
 import com.duallink.proto.MediaAction
 import com.duallink.proto.MediaState
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 本机媒体会话的读写桥（方案 §5.8）。
@@ -99,6 +101,12 @@ object MediaBridge {
     /** 上一次广播出去的状态签名，用来压掉重复推送。 */
     private var lastSignature: String? = null
 
+    /** 应用名缓存：`pkg -> label`。snapshot() 在每条音量/播放回调里都会被调用，不能每次查 PackageManager。 */
+    private val appLabelCache = ConcurrentHashMap<String, String>()
+
+    /** 应用名缓存上限：正常只会缓存正在播放过的应用（个位数），防异常场景无限增长。 */
+    private const val APP_LABEL_CACHE_MAX = 64
+
     private val controllerCallback = object : MediaController.Callback() {
         override fun onPlaybackStateChanged(state: PlaybackState?) = emit()
         override fun onMetadataChanged(metadata: MediaMetadata?) = emit()
@@ -174,8 +182,16 @@ object MediaBridge {
     private fun watchVolume(ctx: Context) {
         if (volumeObserver != null) return
         val obs = object : ContentObserver(main) {
-            override fun onChange(selfChange: Boolean) = emit()
+            override fun onChange(selfChange: Boolean) {
+                if (appCtx?.mediaEnabled == true) emit()
+            }
+
             override fun onChange(selfChange: Boolean, uri: Uri?) {
+                // 音乐控制总开关关闭时本机不会把媒体状态推给对端：整张 Settings.System 的监听
+                // （亮度等系统设置变化也可能回调到根 uri）直接短路，不读 PackageManager、不算签名。
+                // 之后打开开关时 LinkHub.pushMediaDirectionConfig → refreshMediaState() 会补推。
+                val ctx = appCtx ?: return
+                if (!ctx.mediaEnabled) return
                 // 部分 ROM（MIUI / HyperOS）只通知到 system 根 uri、不带具体 key，
                 // 所以「uri 为空 / 是根 / 路径里带 volume」都算数；
                 // 真的重复推送交给 emit() 的签名去重挡掉。
@@ -318,12 +334,16 @@ object MediaBridge {
 
     private fun appLabel(ctx: Context, pkg: String): String {
         if (pkg.isEmpty()) return ""
-        return try {
+        appLabelCache[pkg]?.let { return it }
+        val label = try {
             val pm = ctx.packageManager
             pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
         } catch (t: Throwable) {
             pkg
         }
+        if (appLabelCache.size >= APP_LABEL_CACHE_MAX) appLabelCache.clear()
+        appLabelCache[pkg] = label
+        return label
     }
 
     // ---------------------------------------------------------------- 下命令

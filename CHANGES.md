@@ -2105,3 +2105,21 @@ RSSI 防丢在 M0 已判死：经典蓝牙 RFCOMM 连接态拿不到对端 RSSI�
 
 - `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest`：BUILD SUCCESSFUL（首次编译因扩展函数误写成普通调用失败，已修）。
 - 已装两台设备（`2edfbb59`、`192.168.1.145:43073`），小米端重新打开后双机重连、握手与 `/sync` 对账正常、无崩溃；待用户用 QQ / 微信 / 短信实测图标与头像角标显示正常，并观察蓝牙流量下降。
+
+## 未发布（省电小优化：MediaBridge 音量监听门控 + appLabel 缓存，2026-12-20）
+
+### 背景
+
+batterystats 评估里 CPU 侧还有两处可削：① `MediaBridge.watchVolume` 监听整张 `Settings.System`，部分 ROM（MIUI / HyperOS）任何系统设置变化都会回调根 uri，进而 `emit()` → `snapshot()` → `PackageManager` 查应用名——即使「音乐控制」总开关关着（默认关）也照跑；② `snapshot()` 每次回调都调 `getApplicationLabel`。
+
+### 改动
+
+- `media/MediaBridge.kt`：
+  - 音量 ContentObserver 回调增加 `ctx.mediaEnabled` 门控：音乐控制总开关关闭时直接 return（不 snapshot、不查 PackageManager）；打开开关后 `pushMediaDirectionConfig → refreshMediaState()` 会补推，状态不丢。旧版单参 `onChange` 同样门控。
+  - 新增 `appLabelCache`（`ConcurrentHashMap<String, String>`，上限 64，超限清空）按包名缓存应用名，`appLabel()` 先查缓存。
+  - 未改协议 / 依赖 / Manifest / 版本号。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest`：BUILD SUCCESSFUL（首次编译因 `mediaEnabled` 导入路径误写成 `com.duallink.app.prefs.mediaEnabled`，应为 `Prefs.mediaEnabled`，已修）。
+- 已装两台设备（22:37），小米端重新打开后双机重新握手成功（2edfbb59 服务端监听 ↔ 小米连上、握手完成、靠近静音生效），媒体控制已就绪；待用户复测音乐控制（开关切换 / 音量 / ±1）。
