@@ -1128,13 +1128,25 @@ object LinkHub {
             log("音乐控制未开启或方向不允许（本机不能控制对端）")
             return false
         }
+        // 被控端总开关关了就会在 peerMayControlMe 处静默拒收；本机侧提前拦下并说清原因，
+        // 不再“发出去了但对面什么也没发生”。
+        if (!peerMediaEnabled) {
+            log("对端音乐控制未开启（或握手尚未完成），已拦截 $action")
+            return false
+        }
         // 相对音量的 value 是「档数」而非百分比：默认 -1 属于「不传」，这里归一为 1 档，
         // 免得对端还要替我们猜一次缺省值
         val arg = if (action.isStep) (if (value <= 0) 1 else value) else value
-        session?.sendText(
+        val sent = session?.sendText(
             Paths.MEDIA_CMD,
             MediaCmd(action, System.currentTimeMillis(), arg).toJson()
-        )
+        ) == true
+        if (!sent) {
+            // P0：CONNECTED 在 socket 连上就置位，V3 密钥要等 /hello 往返；窗口内 send() 会丢帧，
+            // 旧实现照样记「→ 发出…」并返回 true，用户以为发出去了其实没有。
+            log("✗ 媒体指令 $action 未发出：会话密钥协商中或连接刚断开，请稍后重试")
+            return false
+        }
         when {
             action == MediaAction.SET_VOLUME -> log("→ 发出音量指令：对端 $arg%")
             action.isStep -> log("→ 发出音量指令：对端 ${action.name} $arg 档")

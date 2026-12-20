@@ -469,12 +469,17 @@ fun MirrorScreen(
     var mS2p by remember { mutableStateOf(ctx.secondaryControlsPrimary) }
     var peerMediaState by remember { mutableStateOf(MediaState()) }
     var localMediaState by remember { mutableStateOf(MediaState()) }
+    // 对端「音乐控制」总开关（握手 / 对端推 /media/dir 时更新）。
+    // 对端关着时本机控件必须禁用：否则命令发出去会在对端 peerMayControlMe 被静默拒收。
+    var peerMediaOn by remember { mutableStateOf(false) }
 
     // 音量滑块的可编辑值。对端回推一次就覆盖本地草稿：这样「拖完 → 对端按档位取整 → 回推」
-    // 的过程用户能看见，而拖动过程中对端没回推，草稿不会被打断。
+    // 的过程用户能看见。但**拖动期间不让回推覆盖**：上一条指令的回推（500ms 后到）若正好在
+    // 拖动中途落在 volDraft 上，会把用户正拖的值改回旧值，松手发出去的就是旧值（P0 竞态）。
     var volDraft by remember { mutableStateOf(0f) }
+    var volDragging by remember { mutableStateOf(false) }
     LaunchedEffect(peerMediaState.vol) {
-        if (peerMediaState.vol >= 0) volDraft = peerMediaState.vol.toFloat()
+        if (!volDragging && peerMediaState.vol >= 0) volDraft = peerMediaState.vol.toFloat()
     }
 
     val guide = remember { RomGuide.detect(ctx) }
@@ -511,6 +516,7 @@ fun MirrorScreen(
             // 音乐控制的方向是两端共享的（对端改了会通过 /media/dir 同步过来），
             // 所以要跟着持久化值走，不能只靠本地点击事件。
             mediaOn = ctx.mediaEnabled
+            peerMediaOn = LinkHub.peerMediaEnabled
             mediaPresetState = ctx.mediaPreset
             mP2s = ctx.primaryControlsSecondary
             mS2p = ctx.secondaryControlsPrimary
@@ -1167,7 +1173,7 @@ fun MirrorScreen(
                 MediaTransportRow(
                     playing = peerMediaState.playing,
                     enabled = linkState == LinkState.CONNECTED &&
-                        mayControlPeer(myRole, mediaOn, mP2s, mS2p),
+                        mayControlPeer(myRole, mediaOn, mP2s, mS2p) && peerMediaOn,
                     onPrev = { LinkHub.sendMediaCmd(ctx, MediaAction.PREV) },
                     onToggle = { LinkHub.sendMediaCmd(ctx, MediaAction.TOGGLE) },
                     onNext = { LinkHub.sendMediaCmd(ctx, MediaAction.NEXT) }
@@ -1177,7 +1183,7 @@ fun MirrorScreen(
                 // 只在拖动结束时发命令 —— 拖动中每帧都发会把链路打满，而系统音量档位本来就很粗，
                 // 中间态没有意义。没有活动播放会话也能调（先把对端音量摆好再放歌是常见操作）。
                 val canSetVolume = linkState == LinkState.CONNECTED &&
-                    mayControlPeer(myRole, mediaOn, mP2s, mS2p)
+                    mayControlPeer(myRole, mediaOn, mP2s, mS2p) && peerMediaOn
                 Text(
                     // 百分比跟随草稿值：拖动滑块时实时变化；对端尚未上报时保持原提示
                     if (peerMediaState.vol < 0) "对端音量（对端尚未上报）"
@@ -1199,9 +1205,16 @@ fun MirrorScreen(
                     ) { Text("−1") }
                     Slider(
                         value = volDraft,
-                        onValueChange = { volDraft = it },
+                        onValueChange = {
+                            volDragging = true
+                            volDraft = it
+                        },
                         onValueChangeFinished = {
-                            LinkHub.sendMediaCmd(ctx, MediaAction.SET_VOLUME, volDraft.toInt())
+                            volDragging = false
+                            if (!LinkHub.sendMediaCmd(ctx, MediaAction.SET_VOLUME, volDraft.toInt())) {
+                                // 没发出去（密钥协商中 / 对端开关关了等）：回到对端当前值，别让滑块停在假目标上
+                                if (peerMediaState.vol >= 0) volDraft = peerMediaState.vol.toFloat()
+                            }
                         },
                         valueRange = 0f..100f,
                         modifier = Modifier.weight(1f),
@@ -1284,7 +1297,7 @@ fun MirrorScreen(
                 )
                 // 总开关是「本机意愿」，故意不跟对端同步 —— 但不一致时命令会被静默拒收，
                 // 必须在界面上说清楚，否则用户只会觉得「点了没反应」。
-                if (linkState == LinkState.CONNECTED && LinkHub.peerMediaEnabled != mediaOn) {
+                if (linkState == LinkState.CONNECTED && peerMediaOn != mediaOn) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(Spacing.iconText)
@@ -1296,8 +1309,8 @@ fun MirrorScreen(
                             tint = MaterialTheme.colorScheme.error
                         )
                         Text(
-                            "对端音乐控制开关是「${if (LinkHub.peerMediaEnabled) "开" else "关"}」" +
-                                "，与本机不一致时指令会被拒收",
+                            "对端音乐控制开关是「${if (peerMediaOn) "开" else "关"}」" +
+                                "，与本机不一致时本机控制已禁用（指令会被对端拒收）",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
                             modifier = Modifier.weight(1f)

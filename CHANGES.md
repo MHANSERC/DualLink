@@ -2070,3 +2070,19 @@ RSSI 防丢在 M0 已判死：经典蓝牙 RFCOMM 连接态拿不到对端 RSSI�
 - `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest`：BUILD SUCCESSFUL。
 - 第一版兜底真机日志（ColorOS 后台，`2edfbb59` 22:11 实测）：`静默相对调音量未生效（60 → 70，目标 61/160，1 档）`、`带系统音量面板重试仍未生效（最终档位 0/160）` → 定位到档位粒度 10，用户反馈「会真的变音量，但是只要 100% 和 0%」。
 - 第二版已装 `2edfbb59`（22:13:44，versionCode 11），真机复测通过（用户确认；22:14:45–22:15:00 logcat）：后台状态下连续发 51% / 72% / 20% / 80% / 40%，日志依次 `静默设置媒体音量未生效（42 → 42，目标 82/160，51%）…改用相对步进逼近目标` → `静默相对步进生效：媒体音量 51% → 档位 82/160（目标 82）`，后续分别落到 112/160、32/160、132/160、62/160（最近可达档，相邻步进 10）；全程未触发 `FLAG_SHOW_UI` 面板路径。前台 / `setStreamVolume` 成功的场景不变（22:14:40 `媒体音量设为 26% → 档位 42/160`）。
+
+## 未发布（音乐控制 P0 收尾：拖动竞态、发送闭环、对端总开关门控，2026-12-20）
+
+### 改动
+
+- `MainActivity.kt`：
+  - 音量滑块新增 `volDragging`：拖动期间 `/media/state` 回推不再覆盖 `volDraft`（上一条指令 500ms 的回推若落在拖动中途，会把松手要发的值改回旧值）；松手发送失败时回退到对端当前上报值。
+  - 新增 `peerMediaOn` 轮询状态（来自 `LinkHub.peerMediaEnabled`）：对端音乐控制总开关关闭时，播放 / 切歌 / 滑块 / ±1 一并禁用；警告文案更新为「本机控制已禁用（指令会被对端拒收）」。
+- `LinkHub.kt`：`sendMediaCmd` 发出前检查 `peerMediaEnabled`，关着直接拦截并记日志；检查 `session.sendText` 返回值，密钥协商窗口 / 刚断链时记「✗ 媒体指令未发出」并返回 false（旧实现照样记「→ 发出…」并返回 true）。
+- `LinkSession.kt`：`send()` / `sendText()` 返回值改为 `Boolean`（未连接 / 会话密钥未就绪 / 写队列已关闭返回 false）；其他调用点忽略返回值不受影响。
+- 未改协议 / 依赖 / Manifest / 版本号。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest`：BUILD SUCCESSFUL（仅既有 Slider deprecated / ExperimentalCoroutinesApi 警告）。
+- 已装 `2edfbb59`（22:22:15，versionCode 11），待真机复测：① 拖动中途有回推不再把松手值改回旧值；② 对端关闭音乐控制后本机控件禁用且日志给出原因；③ 重连后密钥未就绪时点按显示「✗ 媒体指令未发出」而不是假成功。
