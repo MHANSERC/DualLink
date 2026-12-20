@@ -5,14 +5,12 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.Icon
 import android.os.Bundle
 import android.util.Base64
-import java.io.ByteArrayOutputStream
 
 /**
  * 聊天会话头像：从发送端通知的 `EXTRA_LARGE_ICON` 提取，压成小图后随通知载荷发给对端。
@@ -33,8 +31,11 @@ object NotifAvatar {
     /** 头像压缩后的边长（px）。接收端徽标显示约 30dp，96px 在 3x 屏也够用。 */
     const val MAX_EDGE_PX = 96
 
-    /** 编码后原始字节上限（PNG 超了退 JPEG，仍超则降尺寸，最后放弃）。 */
+    /** 编码后原始字节上限（WebP 有损；仍超限则降 64px，再超放弃）。 */
     const val MAX_BYTES = 24 * 1024
+
+    /** WebP 有损质量：角标显示不到 30dp，q=85 已足够清晰，体积远小于 PNG。 */
+    private const val WEBP_QUALITY = 85
 
     /** Base64 字符串长度上限（接收端防异常大字段；24KB 原文约 32KB Base64，留余量）。 */
     const val MAX_B64_CHARS = 40 * 1024
@@ -94,7 +95,7 @@ object NotifAvatar {
         return bmp
     }
 
-    /** 居中裁成正方形 → 缩到 [MAX_EDGE_PX] → PNG；超限退白底 JPEG；再超限降 64px；仍超放弃。 */
+    /** 居中裁成正方形 → 缩到 [MAX_EDGE_PX] → WebP 有损；仍超限降 64px 再试；还超放弃。 */
     private fun encodeBitmap(src: Bitmap): String {
         if (src.width <= 0 || src.height <= 0) return ""
         val side = minOf(src.width, src.height)
@@ -110,26 +111,12 @@ object NotifAvatar {
         }
 
         val big = render(MAX_EDGE_PX)
-        val png = compress(big, Bitmap.CompressFormat.PNG, 100)
-        if (png.size <= MAX_BYTES) return toBase64(png)
-
-        // PNG 超限：铺白底转 JPEG（头像角标在接收端按圆形裁剪，角落底色不影响观感）
-        val opaque = Bitmap.createBitmap(big.width, big.height, Bitmap.Config.ARGB_8888)
-        val oc = Canvas(opaque)
-        oc.drawColor(Color.WHITE)
-        oc.drawBitmap(big, 0f, 0f, null)
-        val jpg = compress(opaque, Bitmap.CompressFormat.JPEG, 85)
-        if (jpg.size <= MAX_BYTES) return toBase64(jpg)
+        val webp = big.compressWebp(WEBP_QUALITY)
+        if (webp.size <= MAX_BYTES) return toBase64(webp)
 
         val small = render(64)
-        val smallJpg = compress(small, Bitmap.CompressFormat.JPEG, 80)
-        return if (smallJpg.size <= MAX_BYTES) toBase64(smallJpg) else ""
-    }
-
-    private fun compress(bmp: Bitmap, format: Bitmap.CompressFormat, quality: Int): ByteArray {
-        val bos = ByteArrayOutputStream()
-        bmp.compress(format, quality, bos)
-        return bos.toByteArray()
+        val smallWebp = small.compressWebp(WEBP_QUALITY)
+        return if (smallWebp.size <= MAX_BYTES) toBase64(smallWebp) else ""
     }
 
     private fun toBase64(bytes: ByteArray): String =

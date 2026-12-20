@@ -2086,3 +2086,22 @@ RSSI 防丢在 M0 已判死：经典蓝牙 RFCOMM 连接态拿不到对端 RSSI�
 
 - `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest`：BUILD SUCCESSFUL（仅既有 Slider deprecated / ExperimentalCoroutinesApi 警告）。
 - 已装 `2edfbb59`（22:22:15，versionCode 11），待真机复测：① 拖动中途有回推不再把松手值改回旧值；② 对端关闭音乐控制后本机控件禁用且日志给出原因；③ 重连后密钥未就绪时点按显示「✗ 媒体指令未发出」而不是假成功。
+
+## 未发布（镜像通知图标/头像改 WebP 有损压缩，降低蓝牙传输耗电，2026-12-20）
+
+### 背景
+
+真机 batterystats（`2edfbb59`，自上次充电 3h46m）显示 DualLink 估算耗电 6.66 mAh，其中蓝牙 6.64 mAh（99.6%），蓝牙流量接收 3.97MB / 发送 236KB；载荷里占大头的是每条镜像通知都随帧携带的 appIcon（96px PNG，单张上限 24KB）与聊天会话 avatar（单张上限 24KB）。PNG 编码体积偏大，换 WebP 有损可显著削减每条通知的字节数。
+
+### 改动
+
+- 新增 `notif/NotifImageWebp.kt`：`Bitmap.compressWebp(quality)` 统一入口——API 30+ 用 `WEBP_LOSSY`，API 26~29 用已废弃的 `WEBP`（quality<100 即 lossy）。
+- `notif/NotifAppIcon.kt`：96px 来源 App 图标编码 PNG → WebP 有损 q=85；仍超 24KB 时降 64px 再试；按包名编码缓存与协议字段（appIcon Base64）不变。
+- `notif/NotifAvatar.kt`：96px 会话头像编码 PNG（超限退白底 JPEG）→ WebP 有损 q=85，超限降 64px 再试；去掉白底 JPEG 分支。
+- 接收端 `BitmapFactory` 原生解 WebP，`NotifAppIcon.decodeBitmap` / `NotifAvatar.decodeBitmap` 的尺寸与长度上限校验未改；协议不变。
+- 未改 Manifest / 依赖 / 版本号。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest`：BUILD SUCCESSFUL（首次编译因扩展函数误写成普通调用失败，已修）。
+- 已装两台设备（`2edfbb59`、`192.168.1.145:43073`），小米端重新打开后双机重连、握手与 `/sync` 对账正常、无崩溃；待用户用 QQ / 微信 / 短信实测图标与头像角标显示正常，并观察蓝牙流量下降。

@@ -7,15 +7,16 @@ import android.graphics.Canvas
 import android.graphics.drawable.Drawable
 import android.util.Base64
 import android.util.LruCache
-import java.io.ByteArrayOutputStream
 
 /**
- * 来源 App 图标：发送端把来源应用的图标压成 96px PNG（Base64）随通知载荷发给对端。
+ * 来源 App 图标：发送端把来源应用的图标压成 96px WebP 有损（Base64）随通知载荷发给对端。
  *
  * 为什么需要它：接收端本机不一定装了来源 App（例如备用机没装微信），
  * 此时 `PackageManager.getApplicationIcon(pkg)` 取不到图标，只能回退成 DualLink 自己的图标，
  * 通知卡上就分不清来源 App 了。本地有安装时仍然优先用本机图标，收不到 appIcon 字段（旧版对端）
  * 时也照旧回退，保证兼容。
+ *
+ * 2026-12-20：PNG → WebP 有损（q=85），压缩后体积通常只有原来的 1/3~1/5，直接削减蓝牙传输字节。
  */
 object NotifAppIcon {
 
@@ -28,10 +29,13 @@ object NotifAppIcon {
     /** Base64 字符串长度上限（接收端防异常大字段）。 */
     const val MAX_B64_CHARS = 40 * 1024
 
+    /** WebP 有损质量：96px 图标在 q=85 下视觉与 PNG 无明显差异。 */
+    private const val WEBP_QUALITY = 85
+
     /** 接收端解码后的图片边长上限，防压缩炸弹。 */
     private const val MAX_DECODE_EDGE = 512
 
-    /** 按包名缓存编码结果：`pkg -> Base64(PNG)`；App 图标基本不变，避免每条通知都重编码。 */
+    /** 按包名缓存编码结果：`pkg -> Base64(WebP)`；App 图标基本不变，避免每条通知都重编码。 */
     private val cache = LruCache<String, String>(8)
 
     /** Base64 字符串长度是否在安全上限内。 */
@@ -74,19 +78,15 @@ object NotifAppIcon {
     }
 
     private fun encodeBitmap(bmp: Bitmap): String {
-        val png = compress(bmp)
-        if (png.size <= MAX_BYTES) return toBase64(png)
-        // 极端情况（高细节图标 PNG 超限）：降一档尺寸再试
+        val webp = compress(bmp)
+        if (webp.size <= MAX_BYTES) return toBase64(webp)
+        // 极端情况（高细节图标仍超限）：降一档尺寸再试
         val small = Bitmap.createScaledBitmap(bmp, 64, 64, true)
-        val smallPng = compress(small)
-        return if (smallPng.size <= MAX_BYTES) toBase64(smallPng) else ""
+        val smallWebp = compress(small)
+        return if (smallWebp.size <= MAX_BYTES) toBase64(smallWebp) else ""
     }
 
-    private fun compress(bmp: Bitmap): ByteArray {
-        val bos = ByteArrayOutputStream()
-        bmp.compress(Bitmap.CompressFormat.PNG, 100, bos)
-        return bos.toByteArray()
-    }
+    private fun compress(bmp: Bitmap): ByteArray = bmp.compressWebp(WEBP_QUALITY)
 
     private fun toBase64(bytes: ByteArray): String =
         Base64.encodeToString(bytes, Base64.NO_WRAP)
