@@ -42,6 +42,7 @@ import com.duallink.app.module.ModuleSettingType
 import com.duallink.app.module.ModuleSettings
 import com.duallink.app.module.ModuleSource
 import com.duallink.app.module.render.ModuleDeclarativeRenderer
+import com.duallink.app.module.builtin.FindModule
 import com.duallink.app.prefs.Prefs.moduleCapabilities
 import com.duallink.app.ui.theme.DualLinkTheme
 import com.duallink.proto.Frame
@@ -231,6 +232,12 @@ private fun ModuleDetailContent(
                     Switch(checked = enabled, onCheckedChange = onToggleEnabled)
                 }
             }
+        }
+
+        // 找手机（#18）：设置声明里没有「按钮」类型，响铃动作单独用宿主操作卡承载。
+        // 只对内置找手机模块出现，其它模块（含预览用假模块）完全不受影响。
+        if (module.id == FindModule.MODULE_ID) {
+            FindActionCard(enabled = enabled)
         }
 
         Card(Modifier.fillMaxWidth()) {

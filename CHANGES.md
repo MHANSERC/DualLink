@@ -2123,3 +2123,38 @@ batterystats 评估里 CPU 侧还有两处可削：① `MediaBridge.watchVolume`
 
 - `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest`：BUILD SUCCESSFUL（首次编译因 `mediaEnabled` 导入路径误写成 `com.duallink.app.prefs.mediaEnabled`，应为 `Prefs.mediaEnabled`，已修）。
 - 已装两台设备（22:37），小米端重新打开后双机重新握手成功（2edfbb59 服务端监听 ↔ 小米连上、握手完成、靠近静音生效），媒体控制已就绪；待用户复测音乐控制（开关切换 / 音量 / ±1）。
+
+## 未发布（#18 找手机：闹钟通道强响 + 循环震动 + 通知停止，2026-12-20）
+
+### 背景
+
+阶段四 #18：`/find/ring` `/find/stop` 此前只在 `Paths.kt` 有常量、全库零引用（隐形状）。方案 §7.1 定「找手机留 A 区」（不通过 P-2 的 zip 模块外置），本次按内置模块 `builtin_find` 落地：帧仍走预留历史路径，对端帧到达即同步执行。
+
+### 改动
+
+- 新增 `module/builtin/FindModule.kt`（id `builtin_find`，名「找手机」v1.0.0）：
+  - `legacyPaths` 认领 `Paths.FIND_RING` / `Paths.FIND_STOP` → 模块内 `ring` / `stop`；另开 `/m/builtin_find/ping` 自检；`frames()` 含 ring / stop / ping。
+  - 声明式设置：响铃最长时长（30 / 60 / 120 秒，默认 60 秒，非法值兜底 60）、同时震动（默认开）、强制调到最大音量（默认开）。
+  - 发送侧 `ringPeer` / `stopPeer`：校验模块启用、能力网关 `find.ring`（Capability.FIND_DEVICE）、新增的 `ModuleHost.isConnected`（只读，LinkHub 实现 `state == CONNECTED`）；`hasRingGrant` / `grantRing` 供 UI 一键授权。
+  - 接收侧 `ring` → `FindAlarm.start`；`stop` → `FindAlarm.stop`（幂等）；模块停用时注册表直接丢弃并在日志说明。
+  - 说明页（about）：用法、静音 / 勿扰边界（USAGE_ALARM 静音下可响；勿扰把闹钟也静音时无法绕过，不假装能穿透）、不受角色 / 镜像开关 / 白名单影响、停止与收尾。
+- 新增 `module/builtin/FindAlarm.kt`（呈现层）：
+  - 循环闹钟铃声：Ringtone + `USAGE_ALARM`；API 28+ `isLooping=true`，API 26/27 用 1 秒看门狗续播。
+  - 强制提音量：闹钟流临时调到最大（`setStreamVolume` 被 ROM 后台拦截时改走 `adjustStreamVolume` 闭环步进，必要时带 `FLAG_SHOW_UI`），停止后恢复原档位。
+  - 循环强震动：`NotifHaptics.vibratePattern(..., repeat = 0)`（`USAGE_ALARM` 波形）；`NotifHaptics.cancel(ctx)` 新增用于停止。
+  - 高重要级通知（渠道 `duallink_find_ring_v1`，渠道静默避免与自播铃声叠音）：「对方正在找这台手机」+「停止响铃」动作（显式广播 → `FindStopReceiver`，`exported=false` 接收器，Manifest 新增声明）。
+- `ModuleRegistry` 注册 `FindModule`；`DualLinkModule.kt` 给 `ModuleHost` 增 `isConnected` 默认属性并在 `LinkHub` moduleHost 实现。
+- 新增 `ui/FindActionCard.kt`：模块详情页「找手机」操作卡（本机正在响时显示「停止本机响铃」；「让对端响铃 / 授权并响铃」+「停止对端响铃」；结果 / 未授权 / 停用提示；含浅色、深色预览），在 `ModuleDetailScreen` 按 `FindModule.MODULE_ID` 插入。
+- `MainActivity` 首页「连接」卡：已连接且模块启用时显示「找手机」「停止响铃」快捷按钮 + 结果提示。
+- `README.md` 模块列表补「找手机」；未改协议版本 / 依赖 / 版本号。
+
+### 验证
+
+- 单测：新增 `FindModuleTest` 5 例（合法档位解析、去空白与无单位数字、非法/越界退回默认 60 秒、默认值落在选项里、legacy 路径认领与 frames 键）；`JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest` BUILD SUCCESSFUL。
+- 真机双机（小米 `192.168.1.145:43073` ↔ ColorOS `192.168.1.228:39923`，同 debug 包）：
+  - 模块列表出现「找手机 v1.0.0 内置 builtin_find」，详情页操作卡与声明式设置渲染正常；首次点「授权并响铃」→ 授权 `find.ring` 并发出指令。
+  - 发送端日志 `🔔 → 向对端发出找手机响铃指令（最长 60 秒）`；接收端日志 `🔔 ← 对端发起找手机：本机立即响铃 60 秒（震动=开，强制提音量=开）：闹钟音量临时提到最大（原 12 档，停止后恢复） + 循环响铃（USAGE_ALARM） + 循环震动 + 高优先级通知（带「停止响铃」按钮）`。
+  - 接收端 `dumpsys audio`：`STREAM_ALARM` streamVolume 12 → 16（Max 16）；`dumpsys notification`：渠道 `duallink_find_ring_v1` importance=4，通知 tag `duallink:find_ring` category=alarm，动作「停止响铃」为 PendingIntent broadcast。
+  - 接收端退后台（按 HOME）后再发起：仍立即响铃并提音量至 16，不依赖前台。
+  - 发送端点「停止对端响铃」：接收端日志 `找手机：响铃已停止（对端点了「停止响铃」）`、`dumpsys audio` 回到 12/16、通知清除；重复 stop 帧幂等（`收到停止响铃指令（本机当前没有在响）`）。
+  - 未真机覆盖：通知栏「停止响铃」按钮实际点击（ColorOS 上 adb 无法展开通知栏；接收器与停止逻辑同一函数，已由发送端 stop 与代码路径确认）、60 秒自动停止计时器（代码路径确认）、首页「连接」卡快捷按钮未点测（编译通过，与操作卡同一入口）。

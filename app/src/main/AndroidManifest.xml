@@ -124,6 +124,13 @@
             android:enabled="true"
             android:exported="false" />
 
+        <!-- 找手机（#18）通知栏「停止响铃」按钮：只管本应用显式广播（PendingIntent 送达），
+             exported=false 保证第三方无法伪造广播提前掐掉响铃 -->
+        <receiver
+            android:name=".module.builtin.FindStopReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
         <!-- 通知监听器：系统托管，需用户在「通知使用权」里手动开启 -->
         <service
             android:name=".notif.NotifListenerService"

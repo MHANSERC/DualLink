@@ -724,6 +724,7 @@ object LinkHub {
     private val moduleHost: ModuleHost = object : ModuleHost {
         override val context: Context? get() = appCtx
         override val capabilities: CapabilityGateway get() = CapabilityGateway
+        override val isConnected: Boolean get() = state == LinkState.CONNECTED
         override fun log(msg: String) = this@LinkHub.log(msg)
         override fun send(path: String, body: ByteArray) {
             session?.send(path, body)

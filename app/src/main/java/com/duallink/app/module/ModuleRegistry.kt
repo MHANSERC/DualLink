@@ -4,6 +4,7 @@ import android.content.Context
 import com.duallink.app.module.builtin.ArtModule
 import com.duallink.app.module.builtin.BatteryModule
 import com.duallink.app.module.builtin.ClipModule
+import com.duallink.app.module.builtin.FindModule
 import com.duallink.app.module.builtin.LostModule
 import com.duallink.app.module.builtin.NearMuteModule
 import com.duallink.app.prefs.Prefs.isModuleEnabled
@@ -47,12 +48,15 @@ object ModuleRegistry {
         // #20：防丢报警。不带任何帧路由——它只用链路上下线事件，
         // 开关与全部设置都声明在模块自己身上，宿主只管按声明渲染
         { LostModule },
-        // #21：靠近自动静音。同样不带帧路由，只跟随链路 / 监听器 / 镜像配置事件，
+        // 阶段四 #21：靠近自动静音。同样不带帧路由，只跟随链路 / 监听器 / 镜像配置事件，
         // 通过监听器 hints 让本机通知在连接期间不响不震
         { NearMuteModule },
         // 美术：一层可整体开关的视觉皮肤。不发业务帧，只声明开关与设置；
         // 启停与设置变更由它自己推给界面（ArtState），宿主不参与
         { ArtModule },
+        // 阶段四 #18：找手机。收发沿用方案预留的 /find/ring、/find/stop（legacyPaths 认领），
+        // 另开 /m/builtin_find/ping 自检；对端帧到本机即同步「提音量 + 响铃 + 震动 + 通知」
+        { FindModule },
     )
 
     /** 挂宿主视图。由 LinkHub 初始化时调用一次，用于发帧、打日志、查能力。 */

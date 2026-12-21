@@ -79,6 +79,15 @@ interface ModuleHost {
     val capabilities: CapabilityGateway
     fun log(msg: String)
     fun send(path: String, body: ByteArray)
+
+    /**
+     * 当前链路是否已连接（只读事实，不暴露会话对象）。
+     *
+     * 模块发帧前用它判断「这帧到底发不发得出去」：`send()` 在未连接时只会在
+     * LinkSession 里记一条丢弃日志，模块侧却会以为已经发出去了。
+     * 默认 false 是保守值（没接宿主的测试替身按未连接处理）。
+     */
+    val isConnected: Boolean get() = false
 }
 
 /**

@@ -174,6 +174,7 @@ import com.duallink.app.prefs.Prefs.startPermissionDone
 import com.duallink.app.module.ModuleRegistry
 import com.duallink.app.module.ModuleSettings
 import com.duallink.app.module.builtin.BatteryModule
+import com.duallink.app.module.builtin.FindModule
 import com.duallink.app.ui.BatteryBoardCard
 import com.duallink.app.ui.HomeCard
 import com.duallink.app.ui.HomeLayout
@@ -857,6 +858,32 @@ fun MirrorScreen(
                     },
                     onDisconnect = { LinkService.disconnect(ctx) }
                 )
+
+                // 找手机（#18）：双向、不受角色 / 镜像开关 / 方向影响，只要求链路已连接且模块启用。
+                // 放在「连接」卡里是它最快的入口（打开 App 首页即可点），模块详情页里另有带状态的操作卡。
+                if (linkState == LinkState.CONNECTED && ModuleRegistry.isEnabled(ctx, FindModule.id)) {
+                    var findNote by remember { mutableStateOf("") }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.iconText)
+                    ) {
+                        FilledTonalButton(
+                            onClick = { findNote = FindModule.ringPeer(ctx) },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("找手机") }
+                        OutlinedButton(
+                            onClick = { findNote = FindModule.stopPeer(ctx) },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("停止响铃") }
+                    }
+                    if (findNote.isNotEmpty()) {
+                        Text(
+                            findNote,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
 
                 // 操作提示从主页最底部上移到「连接」卡内，紧贴按钮更易看到
                 Text(
