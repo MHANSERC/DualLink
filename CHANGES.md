@@ -2022,3 +2022,160 @@ RSSI 防丢在 M0 已判死：经典蓝牙 RFCOMM 连接态拿不到对端 RSSI�
 ### 验证
 
 - `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug` 通过（仅既有 Slider deprecated 警告）。
+
+## 未发布（适配联想摩托罗拉 myui / My UX，2026-12-20）
+
+### 背景
+
+扩展 ROM 识别与保活引导到联想摩托罗拉（国行 myui、海外 My UX）。myui 的权限管理、后台运行、应用自启都绑在自带「手机管家」（`com.motorola.deviceguard`，APK 名 PrcSecurityCenter）上，且系统设置里还有「应用待机优化」「应用启动管理」两层电池限制，通用 AOSP 引导覆盖不到。
+
+### 改动
+
+- `rom/RomGuide.kt`：
+  - `Rom` 新增 `MYUI("联想摩托罗拉（myui / My UX）", "myui")`。
+  - 加权识别：系统串含 `MYUI` / `ZUI`（3 分）；包 `com.motorola.deviceguard`（2 分，国行 myui 手机管家，海外 My UX 无此包）；厂商字段 `motorola` / `lenovo` / `zuk`（1 分，海外 My UX 靠这条兜底命中）。
+  - 新增 `MYUI` 引导 6 步（文案取自摩托罗拉官方帮助中心与联想客服 FAQ）：手机管家 → 实用工具 → 后台运行（允许后台运行，旧版「后台运行智能」选「允许」）；手机管家 → 实用工具 → 应用自启 → 允许；应用管理 → DualLink → 应用的电池用量 → 允许后台使用（或 电池 → 应用待机优化 → 关「应用已优化」、待机休眠优化「无优化」）；电池 → 应用启动管理（新版「管理后台应用」）→ 自动启动 / 二次启动 / 始终允许；通知 → 应用通知 → DualLink → 允许通知与锁屏；多任务界面锁定 DualLink。
+  - 深链候选：`launchable("com.motorola.deviceguard")`（按包名启动手机管家桌面入口，内部 Activity 名逐版本变化，不走显式 comp）→ 应用详情页 → 忽略电池优化列表。新增私有 `launchable(pkg)`（ACTION_MAIN + CATEGORY_LAUNCHER + setPackage）。
+- `rom/NearbyPermGuide.kt`：`MYUI` 权限路径「设置 → 应用 → 应用管理 → DualLink → 权限 → 附近的设备」；候选沿用「应用详情页排第一 + 系统权限控制器兜底」（手机管家权限页 Activity 名未知，不猜）。
+- `AndroidManifest.xml`：`<queries>` 增加 `com.motorola.deviceguard` 包可见性声明（只加 package 查询，未动第三方 SDK 的 permission / provider / service）。
+- `README.md`：ROM 识别列表与未实测机型说明补上 myui（联想摩托罗拉）。
+- 未改依赖 / 只读文件 / 版本号。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest`：BUILD SUCCESSFUL（既有的 Slider deprecated 警告，单测全过）。
+- 真机验证：**待补测**（需联想摩托罗拉设备：核对识别依据与分值、手机管家跳转、附近设备权限页、后台保活效果）。
+
+## 未发布（修复 ColorOS 后台调音量失效：闭环相对步进 + 稀疏档位适配，2026-12-20）
+
+### 背景
+
+实测向 ColorOS 17 备用机发 `SET_VOLUME`（43% / 67% / 50%），对端 DualLink 不在前台时音量完全不变（回到前台才生效）。真机日志定位到两个事实：
+
+1. ColorOS（OPPO / 一加 / realme，Android 12+）后台会静默忽略 `setStreamVolume(..., 0)`：不抛异常、读回也不变；但 `adjustStreamVolume` 的后台步进**仍然生效**（实测 60→70）。
+2. 这台 ColorOS 的音量刻度是 `0..160`、**每档 10**（`getStreamMaxVolume` = 160），不是每档 1。第一版兜底把「目标 - 当前」当步数重复 `adjustStreamVolume(FLAG_SHOW_UI)`，一步冲到顶/底，真机表现为「会真的变音量，但只有 0% 和 100%」。
+
+### 改动
+
+- `media/MediaBridge.kt`：
+  - `setVolumePercent`：静默 `setStreamVolume` 后读回校验（`settleVolume`，最多 2×30ms）；未到位先看是否被量化 ROM 吸附到更近可达档（接受），否则走 `driveVolumeTo` 相对步进闭环逼近。
+  - 新增 `driveVolumeTo`：**不假设步长**，每次 `adjustStreamVolume` 后读回真实档位，到目标即停；穿过目标（或到头无变化）即停并取更近的一侧；第一次步进读回不动视为被 ROM 拦下。先静默步进（ColorOS 后台可行、不弹面板），静默也不行才带 `FLAG_SHOW_UI` 重试。
+  - `adjustVolumeSteps`（±1 档）：判据改为「有变化 / 已到头无变化即成功」，不再假设每步 1 档；静默步进完全不动时带 `FLAG_SHOW_UI` 重试一次。
+  - 删除上一版 `awaitVolume` / `applyVolumeWithUi`（固定步长假设的兜底）。
+- `link/LinkHub.kt`：`routeMediaState` 日志「← 对端播放」末尾补 `｜音量 xx%`（或「音量未上报」）。
+- 未改协议 / 依赖 / Manifest / 版本号。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest`：BUILD SUCCESSFUL。
+- 第一版兜底真机日志（ColorOS 后台，`2edfbb59` 22:11 实测）：`静默相对调音量未生效（60 → 70，目标 61/160，1 档）`、`带系统音量面板重试仍未生效（最终档位 0/160）` → 定位到档位粒度 10，用户反馈「会真的变音量，但是只要 100% 和 0%」。
+- 第二版已装 `2edfbb59`（22:13:44，versionCode 11），真机复测通过（用户确认；22:14:45–22:15:00 logcat）：后台状态下连续发 51% / 72% / 20% / 80% / 40%，日志依次 `静默设置媒体音量未生效（42 → 42，目标 82/160，51%）…改用相对步进逼近目标` → `静默相对步进生效：媒体音量 51% → 档位 82/160（目标 82）`，后续分别落到 112/160、32/160、132/160、62/160（最近可达档，相邻步进 10）；全程未触发 `FLAG_SHOW_UI` 面板路径。前台 / `setStreamVolume` 成功的场景不变（22:14:40 `媒体音量设为 26% → 档位 42/160`）。
+
+## 未发布（音乐控制 P0 收尾：拖动竞态、发送闭环、对端总开关门控，2026-12-20）
+
+### 改动
+
+- `MainActivity.kt`：
+  - 音量滑块新增 `volDragging`：拖动期间 `/media/state` 回推不再覆盖 `volDraft`（上一条指令 500ms 的回推若落在拖动中途，会把松手要发的值改回旧值）；松手发送失败时回退到对端当前上报值。
+  - 新增 `peerMediaOn` 轮询状态（来自 `LinkHub.peerMediaEnabled`）：对端音乐控制总开关关闭时，播放 / 切歌 / 滑块 / ±1 一并禁用；警告文案更新为「本机控制已禁用（指令会被对端拒收）」。
+- `LinkHub.kt`：`sendMediaCmd` 发出前检查 `peerMediaEnabled`，关着直接拦截并记日志；检查 `session.sendText` 返回值，密钥协商窗口 / 刚断链时记「✗ 媒体指令未发出」并返回 false（旧实现照样记「→ 发出…」并返回 true）。
+- `LinkSession.kt`：`send()` / `sendText()` 返回值改为 `Boolean`（未连接 / 会话密钥未就绪 / 写队列已关闭返回 false）；其他调用点忽略返回值不受影响。
+- 未改协议 / 依赖 / Manifest / 版本号。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest`：BUILD SUCCESSFUL（仅既有 Slider deprecated / ExperimentalCoroutinesApi 警告）。
+- 已装 `2edfbb59`（22:22:15，versionCode 11），待真机复测：① 拖动中途有回推不再把松手值改回旧值；② 对端关闭音乐控制后本机控件禁用且日志给出原因；③ 重连后密钥未就绪时点按显示「✗ 媒体指令未发出」而不是假成功。
+
+## 未发布（镜像通知图标/头像改 WebP 有损压缩，降低蓝牙传输耗电，2026-12-20）
+
+### 背景
+
+真机 batterystats（`2edfbb59`，自上次充电 3h46m）显示 DualLink 估算耗电 6.66 mAh，其中蓝牙 6.64 mAh（99.6%），蓝牙流量接收 3.97MB / 发送 236KB；载荷里占大头的是每条镜像通知都随帧携带的 appIcon（96px PNG，单张上限 24KB）与聊天会话 avatar（单张上限 24KB）。PNG 编码体积偏大，换 WebP 有损可显著削减每条通知的字节数。
+
+### 改动
+
+- 新增 `notif/NotifImageWebp.kt`：`Bitmap.compressWebp(quality)` 统一入口——API 30+ 用 `WEBP_LOSSY`，API 26~29 用已废弃的 `WEBP`（quality<100 即 lossy）。
+- `notif/NotifAppIcon.kt`：96px 来源 App 图标编码 PNG → WebP 有损 q=85；仍超 24KB 时降 64px 再试；按包名编码缓存与协议字段（appIcon Base64）不变。
+- `notif/NotifAvatar.kt`：96px 会话头像编码 PNG（超限退白底 JPEG）→ WebP 有损 q=85，超限降 64px 再试；去掉白底 JPEG 分支。
+- 接收端 `BitmapFactory` 原生解 WebP，`NotifAppIcon.decodeBitmap` / `NotifAvatar.decodeBitmap` 的尺寸与长度上限校验未改；协议不变。
+- 未改 Manifest / 依赖 / 版本号。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest`：BUILD SUCCESSFUL（首次编译因扩展函数误写成普通调用失败，已修）。
+- 已装两台设备（`2edfbb59`、`192.168.1.145:43073`），小米端重新打开后双机重连、握手与 `/sync` 对账正常、无崩溃；待用户用 QQ / 微信 / 短信实测图标与头像角标显示正常，并观察蓝牙流量下降。
+
+## 未发布（省电小优化：MediaBridge 音量监听门控 + appLabel 缓存，2026-12-20）
+
+### 背景
+
+batterystats 评估里 CPU 侧还有两处可削：① `MediaBridge.watchVolume` 监听整张 `Settings.System`，部分 ROM（MIUI / HyperOS）任何系统设置变化都会回调根 uri，进而 `emit()` → `snapshot()` → `PackageManager` 查应用名——即使「音乐控制」总开关关着（默认关）也照跑；② `snapshot()` 每次回调都调 `getApplicationLabel`。
+
+### 改动
+
+- `media/MediaBridge.kt`：
+  - 音量 ContentObserver 回调增加 `ctx.mediaEnabled` 门控：音乐控制总开关关闭时直接 return（不 snapshot、不查 PackageManager）；打开开关后 `pushMediaDirectionConfig → refreshMediaState()` 会补推，状态不丢。旧版单参 `onChange` 同样门控。
+  - 新增 `appLabelCache`（`ConcurrentHashMap<String, String>`，上限 64，超限清空）按包名缓存应用名，`appLabel()` 先查缓存。
+  - 未改协议 / 依赖 / Manifest / 版本号。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest`：BUILD SUCCESSFUL（首次编译因 `mediaEnabled` 导入路径误写成 `com.duallink.app.prefs.mediaEnabled`，应为 `Prefs.mediaEnabled`，已修）。
+- 已装两台设备（22:37），小米端重新打开后双机重新握手成功（2edfbb59 服务端监听 ↔ 小米连上、握手完成、靠近静音生效），媒体控制已就绪；待用户复测音乐控制（开关切换 / 音量 / ±1）。
+
+## 未发布（#18 找手机：闹钟通道强响 + 循环震动 + 通知停止，2026-12-20）
+
+### 背景
+
+阶段四 #18：`/find/ring` `/find/stop` 此前只在 `Paths.kt` 有常量、全库零引用（隐形状）。方案 §7.1 定「找手机留 A 区」（不通过 P-2 的 zip 模块外置），本次按内置模块 `builtin_find` 落地：帧仍走预留历史路径，对端帧到达即同步执行。
+
+### 改动
+
+- 新增 `module/builtin/FindModule.kt`（id `builtin_find`，名「找手机」v1.0.0）：
+  - `legacyPaths` 认领 `Paths.FIND_RING` / `Paths.FIND_STOP` → 模块内 `ring` / `stop`；另开 `/m/builtin_find/ping` 自检；`frames()` 含 ring / stop / ping。
+  - 声明式设置：响铃最长时长（30 / 60 / 120 秒，默认 60 秒，非法值兜底 60）、同时震动（默认开）、强制调到最大音量（默认开）。
+  - 发送侧 `ringPeer` / `stopPeer`：校验模块启用、能力网关 `find.ring`（Capability.FIND_DEVICE）、新增的 `ModuleHost.isConnected`（只读，LinkHub 实现 `state == CONNECTED`）；`hasRingGrant` / `grantRing` 供 UI 一键授权。
+  - 接收侧 `ring` → `FindAlarm.start`；`stop` → `FindAlarm.stop`（幂等）；模块停用时注册表直接丢弃并在日志说明。
+  - 说明页（about）：用法、静音 / 勿扰边界（USAGE_ALARM 静音下可响；勿扰把闹钟也静音时无法绕过，不假装能穿透）、不受角色 / 镜像开关 / 白名单影响、停止与收尾。
+- 新增 `module/builtin/FindAlarm.kt`（呈现层）：
+  - 循环闹钟铃声：Ringtone + `USAGE_ALARM`；API 28+ `isLooping=true`，API 26/27 用 1 秒看门狗续播。
+  - 强制提音量：闹钟流临时调到最大（`setStreamVolume` 被 ROM 后台拦截时改走 `adjustStreamVolume` 闭环步进，必要时带 `FLAG_SHOW_UI`），停止后恢复原档位。
+  - 循环强震动：`NotifHaptics.vibratePattern(..., repeat = 0)`（`USAGE_ALARM` 波形）；`NotifHaptics.cancel(ctx)` 新增用于停止。
+  - 高重要级通知（渠道 `duallink_find_ring_v1`，渠道静默避免与自播铃声叠音）：「对方正在找这台手机」+「停止响铃」动作（显式广播 → `FindStopReceiver`，`exported=false` 接收器，Manifest 新增声明）。
+- `ModuleRegistry` 注册 `FindModule`；`DualLinkModule.kt` 给 `ModuleHost` 增 `isConnected` 默认属性并在 `LinkHub` moduleHost 实现。
+- 新增 `ui/FindActionCard.kt`：模块详情页「找手机」操作卡（本机正在响时显示「停止本机响铃」；「让对端响铃 / 授权并响铃」+「停止对端响铃」；结果 / 未授权 / 停用提示；含浅色、深色预览），在 `ModuleDetailScreen` 按 `FindModule.MODULE_ID` 插入。
+- `MainActivity` 首页「连接」卡：已连接且模块启用时显示「找手机」「停止响铃」快捷按钮 + 结果提示。
+- `README.md` 模块列表补「找手机」；未改协议版本 / 依赖 / 版本号。
+
+### 验证
+
+- 单测：新增 `FindModuleTest` 5 例（合法档位解析、去空白与无单位数字、非法/越界退回默认 60 秒、默认值落在选项里、legacy 路径认领与 frames 键）；`JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest` BUILD SUCCESSFUL。
+- 真机双机（小米 `192.168.1.145:43073` ↔ ColorOS `192.168.1.228:39923`，同 debug 包）：
+  - 模块列表出现「找手机 v1.0.0 内置 builtin_find」，详情页操作卡与声明式设置渲染正常；首次点「授权并响铃」→ 授权 `find.ring` 并发出指令。
+  - 发送端日志 `🔔 → 向对端发出找手机响铃指令（最长 60 秒）`；接收端日志 `🔔 ← 对端发起找手机：本机立即响铃 60 秒（震动=开，强制提音量=开）：闹钟音量临时提到最大（原 12 档，停止后恢复） + 循环响铃（USAGE_ALARM） + 循环震动 + 高优先级通知（带「停止响铃」按钮）`。
+  - 接收端 `dumpsys audio`：`STREAM_ALARM` streamVolume 12 → 16（Max 16）；`dumpsys notification`：渠道 `duallink_find_ring_v1` importance=4，通知 tag `duallink:find_ring` category=alarm，动作「停止响铃」为 PendingIntent broadcast。
+  - 接收端退后台（按 HOME）后再发起：仍立即响铃并提音量至 16，不依赖前台。
+  - 发送端点「停止对端响铃」：接收端日志 `找手机：响铃已停止（对端点了「停止响铃」）`、`dumpsys audio` 回到 12/16、通知清除；重复 stop 帧幂等（`收到停止响铃指令（本机当前没有在响）`）。
+  - 未真机覆盖：通知栏「停止响铃」按钮实际点击（ColorOS 上 adb 无法展开通知栏；接收器与停止逻辑同一函数，已由发送端 stop 与代码路径确认）、60 秒自动停止计时器（代码路径确认）、首页「连接」卡快捷按钮未点测（编译通过，与操作卡同一入口）。
+
+## v1.1-RC2（versionCode 12，2026-12-21）
+
+第二个候选发布版：在 v1.1-RC 基础上合入 12-18 ～ 12-20 的修复与功能改动，并补齐首页中英双语 README。
+
+### 相对 v1.1-RC 的主要变化
+
+- **#18 找手机（内置模块 `builtin_find`）**：认领预留历史路径 `/find/ring` `/find/stop`（legacyPaths）+ `/m/builtin_find/ping` 自检；对端帧到达即以闹钟通道（`USAGE_ALARM`）循环强响铃 + 循环震动 + 高优先级通知（带「停止响铃」按钮），闹钟音量临时提到最大、停止后还原；声明式设置 3 项（响铃最长时长 30/60/120 秒、同时震动、强制提音量）；发送侧走能力网关 `find.ring` 授权，首页「连接」卡加「找手机 / 停止响铃」快捷按钮，模块详情页加操作卡；`FindModuleTest` 5 例。
+- **修复 ColorOS 后台调音量失效**：ColorOS（Android 12+）后台静默忽略不带 UI 标志的 `setStreamVolume`，且该 ROM 音量刻度为 0..160、每档 10；`MediaBridge` 改为读回校验 + `driveVolumeTo` 闭环相对步进（不假设步长、到目标即停、穿目标取近侧），静默步进可行时不弹系统音量面板；`adjustVolumeSteps` 改「有变化或已到边即成功」；`/media/state` 日志补音量。
+- **音乐控制 P0 收尾**：滑块拖动竞态（拖动期间 `/media/state` 回推不覆盖草稿）；`LinkSession.send()/sendText()` 返回 `Boolean`，`LinkHub.sendMediaCmd` 校验对端音乐控制总开关与发送结果；对端关闭时本机播放/切歌/滑块/±1 一并禁用。
+- **ROM 适配扩展**：新增联想摩托罗拉 `myui / My UX`（`Rom.MYUI`，加权识别：系统串 MYUI/ZUI 3 分、包 `com.motorola.deviceguard` 2 分、厂商 motorola/lenovo/zuk 1 分；6 步保活引导 + 手机管家深链；`NearbyPermGuide` 路径；Manifest `<queries>` 加 `com.motorola.deviceguard`）。
+- **省电**：镜像通知图标 / 聊天头像改 WebP 有损压缩（q=85，超 24KB 降 64px）；`MediaBridge` 音量监听加 `mediaEnabled` 门控，`appLabel` 加 LRU 缓存（上限 64）。
+- **首页与文档**：首页标题去掉 M0 阶段标记，改为跟随 `@string/app_name`；README 补全英文版（简体中文 | English）；同步待办清单。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest :core-proto:test`：BUILD SUCCESSFUL。
+- #18 双机真机（小米 HyperOS ↔ ColorOS 17 移植包）：模块详情 / 授权并响铃 / 闹钟音量 12→16 / 高优先级通知 `duallink_find_ring_v1` / 退后台仍响 / 停止后还原 12 与通知清除 / 重复 stop 幂等，均通过；待补测：通知栏「停止响铃」按钮点击、60 秒自动停、首页快捷按钮。
+- ColorOS 后台调音量真机复测通过（后台连续 51% / 72% / 20% / 80% / 40% 均静默相对步进生效，未弹面板）。
+- 音乐控制 P0 真机复测通过；WebP 图标显示正常；myui 仅代码分支与引导文案，待真机验证。
+- 未改协议版本（仍为 V3，与 v1.1-RC 可互通）。

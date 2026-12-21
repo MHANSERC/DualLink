@@ -41,6 +41,7 @@ object RomGuide {
         ORIGIN_OS("vivo / iQOO（OriginOS）", "OriginOS"),
         FLYME("魅族（Flyme）", "Flyme"),
         ONE_UI("三星（One UI）", "One UI"),
+        MYUI("联想摩托罗拉（myui / My UX）", "myui"),
         AOSP("原生 Android", "AOSP"),
     }
 
@@ -88,6 +89,8 @@ object RomGuide {
             c(Rom.HARMONY).hit(3, "系统串含 HarmonyOS/EMUI")
         }
         if (display.contains("SAMSUNG") || display.contains("ONEUI")) c(Rom.ONE_UI).hit(3, "系统串含 OneUI")
+        // 摩托罗拉国行 myui / 联想 ZUI 系（moto 海外 My UX 的系统串通常不含 MyUX，靠厂商字段与手机管家兜底）
+        if (display.contains("MYUI") || display.contains("ZUI")) c(Rom.MYUI).hit(3, "系统串含 myui/ZUI")
 
         // ② 厂商安全中心包（2 分）：强证据，但刷机/移植会互相残留，不能独占判定
         if (has("com.meizu.safe")) c(Rom.FLYME).hit(2, "com.meizu.safe")
@@ -100,6 +103,9 @@ object RomGuide {
         if (has("com.hihonor.systemmanager")) c(Rom.MAGIC_OS).hit(2, "com.hihonor.systemmanager")
         if (has("com.hihonor.android.launcher")) c(Rom.MAGIC_OS).hit(1, "com.hihonor.android.launcher")
         if (has("com.samsung.android.lool")) c(Rom.ONE_UI).hit(2, "com.samsung.android.lool")
+        // 国行 myui 的「手机管家」（Device shield / PrcSecurityCenter），权限管理、后台运行、应用自启都绑在它上面；
+        // 海外 My UX 固件没有这个包，所以只能作 2 分证据，不能独占判定。
+        if (has("com.motorola.deviceguard")) c(Rom.MYUI).hit(2, "com.motorola.deviceguard")
 
         // ③ 厂商字段（1 分）：会被刷机改写/伪装，只作兜底
         if (vendor("meizu")) c(Rom.FLYME).hit(1, "厂商=$manu")
@@ -109,6 +115,7 @@ object RomGuide {
         if (vendor("honor")) c(Rom.MAGIC_OS).hit(1, "厂商=$manu")
         if (vendor("huawei")) c(Rom.HARMONY).hit(1, "厂商=$manu")
         if (vendor("samsung")) c(Rom.ONE_UI).hit(1, "厂商=$manu")
+        if (vendor("motorola", "lenovo", "zuk")) c(Rom.MYUI).hit(1, "厂商=$manu")
 
         val fieldLine = "厂商=$manu/品牌=$brand，系统串=" + (Build.DISPLAY ?: "?")
         val best = cands.entries.maxByOrNull { it.value.score }
@@ -254,8 +261,34 @@ object RomGuide {
             evidence = evidence,
         )
 
+        Rom.MYUI -> Guide(
+            rom = rom,
+            steps = listOf(
+                "手机管家 → 实用工具 → 后台运行 → DualLink → 选「允许后台运行」（旧版：后台运行智能 → 选「允许」，别留「智能」）",
+                "手机管家 → 实用工具 → 应用自启 → DualLink → 点亮「允许」（个别版本在 设置 → 应用 → 应用权限 → 应用自启）",
+                "设置 → 应用 → 应用管理 → DualLink → 应用的电池用量 → 开启「允许后台使用」；或 设置 → 电池 → 应用待机优化 → 关闭「应用已优化」（待机休眠优化选「无优化」）",
+                "设置 → 电池 → 应用启动管理（新版为「管理后台应用」）→ 应用自动启动 / 应用程序二次启动（或后台运行方式选「始终允许」）→ 允许 DualLink",
+                "设置 → 通知 → 应用通知 → 显示所有应用 → DualLink → 允许通知、锁屏通知",
+                "多任务界面长按 DualLink 卡片或图标 → 锁定，避免一键清理带走",
+            ),
+            intents = listOf(
+                // 手机管家的具体 Activity 名逐版本变化，只知道包名；用 launcher 入口启动主页再进「实用工具」最稳
+                launchable("com.motorola.deviceguard"),
+                appDetail(ctx),
+                ignoreBatteryPage(),
+            ),
+            evidence = evidence,
+        )
+
         Rom.AOSP -> aosp(ctx, evidence)
     }
+
+    /** 按包名启动其桌面入口 Activity（用于只知道包名、不知道内部 Activity 名的厂商管家）。 */
+    private fun launchable(pkg: String): Intent =
+        Intent(Intent.ACTION_MAIN)
+            .addCategory(Intent.CATEGORY_LAUNCHER)
+            .setPackage(pkg)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
     private fun aosp(ctx: Context, note: String) = Guide(
         rom = Rom.AOSP,

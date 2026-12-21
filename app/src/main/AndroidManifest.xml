@@ -58,6 +58,8 @@
         <package android:name="com.samsung.android.lool" />
         <package android:name="com.samsung.android.sm" />
         <package android:name="com.hihonor.android.launcher" />
+        <!-- 国行 myui「手机管家」（联想摩托罗拉）：RomGuide 识别 2 分证据 + 后台设置深链入口 -->
+        <package android:name="com.motorola.deviceguard" />
         <!-- v1.1-beta5「消息同步应用」白名单：queryIntentActivities(MAIN + LAUNCHER) 拿本机
              可启动应用。Android 11+ 不声明这条 intent 可见性，查询直接返回空列表（不是报错，
              是空——容易被误判成"本机没有应用"）。不用 QUERY_ALL_PACKAGES，那个权限过宽。 -->
@@ -119,6 +121,13 @@
              由 PendingIntent 送达；exported=false 保证第三方无法伪造「上一首 / 暂停」指令 -->
         <receiver
             android:name=".media.MediaMirrorReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
+        <!-- 找手机（#18）通知栏「停止响铃」按钮：只管本应用显式广播（PendingIntent 送达），
+             exported=false 保证第三方无法伪造广播提前掐掉响铃 -->
+        <receiver
+            android:name=".module.builtin.FindStopReceiver"
             android:enabled="true"
             android:exported="false" />
 

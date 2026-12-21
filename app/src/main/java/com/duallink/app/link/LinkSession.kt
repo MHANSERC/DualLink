@@ -235,10 +235,16 @@ class LinkSession(
 
     fun connect(device: BluetoothDevice) = startLoop(Mode.CLIENT, device)
 
-    fun send(path: String, body: ByteArray = ByteArray(0)) {
+    /**
+     * 发一帧。
+     *
+     * @return true = 已入写队列；false = 丢弃（未连接 / V3 会话密钥未就绪 / 写队列已关闭）。
+     *         调用方需要「真的发出去了」语义时应检查返回值（如音乐指令要提示用户没发出去）。
+     */
+    fun send(path: String, body: ByteArray = ByteArray(0)): Boolean {
         if (state != LinkState.CONNECTED) {
             Log.w(TAG, "未连接，丢弃 $path")
-            return
+            return false
         }
         // V3：/hello 是密钥协商帧（携带 eph / idPub / sig），对端收到它之前没有密钥，必须明文发；
         // 其余路径一律加密 + HMAC，密钥未就绪时丢弃 —— 宁可不发，也不发明文业务帧。
@@ -246,9 +252,9 @@ class LinkSession(
         val k = if (isHello) null else sessionKeys
         if (!isHello && k == null) {
             Log.w(TAG, "会话密钥未就绪，丢弃 $path（等 /hello 协商完成）")
-            return
+            return false
         }
-        pipeLock.withLock {
+        return pipeLock.withLock {
             val frame = FrameCodec.encode(
                 path = path,
                 body = body,
@@ -259,13 +265,15 @@ class LinkSession(
             )
             if (writeQueue.trySend(frame).isSuccess) {
                 writeSignal.trySend(Unit)
+                true
             } else {
                 Log.w(TAG, "写队列已关闭，丢弃 $path")
+                false
             }
         }
     }
 
-    fun sendText(path: String, text: String) = send(path, text.toByteArray())
+    fun sendText(path: String, text: String): Boolean = send(path, text.toByteArray())
 
     /**
      * V3（C 档）：收到对端 /hello 且应用层验签 / TOFU 通过后，建立本会话的两把密钥。

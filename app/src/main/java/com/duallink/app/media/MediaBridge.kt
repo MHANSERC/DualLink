@@ -15,8 +15,10 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import com.duallink.app.notif.NotifListenerService
+import com.duallink.app.prefs.Prefs.mediaEnabled
 import com.duallink.proto.MediaAction
 import com.duallink.proto.MediaState
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 本机媒体会话的读写桥（方案 §5.8）。
@@ -65,6 +67,13 @@ object MediaBridge {
      */
     private const val MAX_VOLUME_STEPS = 5
 
+    /** 音量下发后读回校验的等待次数 / 间隔：刚下发的值可能异步落盘，读太早会误判成未生效。 */
+    private const val VOLUME_SETTLE_TRIES = 2
+    private const val VOLUME_SETTLE_STEP_MS = 30L
+
+    /** 相对步进逼近目标时的最大步数（ColorOS 实测 0..160、每步 10，最多 16 步；留足余量防死循环）。 */
+    private const val MAX_VOLUME_DRIVE_STEPS = 200
+
     /** 状态变化回调（元数据或播放态变了才触发，位置变化不触发）。 */
     @Volatile
     var onStateChanged: ((MediaState) -> Unit)? = null
@@ -91,6 +100,12 @@ object MediaBridge {
 
     /** 上一次广播出去的状态签名，用来压掉重复推送。 */
     private var lastSignature: String? = null
+
+    /** 应用名缓存：`pkg -> label`。snapshot() 在每条音量/播放回调里都会被调用，不能每次查 PackageManager。 */
+    private val appLabelCache = ConcurrentHashMap<String, String>()
+
+    /** 应用名缓存上限：正常只会缓存正在播放过的应用（个位数），防异常场景无限增长。 */
+    private const val APP_LABEL_CACHE_MAX = 64
 
     private val controllerCallback = object : MediaController.Callback() {
         override fun onPlaybackStateChanged(state: PlaybackState?) = emit()
@@ -167,8 +182,16 @@ object MediaBridge {
     private fun watchVolume(ctx: Context) {
         if (volumeObserver != null) return
         val obs = object : ContentObserver(main) {
-            override fun onChange(selfChange: Boolean) = emit()
+            override fun onChange(selfChange: Boolean) {
+                if (appCtx?.mediaEnabled == true) emit()
+            }
+
             override fun onChange(selfChange: Boolean, uri: Uri?) {
+                // 音乐控制总开关关闭时本机不会把媒体状态推给对端：整张 Settings.System 的监听
+                // （亮度等系统设置变化也可能回调到根 uri）直接短路，不读 PackageManager、不算签名。
+                // 之后打开开关时 LinkHub.pushMediaDirectionConfig → refreshMediaState() 会补推。
+                val ctx = appCtx ?: return
+                if (!ctx.mediaEnabled) return
                 // 部分 ROM（MIUI / HyperOS）只通知到 system 根 uri、不带具体 key，
                 // 所以「uri 为空 / 是根 / 路径里带 volume」都算数；
                 // 真的重复推送交给 emit() 的签名去重挡掉。
@@ -311,12 +334,16 @@ object MediaBridge {
 
     private fun appLabel(ctx: Context, pkg: String): String {
         if (pkg.isEmpty()) return ""
-        return try {
+        appLabelCache[pkg]?.let { return it }
+        val label = try {
             val pm = ctx.packageManager
             pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
         } catch (t: Throwable) {
             pkg
         }
+        if (appLabelCache.size >= APP_LABEL_CACHE_MAX) appLabelCache.clear()
+        appLabelCache[pkg] = label
+        return label
     }
 
     // ---------------------------------------------------------------- 下命令
@@ -539,7 +566,17 @@ object MediaBridge {
      * 百分比落到档位是**四舍五入**的，所以两端滑块会有 1~2% 的偏差，
      * UI 必须以对端回推的 `vol` 为准、不要拿自己拖到的值当真值。
      *
-     * @return false = 没设成（无音频服务 / 音量被固定 / 缺 MODIFY_AUDIO_SETTINGS）
+     * ## ColorOS 后台限制 & 档位粒度（2026-12-20 真机实测）
+     *
+     * 1. ColorOS（OPPO / 一加 / realme，Android 12+）后台会静默忽略 `setStreamVolume(..., 0)`：
+     *    不抛异常、读回也没变化；但 `adjustStreamVolume` 的后台步进**仍然生效**（实测 60→70）。
+     * 2. ColorOS 的音量刻度是 0..160、**每档 10**（`getStreamMaxVolume` = 160），不是每档 1：
+     *    按 `目标 - 当前` 当步数调用 adjust 会一步冲到顶或底（曾实测只变 0% / 100%）。
+     *
+     * 所以这里不假设步长：静默 set 没到位就按读回值闭环逼近（[driveVolumeTo]），
+     * 穿过目标取更近一侧；静默步进也不动时才退到带 `FLAG_SHOW_UI` 的兜底。
+     *
+     * @return false = 没设成（无音频服务 / 音量被固定 / 静默+带 UI 两条路都被拦）
      */
     fun setVolumePercent(ctx: Context, percent: Int): Boolean {
         val target = percent.coerceIn(0, 100)
@@ -549,9 +586,38 @@ object MediaBridge {
             if (max <= 0) return false
             // 0 才静音；其余至少落到 1 档，否则用户拖到 3% 会被算成无声，看起来像「坏了」
             val idx = if (target == 0) 0 else ((target * max + 50) / 100).coerceIn(1, max)
+            val before = streamVolume(am)
             am.setStreamVolume(AudioManager.STREAM_MUSIC, idx, 0)
-            Log.i(TAG, "媒体音量设为 $target% → 档位 $idx/$max")
-            true
+            val after = settleVolume(am, before)
+            if (after == idx) {
+                Log.i(TAG, "媒体音量设为 $target% → 档位 $idx/$max")
+                return true
+            }
+            // 量化的 ROM（档位 0,10,20…）会把目标吸附到最近可达档：变了且更接近目标就接受
+            if (after >= 0 && after != before &&
+                kotlin.math.abs(after - idx) < kotlin.math.abs(before - idx)
+            ) {
+                Log.i(TAG, "媒体音量设为 $target% → 档位 $after/$max（目标 $idx 吸附到最近可达档）")
+                return true
+            }
+            Log.w(
+                TAG,
+                "静默设置媒体音量未生效（$before → $after，目标 $idx/$max，$target%）：" +
+                    "疑被 ROM 后台限制（ColorOS 常见），改用相对步进逼近目标"
+            )
+            val silent = driveVolumeTo(am, idx, withUi = false)
+            if (silent.ok) {
+                Log.i(TAG, "静默相对步进生效：媒体音量 $target% → 档位 ${silent.value}/$max（目标 $idx）")
+                return true
+            }
+            Log.w(TAG, "静默相对步进也未生效（当前 ${silent.value}/$max），改用系统音量面板路径重试")
+            val ui = driveVolumeTo(am, idx, withUi = true)
+            Log.i(
+                TAG,
+                if (ui.ok) "带系统音量面板重试生效：媒体音量 $target% → 档位 ${ui.value}/$max（目标 $idx）"
+                else "带系统音量面板重试仍未生效（最终档位 ${streamVolume(am)}/$max）"
+            )
+            ui.ok
         } catch (e: SecurityException) {
             Log.w(TAG, "设置媒体音量被拒（缺 MODIFY_AUDIO_SETTINGS 或音量被固定）：${e.message}")
             false
@@ -559,6 +625,74 @@ object MediaBridge {
             Log.w(TAG, "设置媒体音量失败：${t.javaClass.simpleName}: ${t.message}")
             false
         }
+    }
+
+    /** 读当前媒体流档位；读取失败返回 -1（调用方按异常处理）。 */
+    private fun streamVolume(am: AudioManager): Int =
+        runCatching { am.getStreamVolume(AudioManager.STREAM_MUSIC) }.getOrDefault(-1)
+
+    /**
+     * 步进 / 设值后读回真实档位；没变就短等几次（系统可能异步落盘）。
+     * 返回最终读到的档位（始终没变时等于 [before]）。
+     */
+    private fun settleVolume(am: AudioManager, before: Int): Int {
+        var cur = streamVolume(am)
+        if (cur != before) return cur
+        repeat(VOLUME_SETTLE_TRIES) {
+            runCatching { Thread.sleep(VOLUME_SETTLE_STEP_MS) }
+            cur = streamVolume(am)
+            if (cur != before) return cur
+        }
+        return cur
+    }
+
+    private data class DriveResult(val ok: Boolean, val value: Int)
+
+    /**
+     * 用相对步进闭环逼近 [target]，**不假设每步 1 档**。
+     *
+     * 每次 adjust 后读回真实档位：到达目标即停；穿过目标（或走到头）就停并取更近的一侧；
+     * 第一次步进读回就不变视为被 ROM 拦下（`ok=false`）。
+     *
+     * @param withUi true 时带 `FLAG_SHOW_UI`（触发系统音量面板；社区验证可绕过 ColorOS 后台限制）
+     */
+    private fun driveVolumeTo(am: AudioManager, target: Int, withUi: Boolean): DriveResult {
+        val flags = if (withUi) AudioManager.FLAG_SHOW_UI else 0
+        val start = streamVolume(am)
+        if (start < 0) return DriveResult(false, start)
+        if (start == target) return DriveResult(true, start)
+        var cur = start
+        var best = start
+        var moved = false
+        var loops = 0
+        while (loops < MAX_VOLUME_DRIVE_STEPS) {
+            loops++
+            val dir = if (target > cur) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
+            val before = cur
+            runCatching { am.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, flags) }
+                .onFailure {
+                    Log.w(
+                        TAG,
+                        "adjustStreamVolume(${if (withUi) "FLAG_SHOW_UI" else "静默"}) 异常：" +
+                            "${it.javaClass.simpleName}: ${it.message}"
+                    )
+                    return DriveResult(false, cur)
+                }
+            cur = settleVolume(am, before)
+            if (cur == before) break // 没动：被拦 / 到头
+            moved = true
+            if (kotlin.math.abs(cur - target) < kotlin.math.abs(best - target)) best = cur
+            if (cur == target) return DriveResult(true, cur)
+            if ((before < target && cur > target) || (before > target && cur < target)) break // 穿过目标
+        }
+        // 穿过目标后当前值可能比上一档更远：退回更近的一侧
+        if (moved && cur != best) {
+            val dir = if (best > cur) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
+            val before = cur
+            runCatching { am.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, flags) }
+            cur = settleVolume(am, before)
+        }
+        return DriveResult(moved && cur == best, cur)
     }
 
     /**
@@ -574,9 +708,11 @@ object MediaBridge {
      * ## 为什么不带 FLAG_SHOW_UI
      *
      * 带 UI 标志会让对端屏幕因远端调音亮起系统音量条；远端操作不该在别人屏幕上叠加系统弹窗。
+     * ColorOS 后台的静默 `adjustStreamVolume` 实测仍生效（被拦的是 `setStreamVolume`），
+     * 所以这里默认不带，只有读回发现步进完全没动时才退到带 `FLAG_SHOW_UI` 的兜底路径。
      *
      * @param steps 正数上调、负数下调；绝对值超过 [MAX_VOLUME_STEPS] 会被夹住，0 直接返回 false
-     * @return false = 一档都没调成（无音频服务 / 音量被固定 / 缺 MODIFY_AUDIO_SETTINGS）。
+     * @return false = 一档都没调成（无音频服务 / 音量被固定 / 静默+带 UI 两条路都被拦）。
      *         已经在顶或底时系统不报错但音量不变，这里仍返回 true —— 与系统音量键按到头的手感一致，
      *         对端 UI 以回推的 `vol` 为准即可。
      */
@@ -590,13 +726,37 @@ object MediaBridge {
         val direction = if (count > 0) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
         return try {
             val before = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
             repeat(kotlin.math.abs(count)) {
                 am.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, 0)
             }
-            val after = am.getStreamVolume(AudioManager.STREAM_MUSIC)
-            val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-            Log.i(TAG, "媒体音量相对 ${count} 档：$before → $after/$max")
-            true
+            val after = settleVolume(am, before)
+            // 到顶/到底时「没变化」是正常的；有变化就说明生效（每步降多少档由 ROM 决定，不等值比较）
+            val atEdge = (count > 0 && before >= max) || (count < 0 && before <= 0)
+            if (atEdge || after != before) {
+                Log.i(TAG, "媒体音量相对 $count 档：$before → $after/$max")
+                return true
+            }
+            Log.w(
+                TAG,
+                "静默相对调音量未生效（$before → $after，$count 档）：" +
+                    "疑被 ROM 后台限制（ColorOS 常见），改用系统音量面板路径重试"
+            )
+            repeat(kotlin.math.abs(count)) {
+                runCatching {
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI)
+                }.onFailure { t ->
+                    Log.w(TAG, "adjustStreamVolume(FLAG_SHOW_UI) 异常：${t.javaClass.simpleName}: ${t.message}")
+                }
+            }
+            val afterUi = settleVolume(am, before)
+            val ok = afterUi != before
+            Log.i(
+                TAG,
+                if (ok) "带系统音量面板重试生效：$before → $afterUi/$max"
+                else "带系统音量面板重试仍未生效（最终档位 ${streamVolume(am)}/$max）"
+            )
+            ok
         } catch (e: SecurityException) {
             Log.w(TAG, "相对调节媒体音量被拒（缺 MODIFY_AUDIO_SETTINGS 或音量被固定）：${e.message}")
             false

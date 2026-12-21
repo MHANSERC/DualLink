@@ -116,6 +116,20 @@ object NotifHaptics {
         }
     }
 
+    /**
+     * 取消当前正在进行的震动（「找手机」停止响铃时用）。
+     *
+     * `createWaveform(..., repeat = 0)` 的循环震动不会自己结束，停止时必须显式 cancel，
+     * 否则铃声停了手机还在抖。
+     */
+    fun cancel(ctx: Context) {
+        try {
+            resolveVibrator(ctx)?.cancel()
+        } catch (e: Exception) {
+            Log.w(TAG, "cancel vibration failed: ${e.javaClass.simpleName}: ${e.message}")
+        }
+    }
+
     private fun resolveVibrator(ctx: Context): Vibrator? {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             ctx.getSystemService(VibratorManager::class.java)?.defaultVibrator
