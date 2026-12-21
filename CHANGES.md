@@ -2158,3 +2158,24 @@ batterystats 评估里 CPU 侧还有两处可削：① `MediaBridge.watchVolume`
   - 接收端退后台（按 HOME）后再发起：仍立即响铃并提音量至 16，不依赖前台。
   - 发送端点「停止对端响铃」：接收端日志 `找手机：响铃已停止（对端点了「停止响铃」）`、`dumpsys audio` 回到 12/16、通知清除；重复 stop 帧幂等（`收到停止响铃指令（本机当前没有在响）`）。
   - 未真机覆盖：通知栏「停止响铃」按钮实际点击（ColorOS 上 adb 无法展开通知栏；接收器与停止逻辑同一函数，已由发送端 stop 与代码路径确认）、60 秒自动停止计时器（代码路径确认）、首页「连接」卡快捷按钮未点测（编译通过，与操作卡同一入口）。
+
+## v1.1-RC2（versionCode 12，2026-12-21）
+
+第二个候选发布版：在 v1.1-RC 基础上合入 12-18 ～ 12-20 的修复与功能改动，并补齐首页中英双语 README。
+
+### 相对 v1.1-RC 的主要变化
+
+- **#18 找手机（内置模块 `builtin_find`）**：认领预留历史路径 `/find/ring` `/find/stop`（legacyPaths）+ `/m/builtin_find/ping` 自检；对端帧到达即以闹钟通道（`USAGE_ALARM`）循环强响铃 + 循环震动 + 高优先级通知（带「停止响铃」按钮），闹钟音量临时提到最大、停止后还原；声明式设置 3 项（响铃最长时长 30/60/120 秒、同时震动、强制提音量）；发送侧走能力网关 `find.ring` 授权，首页「连接」卡加「找手机 / 停止响铃」快捷按钮，模块详情页加操作卡；`FindModuleTest` 5 例。
+- **修复 ColorOS 后台调音量失效**：ColorOS（Android 12+）后台静默忽略不带 UI 标志的 `setStreamVolume`，且该 ROM 音量刻度为 0..160、每档 10；`MediaBridge` 改为读回校验 + `driveVolumeTo` 闭环相对步进（不假设步长、到目标即停、穿目标取近侧），静默步进可行时不弹系统音量面板；`adjustVolumeSteps` 改「有变化或已到边即成功」；`/media/state` 日志补音量。
+- **音乐控制 P0 收尾**：滑块拖动竞态（拖动期间 `/media/state` 回推不覆盖草稿）；`LinkSession.send()/sendText()` 返回 `Boolean`，`LinkHub.sendMediaCmd` 校验对端音乐控制总开关与发送结果；对端关闭时本机播放/切歌/滑块/±1 一并禁用。
+- **ROM 适配扩展**：新增联想摩托罗拉 `myui / My UX`（`Rom.MYUI`，加权识别：系统串 MYUI/ZUI 3 分、包 `com.motorola.deviceguard` 2 分、厂商 motorola/lenovo/zuk 1 分；6 步保活引导 + 手机管家深链；`NearbyPermGuide` 路径；Manifest `<queries>` 加 `com.motorola.deviceguard`）。
+- **省电**：镜像通知图标 / 聊天头像改 WebP 有损压缩（q=85，超 24KB 降 64px）；`MediaBridge` 音量监听加 `mediaEnabled` 门控，`appLabel` 加 LRU 缓存（上限 64）。
+- **首页与文档**：首页标题去掉 M0 阶段标记，改为跟随 `@string/app_name`；README 补全英文版（简体中文 | English）；同步待办清单。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest :core-proto:test`：BUILD SUCCESSFUL。
+- #18 双机真机（小米 HyperOS ↔ ColorOS 17 移植包）：模块详情 / 授权并响铃 / 闹钟音量 12→16 / 高优先级通知 `duallink_find_ring_v1` / 退后台仍响 / 停止后还原 12 与通知清除 / 重复 stop 幂等，均通过；待补测：通知栏「停止响铃」按钮点击、60 秒自动停、首页快捷按钮。
+- ColorOS 后台调音量真机复测通过（后台连续 51% / 72% / 20% / 80% / 40% 均静默相对步进生效，未弹面板）。
+- 音乐控制 P0 真机复测通过；WebP 图标显示正常；myui 仅代码分支与引导文案，待真机验证。
+- 未改协议版本（仍为 V3，与 v1.1-RC 可互通）。
