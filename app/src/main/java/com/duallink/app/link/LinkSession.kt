@@ -25,6 +25,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.IOException
@@ -72,7 +73,21 @@ class LinkSession(
          */
         const val HEARTBEAT_IDLE_MS = 15_000L
         const val HEARTBEAT_TIMEOUT_MS = 8_000L
-        const val WATCHDOG_TICK_MS = 2_000L
+
+        /**
+         * 看门狗下一次睡眠时长（毫秒）—— 按「下一个到期时刻」算，替代固定 2s 轮询：
+         * - 有待回应的 ping：睡到「ping 发出 + HEARTBEAT_TIMEOUT_MS」这个超时判定截止点；
+         * - 空闲：睡到「最后一次发送 + HEARTBEAT_IDLE_MS」该发下一次 ping 的时刻。
+         * 至少返回 1ms，避免 0 / 负值造成忙等；纯函数便于单测。
+         */
+        internal fun watchdogWaitMs(nowMs: Long, pingSentAtMs: Long, lastTxAtMs: Long): Long {
+            val deadline = if (pingSentAtMs > 0L) {
+                pingSentAtMs + HEARTBEAT_TIMEOUT_MS
+            } else {
+                lastTxAtMs + HEARTBEAT_IDLE_MS
+            }
+            return (deadline - nowMs).coerceAtLeast(1L)
+        }
 
         /** 探针魔数：PING/PONG 体以它为前缀，避免解析到旧版本的空 body。 */
         const val PROBE_MAGIC = "D1"
@@ -195,6 +210,12 @@ class LinkSession(
     private var writerJob: Job? = null
     private var readerJob: Job? = null
     private var watchdogJob: Job? = null
+
+    /**
+     * 看门狗提前唤醒信号（CONFLATED，多次 PONG 只保留一次）。
+     * 收到 PONG 时 dispatch 清掉 pingSentAt 并投递信号，让看门狗不必睡满心跳超时窗口。
+     */
+    private val watchdogWake = Channel<Unit>(Channel.CONFLATED)
 
     private var mode: Mode = Mode.NONE
     private var peer: BluetoothDevice? = null
@@ -685,8 +706,11 @@ class LinkSession(
                 val t4 = SystemClock.elapsedRealtimeNanos()
                 // 只有 PONG 才清 pingSentAt —— 对端发来的 PING 不能算「我的 ping 有回应」，
                 // 否则两边同时发心跳时 RTT 永远算不出来（实测踩过）。
-                val rtt = if (pingSentAt > 0) now() - pingSentAt else -1L
+                val hadPing = pingSentAt > 0
+                val rtt = if (hadPing) now() - pingSentAt else -1L
                 pingSentAt = 0
+                // 有待回应 ping 时提前叫醒看门狗重算下一次唤醒时刻（正常心跳周期里省掉 8s 窗口唤醒）
+                if (hadPing) watchdogWake.trySend(Unit)
                 logProbe(frame.bodyText(), t4)
                 if (rtt >= 0) {
                     Log.i(TAG, "心跳正常，RTT ${rtt}ms")
@@ -815,7 +839,11 @@ class LinkSession(
      */
     private suspend fun watchdogLoop() {
         while (state == LinkState.CONNECTED) {
-            delay(WATCHDOG_TICK_MS)
+            // 按「下一个到期时刻」睡眠，不再固定每 2s 醒一次：
+            // 有待回应 ping 睡到超时截止点；空闲睡到该发下一次 ping 的时刻。
+            // 收到 PONG 时 [dispatch] 会投递 watchdogWake 提前唤醒，正常心跳周期约每 15s 醒一次。
+            val wait = watchdogWaitMs(now(), pingSentAt, lastTxAt)
+            withTimeoutOrNull(wait) { watchdogWake.receive() }
             if (state != LinkState.CONNECTED) break
 
             val t = now()
@@ -824,7 +852,7 @@ class LinkSession(
             if (pingSentAt > 0) {
                 if (lastRxAt > pingSentAt) {
                     pingSentAt = 0            // 对端有数据回来（可能 pong，也可能别的），链路正常
-                } else if (t - pingSentAt > HEARTBEAT_TIMEOUT_MS) {
+                } else if (t - pingSentAt >= HEARTBEAT_TIMEOUT_MS) {
                     setState(
                         LinkState.ERROR,
                         "心跳超时：ping 后 ${(t - pingSentAt) / 1000}s 无响应，判定链路已死"
@@ -835,7 +863,7 @@ class LinkSession(
             }
 
             // ② 空闲够久且没有待回应的 ping → 主动探活
-            if (pingSentAt == 0L && t - lastTxAt > HEARTBEAT_IDLE_MS) {
+            if (pingSentAt == 0L && t - lastTxAt >= HEARTBEAT_IDLE_MS) {
                 pingSentAt = t
                 sendText(Paths.PING, probePingBody())
                 Log.i(TAG, "空闲 ${HEARTBEAT_IDLE_MS / 1000}s，发送心跳 ping")

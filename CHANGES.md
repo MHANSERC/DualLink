@@ -2179,3 +2179,72 @@ batterystats 评估里 CPU 侧还有两处可削：① `MediaBridge.watchVolume`
 - ColorOS 后台调音量真机复测通过（后台连续 51% / 72% / 20% / 80% / 40% 均静默相对步进生效，未弹面板）。
 - 音乐控制 P0 真机复测通过；WebP 图标显示正常；myui 仅代码分支与引导文案，待真机验证。
 - 未改协议版本（仍为 V3，与 v1.1-RC 可互通）。
+
+## 未发布（修复镜像会话历史串台：不同对话的历史消息混在一起，2026-12-22）
+
+### 问题
+
+用户反馈镜像通知的历史消息会参杂进错误的对话里。
+
+### 根因
+
+- 收端会话键只有 `pkg|id`（对端通知 key）。部分聊天应用会把同一个通知 id 切换给不同联系人使用（或 id 相同、标题切到另一个会话），新会话的消息于是被追加进旧会话的历史桶；通知卡与历史详情页都按该桶取历史，导致 A 对话里出现 B 对话的消息。
+- 同时通知每次更新若携带整段 InboxStyle 多行快照，原 `historyOf` 只把新帧逐行与「最后一条」比较，会把已在历史里的旧行再次追加（`[m1,m2]` 后收到 `[m1,m2,m3]` 变成 `[m1,m2,m1,m2,m3]`）。
+
+### 改动
+
+- 新增 `notif/NotifHistory.kt`（纯 Kotlin，无 Android 依赖）：
+  - `normalizeTitle`：剥掉标题尾部未读角标（半/全角括号、方括号，`N条新消息 / 条未读 / 条消息 / 条`，可连续剥），普通括号不误伤。
+  - `sessionKey`：会话键改为 `pkg|id|归一化标题`（标题为空时退回 `pkg|id`）。同 id 换联系人自然分桶；同一会话未读角标 `(2条新消息)`→`(7条新消息)` 仍归一为同一键；同名不同 id 不合并。
+  - `merge`：整段快照按「已有历史尾部 == 新快照前缀」求最大重叠，只追加新增行并刷新重叠行时间戳；兼容最新在前的倒序快照；单条同文更新只刷新时间戳；乱序补发仍按 ts 重排；裁到 60 条上限。
+- `notif/NotifRenderer.kt`：`keyOf` 委托 `NotifHistory.sessionKey`；`historyOf` 委托 `NotifHistory.merge`；删掉内联的 `linesOf` / 旧逐行追加逻辑；`Entry` 改用 `NotifHistory.Entry`；其余通知渲染、tag / id、撤下防抖、对账逻辑未动。
+- `notif/MirrorHistoryActivity.kt`：`entries` 类型改 `NotifHistory.Entry`，会话 extra 注释同步。
+- 未改协议（仍 V3）、依赖、Manifest、版本号。
+
+### 验证
+
+- 新增 `NotifHistoryTest` 17 例（角标归一化 3、会话键 4、拆行 2、合并 8），`JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest` BUILD SUCCESSFUL（17/17 通过，既有单测全过）。
+- 真机验证：待补（需对端发来不同会话通知后点开历史页确认不再串台、同会话快照更新不重复）。
+
+## 未发布（省电：通知图标/头像编码移到方向与白名单过滤之后，2026-12-22）
+
+### 背景
+
+2026-12-22 耗电排查发现：`NotifListenerService.onNotificationPosted` 先 `buildPayload(sbn)`（其中包含会话头像截取 + WebP 编码、来源 App 图标编码），再交给 `LinkHub.onLocalNotification` 做方向与白名单判断；被过滤掉的通知（镜像关闭、方向不允许、不在白名单）在这之前已经白做了整套图片处理。另外 `onNotificationRemoved` 构造消除帧时也会先编码头像/图标、再 `copy(avatar="", appIcon="")` 丢弃，纯属浪费。
+
+### 改动
+
+- `notif/NotifListenerService.kt`：
+  - `buildPayload(sbn, withIcons: Boolean = true)`：`withIcons=false` 时不提取头像、不编码图标（返回空串）；标题/正文/多行解析与全部过滤条件保持原样。
+  - `onNotificationPosted`：先只做轻量解析（`withIcons=false`），把「补图标」作为 enrich 回调交给 `LinkHub.onLocalNotification`，只有通过方向 + 白名单后才执行 `enrichPayload`（头像 + 图标编码）并 `alignWithPrevious`；返回 null（被过滤）时直接结束，不再排程头像校准。
+  - 新增 `enrichPayload(sbn, header)`：在已通过过滤的轻量载荷上补 `avatar` 与 `appIcon`。
+  - `onNotificationRemoved`：改用 `buildPayload(sbn, withIcons = false)`，不再做无用图片编码。
+  - 头像校准 `calibrateAvatar` 仍用 `buildPayload(active)`（默认 withIcons=true），因为比较需要真实头像/图标。
+- `link/LinkHub.kt`：
+  - `onLocalNotification(p, enrich = { it })`：方向、白名单判断保持在最前；通过后才调用 `enrich(p)` 得到 `full`，后续 `rememberSent` / 连接判断 / `sendText` / 日志全部改用 `full`；被方向或白名单拦下返回 `null`，发帧后返回 `full`（供调用方决定是否排程头像校准）。
+  - 过滤判定顺序、日志文案、记账与发送逻辑未变；未改协议、依赖、Manifest、版本号。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest` BUILD SUCCESSFUL（含 `NotifHistoryTest` 17 例与既有单测全过）。
+- 未真机验证：需确认镜像正常发送时仍带头像/图标、关闭镜像或白名单不命中时日志与旧版一致且不再编辑图片（可通过耗时/行为观察）。
+
+## 未发布（省电：链路看门狗由固定 2s 轮询改为按到期时刻睡眠，2026-12-22）
+
+### 背景
+
+`LinkSession.watchdogLoop` 连接期间固定 `delay(2000)` 每 2 秒醒一次检查心跳状态，空载一天约 4.3 万次唤醒；大多数时刻没有事情要做。
+
+### 改动
+
+- `link/LinkSession.kt`：
+  - 删除固定 `WATCHDOG_TICK_MS = 2_000L`；新增纯函数 `watchdogWaitMs(now, pingSentAt, lastTxAt)`：有待回应 ping 时返回 `pingSentAt + HEARTBEAT_TIMEOUT_MS - now`（睡到超时判定截止点），空闲时返回 `lastTxAt + HEARTBEAT_IDLE_MS - now`（睡到该发下一次 ping 的时刻），下限 1ms 防忙等。
+  - 看门狗循环改用 `withTimeoutOrNull(wait) { watchdogWake.receive() }`：按到期时刻睡眠；新增 `watchdogWake = Channel<Unit>(CONFLATED)`，`dispatch` 收到 PONG 且确有未决 ping 时 `trySend` 提前唤醒重算，正常心跳周期约每 15s 醒一次。
+  - 超时 / 空闲判据边界由 `>` 改为 `>=`（睡到截止点即触发，避免恰好到期后再空转 1ms 轮次）；超时日志、判定条件、断链重连逻辑不变。`HEARTBEAT_IDLE_MS` / `HEARTBEAT_TIMEOUT_MS` 数值未改（仍 15s / 8s）。
+- 新增 `LinkWatchdogScheduleTest` 7 例（空闲整窗 / 剩 5s / 已超时、ping 整窗 / 剩 5s / 已超时优先于空闲、初值全零）。
+- 未改协议、依赖、Manifest、版本号、CHANGES 历史记录。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest` BUILD SUCCESSFUL（新增 7 例全过，既有单测全过）。
+- 真机待验证：连接后观察日志「空闲 15s，发送心跳 ping / 心跳正常，RTT xxms」仍按约 15s 周期出现；断链检测（对端强杀 / 关蓝牙）仍在心跳超时约 8s 后触发重连。

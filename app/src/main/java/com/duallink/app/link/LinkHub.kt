@@ -770,10 +770,21 @@ object LinkHub {
 
     // ---------------------------------------------------------------- 发帧
 
-    /** NotificationListenerService 抓到通知后调这里。 */
-    fun onLocalNotification(p: NotifPayload) {
+    /**
+     * NotificationListenerService 抓到通知后调这里。
+     *
+     * [p] 可以是只含基础字段的轻量载荷；方向、白名单都通过后才会调用 [enrich] 补齐
+     * 耗时字段（会话头像 / 来源 App 图标）并继续记账、发送。这样被过滤掉的通知
+     * 不会在图标截取与 WebP 编码上白耗 CPU。
+     *
+     * @return 通过过滤并完成 enrich 的最终载荷；被方向或白名单拦下时返回 null
+     */
+    fun onLocalNotification(
+        p: NotifPayload,
+        enrich: (NotifPayload) -> NotifPayload = { it },
+    ): NotifPayload? {
         lastNotifAt = System.currentTimeMillis()
-        val ctx = appCtx ?: return
+        val ctx = appCtx ?: return null
         val role = ctx.role
         val enabled = ctx.mirrorEnabled
         val p2s = ctx.primaryToSecondary
@@ -790,7 +801,7 @@ object LinkHub {
                 "方向不允许，跳过：${p.app} pkg=${p.pkg} role=${role.name} " +
                     "mirror=$enabled p2s=$p2s s2p=$s2p"
             )
-            return
+            return null
         }
 
         // ---- 消息同步白名单（v1.1-beta5）----
@@ -813,18 +824,21 @@ object LinkHub {
             log("白名单检查 pkg=${p.pkg} 命中=$hit 集合=${if (wl.isEmpty()) "(空)" else shown}")
             if (!hit) {
                 log("应用 ${p.pkg} 不在消息同步白名单，跳过镜像")
-                return
+                return null
             }
         }
 
+        // 过滤已通过：此时才补齐耗时字段（头像截取 / 图标编码），再记账发帧。
+        val full = enrich(p)
+
         // #8：先记账、再判连接。断连期的通知发不出去，但「对端应当显示这条」这件事依然成立，
         // 握手后由 /sync/req + /sync/data 补发。这里是「断连窗口期通知不再丢」的唯一收口。
-        rememberSent(p)
+        rememberSent(full)
 
         if (state != LinkState.CONNECTED) {
-            Log.d(TAG, "未连接，跳过：${p.app}")
-            log("未连接，已记入待补发：${p.app} / ${p.title}")
-            return
+            Log.d(TAG, "未连接，跳过：${full.app}")
+            log("未连接，已记入待补发：${full.app} / ${full.title}")
+            return full
         }
 
         val s = session
@@ -832,11 +846,12 @@ object LinkHub {
             // v1.1-beta6 修正：这里原本是 session?.sendText(...) 后无条件打「发出通知」，
             // 连接状态已 CONNECTED 但 session 还没挂上时会打出「发出去了」的假日志 ——
             // 排查时会被误导成「对端没渲染」。现在会话为空直接记录真实原因。
-            log("会话为空，通知未发出（已记入待补发）：${p.app} pkg=${p.pkg}")
-            return
+            log("会话为空，通知未发出（已记入待补发）：${full.app} pkg=${full.pkg}")
+            return full
         }
-        s.sendText(Paths.NOTIF_POST, p.toJson())
-        log("→ 发出通知 ${p.app}：${p.title}｜${p.text.take(20)}")
+        s.sendText(Paths.NOTIF_POST, full.toJson())
+        log("→ 发出通知 ${full.app}：${full.title}｜${full.text.take(20)}")
+        return full
     }
 
     /**

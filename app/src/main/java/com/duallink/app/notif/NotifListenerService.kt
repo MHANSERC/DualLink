@@ -199,20 +199,23 @@ class NotifListenerService : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
-        val raw = buildPayload(sbn) ?: return
+        // 先只做轻量解析（标题/正文/时间，不碰图标与头像）；方向与白名单由 LinkHub 判定，
+        // 只有真正要发时才在 enrich 回调里做耗时的头像截取 + WebP 编码（2026-12-22 省电收口）。
+        val base = buildPayload(sbn, withIcons = false) ?: return
         // 同一 key 的更新若 postTime 没变但内容变了（微信会出现），顺延 ts 防对端去重丢弃
-        val payload = alignWithPrevious(raw)
-        LinkHub.onLocalNotification(payload)
-        scheduleAvatarCalibration(payload)
+        val accepted = LinkHub.onLocalNotification(base) { header ->
+            alignWithPrevious(enrichPayload(sbn, header))
+        } ?: return
+        scheduleAvatarCalibration(accepted)
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
         cancelAvatarCalibration(sbn.key)
-        val payload = buildPayload(sbn) ?: return
+        // 消除帧只靠 id / ts 定位，不需要提取会话头像与来源图标：跳过图标编码
+        val payload = buildPayload(sbn, withIcons = false) ?: return
         // 消除帧和镜像帧走同一套方向开关：没发出去过的通知，对端根本没有，
         // 发消除帧是空转。对端 cancel 是幂等的，不会出错只会白跑。
-        // 消除帧只靠 id 定位，不需要带会话头像 / 来源图标（省掉提取开销与几十 KB 帧体）
-        LinkHub.onLocalNotificationRemoved(payload.copy(avatar = "", appIcon = ""))
+        LinkHub.onLocalNotificationRemoved(payload)
     }
 
     /** 同 key 更新去重校准：ts 未变但内容变了就顺延 ts，并记录本次已发快照。 */
@@ -279,7 +282,7 @@ class NotifListenerService : NotificationListenerService() {
      * post 和 remove 必须共用同一套过滤（防环 / group summary / 标题正文全空），
      * 否则会出现「post 时被滤掉、remove 时照样发」的空转帧 —— 两边各写一份迟早漂移。
      */
-    private fun buildPayload(sbn: StatusBarNotification): NotifPayload? {
+    private fun buildPayload(sbn: StatusBarNotification, withIcons: Boolean = true): NotifPayload? {
         // 防环双保险之一：跳过自己镜像出去的通知（另一保险是 tag 前缀）
         if (sbn.packageName == packageName) return null
         if (sbn.tag?.startsWith(NotifRenderer.TAG_PREFIX) == true) return null
@@ -321,13 +324,31 @@ class NotifListenerService : NotificationListenerService() {
             ts = sbn.postTime,
             dismissible = sbn.isClearable,
             // 只有聊天软件才带会话头像（QQ/微信/短信的 largeIcon 就是头像）；失败返回空串
-            // 总开关关闭后本机不再提取/传输头像（连缩放编码都省掉）
-            avatar = if (applicationContext.notifAvatarBadge) {
+            // 总开关关闭后本机不再提取/传输头像（连缩放编码都省掉）；
+            // withIcons=false 时连提取都不做（过滤前 / 消除帧场景）
+            avatar = if (withIcons && applicationContext.notifAvatarBadge) {
                 NotifAvatar.encodeFromExtras(this, sbn.packageName, extras)
             } else {
                 ""
             },
             // 来源 App 图标：接收端本机没装来源 App 时兜底，避免回退成 DualLink 自己的图标
+            appIcon = if (withIcons) NotifAppIcon.encode(this, sbn.packageName) else "",
+        )
+    }
+
+    /**
+     * 给已通过方向 / 白名单过滤的载荷补上耗时字段（会话头像 + 来源 App 图标）。
+     * 只在 [LinkHub.onLocalNotification] 的 enrich 回调里调用，过滤掉的通知不再白做编码。
+     */
+    private fun enrichPayload(sbn: StatusBarNotification, header: NotifPayload): NotifPayload {
+        val extras = sbn.notification?.extras
+        val avatar = if (extras != null && applicationContext.notifAvatarBadge) {
+            NotifAvatar.encodeFromExtras(this, sbn.packageName, extras)
+        } else {
+            ""
+        }
+        return header.copy(
+            avatar = avatar,
             appIcon = NotifAppIcon.encode(this, sbn.packageName),
         )
     }
