@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  自适应图标前景缩放包装（2026-12-22）：
+  原始前景 PNG 的内容外接框约 108dp 画布的 29%~71% x 21%~79%，
+  在圆形遮罩下靠近安全区边缘，视觉偏大；用 InsetDrawable 四周各缩 8dp
+  （约缩到 85.2%），内容回到 66dp 安全圆内。改缩放只动 android:inset 这一处。
+-->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/ic_launcher_foreground"
+    android:inset="8dp" />

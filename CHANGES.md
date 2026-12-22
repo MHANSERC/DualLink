@@ -2265,3 +2265,19 @@ batterystats 评估里 CPU 侧还有两处可削：① `MediaBridge.watchVolume`
 
 - `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest` BUILD SUCCESSFUL（5/5 新增用例全过）。
 - 真机 `2edfbb59`（ColorOS 17 移植包）：安装后默认 `resolve-activity LAUNCHER` = `.LauncherDark`；设置页点「白色底」→ 偏好 `launcher_icon_light=true`、`resolve-activity` = `.LauncherLight`、应用未被杀死（仍在前台），返回桌面截图确认图标变为白底；再点「深色底」→ 解析回 `.LauncherDark`，再点「白色底」→ `.LauncherLight`（双向切换通过，当前留在白色底）。
+
+## 未发布（桌面图标前景缩小：InsetDrawable 四周缩 8dp，2026-12-22）
+
+### 背景
+
+新启动图标前景 PNG 的内容外接框约占 108dp 画布的 29%~71% × 21%~79%，自适应图标在圆形/圆角遮罩下视觉偏大、贴近安全区边缘，按用户要求「把图标缩小一点再看看效果」。
+
+### 改动
+
+- 新增 `drawable/ic_launcher_foreground_scaled.xml`：`<inset android:drawable="@drawable/ic_launcher_foreground" android:inset="8dp"/>`，把前景四周各缩 8dp（整体约 85.2%）。
+- `mipmap-anydpi/ic_launcher.xml`、`ic_launcher_round.xml`、`ic_launcher_light.xml`、`ic_launcher_round_light.xml`：`foreground` 与 `monochrome` 改引用 `@drawable/ic_launcher_foreground_scaled`；深色底 / 白色底共用同一缩放，改幅度只动 inset 一处。
+- 未改 PNG 原图、Manifest、代码、版本号。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug` BUILD SUCCESSFUL；已 `adb -s 2edfbb59 install -r` 并截图对比：桌面图标前景在圆角方块内四周留白明显增大，居中正常、无裁切。
