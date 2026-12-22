@@ -2,289 +2,162 @@
 
 **简体中文** | [English](#english)
 
-Android 双机蓝牙互通：两台安卓手机通过经典蓝牙 RFCOMM 建立一条常在线的点对点通道，**通知镜像**,**音乐控制**为主。不依赖云端、账号体系、局域网， App 不声明 `INTERNET` 权限。
+两台安卓手机之间拉一条经典蓝牙（RFCOMM）长连接，用来把通知镜像到另一台、在另一台控制音乐。没有服务器、没有账号、不用连同一个局域网，App 不申请 `INTERNET` 权限，数据只在这两台手机之间走。
 
+现在还是 RC，最新安装包放在 [Releases](https://github.com/MHANSERC/DualLink/releases)，当前版本 `1.1-RC2`（versionCode 12），每一版的改动记在 [CHANGES.md](CHANGES.md)。
 
-- 当前版本：`1.1-RC2`（versionCode 12），迭代记录见 [CHANGES.md](CHANGES.md)
-- 语言/框架：Kotlin + Jetpack Compose（Material 3），无第三方 SDK
-- 许可证：GPL-3.0（见 [LICENSE](LICENSE)）
+## 能做什么
 
-## 功能现状
+- **通知镜像**：另一台手机的通知弹到本机，带标题正文、来源 App 图标和聊天头像角标；这边划掉，那边也跟着消失。可以限制同步方向（主力→备用、备用→主力、双向或自定义），也可以只勾选几个应用同步（默认关，关着就是全部镜像）。
+- **音乐控制**：看到另一台在放什么，控制播放 / 暂停 / 上一首 / 下一首，拖滑块调音量或者 ±1 档微调。播放状态会以标准媒体通知的形式出现在澎湃 OS 超级岛 / ColorOS 流体云里，不走厂商私有接口。
+- **剪贴板同步**：在快捷设置磁贴、通知按钮或透明页里抓文本发过去，对端默认收到就写进剪贴板，也能在设置里改成先确认。
+- **模块**：底部「模块」页里集中管理，每个可以单独开关，设置有各自的一份。
+  - 电量看板 / 低电量提醒：主页显示两台手机的电量和充电状态，低电量时提醒对端。
+  - 防丢报警：蓝牙断开后先冷静几秒再报警，响铃、震动、通知可以选。
+  - 靠近自动静音：两台连上时，本机对要镜像的通知不响也不震，交给对端提醒。默认关闭。
+  - 找手机：点一下让对端按闹钟通道响铃、循环震动并弹一个带「停止响铃」的通知，静音也能听到，最长响 120 秒。
+  - 美术皮肤：一套可以整个关掉的视觉效果，状态圆点 / 主按钮发光、充电时边线律动之类。
+- **其他**：首次启动有 5 步引导（选角色 → 蓝牙权限 → 配对连接 → 通知使用权 → 电池与后台）；主页卡片可以在设置里长按拖动排序；能识别 ColorOS / HyperOS / OriginOS / Flyme / HarmonyOS / MagicOS / One UI / myui（联想摩托罗拉）/ AOSP，并按 ROM 给后台保活步骤和跳转；设置页有兼容性自检，可以把诊断报告一键复制出来发我；页面顶部固定放了仓库地址。
 
-### 已实现
+## 保活
 
-| 功能 | 说明 |
-| --- | --- |
-| 主力机 / 备用机角色 | App 内选择，随时可改，与传输层监听/连接角色无关 |
-| 通知镜像 | 标题/正文/包名/时间镜像到对端；支持方向预设（主力→备用 / 备用→主力 / 双向 / 自定义） |
-| 通知消除同步 | 本机划掉，对端同步消失 |
-| 消息同步白名单 | 选择哪些应用的通知才同步；默认关闭，关闭时行为与旧版一致 |
-| 音乐控制 | 远程播放 / 暂停 / 上一首 / 下一首 / 音量调节 + 对端 mini player；支持「±1 档」微调与对端播放状态上岛（澎湃 OS 超级岛 / ColorOS 流体云，标准媒体通知，不接厂商私有通道） |
-| 剪贴板同步 | 模块化内置模块：发送端通过快捷设置磁贴 / 通知按钮 / 透明页抓取文本，接收端默认收到即写入剪贴板（不做内容拦截，凭据拦截开关默认关闭），跨 ROM 兜底回读校验 |
-| 模块页 | 底部「模块」页集中管理内置模块（电量看板 / 低电量提醒 / 剪贴板同步 / 靠近自动静音 / 防丢报警 / 找手机 / 美术皮肤），每个模块可单独开关，设置按模块 KV 落盘 |
-| 电量看板与低电量提醒 | 主页卡片显示两台电量与充电状态；低电量自动提醒对端（#17） |
-| 防丢报警 | 断连后冷静期再报警（响铃 / 震动 / 通知可选），连接态拿不到 RSSI，按断连兜底（#20） |
-| 找手机 | 模块化内置模块：点一下让对端以闹钟通道强响铃 + 循环震动 + 高优先级通知，静音也能听到；不受角色 / 通知镜像开关影响；通知栏或发起端可停止，最长 120 秒自动停（#18） |
-| 美术皮肤（energy） | 可整体开关的视觉皮肤：状态圆点 / 主按钮发光、充电时边线柔光律动（播放/暂停键不再随播放起律动灯光），关掉即回原界面 |
-| 桌面图标底色 | 深色底 / 白色底两套启动图标，设置页「桌面图标」里随时切换（本机偏好，不同步对端；部分桌面可能需返回桌面后刷新） |
-| 镜像到达震动 | 通知到达时本机主动震一下（渠道震动在部分 ROM 被吞，由 App 兜底） |
-| 靠近自动静音 | 两机蓝牙已连接时，本机对会镜像的通知不响铃、不震动（系统通知音效抑制），由对端负责提醒；模块开关默认关闭 |
-| ROM 识别与保活引导 | 加权打分识别 ColorOS / HyperOS / OriginOS / Flyme / HarmonyOS / MagicOS / One UI / myui（联想摩托罗拉）/ AOSP，逐 ROM 给出后台权限设置路径并支持深链跳转 |
-| 兼容性自检 | 生成设备/权限/链路/诊断建议四段文本报告，一键复制回传 |
-| 首启 5 步引导 | 选择角色 → 蓝牙权限 → 配对与连接 → 通知使用权（含通知发送权限）→ 电池与后台，一条向导走完；重入时直接落在第一个未完成步骤 |
-| 主页编辑 | 设置页长按拖动调整主页 5 张卡片的显示顺序（拖动中抬起、松手落位动画），顺序只存本机；消息同步应用已并入通知镜像卡片 |
-| 项目地址 | 设置页顶部卡片固定展示源码与更新仓库地址（`https://github.com/MHANSERC/DualLink`），支持一键打开浏览器或复制链接，方便找回更新 |
-| 链路可靠性 | 心跳判活、断线自动重连（保留原角色）、前台服务单写者发送；心跳探针只报同端同钟可测的 RTT |
-| 通知监听自愈 | 「授权在但系统未绑定」时后台每 60s 巡检并自动 `requestRebind`，主页显示重试次数，连续失败 3 次给「去放行自启动」入口（v1.1-beta7） |
-| 监听器「真活」判据 | 授权位 ≠ 真在收通知：用 `activeNotifications` 探针 + 最近收通知时间戳判活，区分在线 / 假在线 / 长时间无通知（v1.1-beta8） |
-| 通知对账补发 | 断连期产生的镜像与消除在重连后按账本差集补齐，不重复、不误撤；任一端账本为空时按 R7 保留已显示镜像 |
-| 对端绑定识别 | 绑定卡片直接显示已绑定对端的设备名，换过备用机也能认出绑的是哪台；解绑一并清除记录 |
-| 日志与截图隐私 | 日志面板 / logcat 与主页状态行只显示 deviceId 前 6 位，蓝牙 MAC 只留 OUI 前三段 |
+熄屏断连是国产 ROM 的老毛病，这里做了这几件事：用 `connectedDevice` 前台服务持有连接、开机自启、引导你忽略电池优化并按 ROM 放行后台和自启动。通知监听器有时候权限还在但被系统解绑了，后台每 60 秒会尝试重新申请一次；另外用连接探针加上最近收到通知的时间，判断监听器是不是「假在线」。各 ROM 的开关位置不一样，设置页按识别结果列了步骤，能直接跳的给了按钮，跳不过去的只能手动点。
 
-### 保活手段（熄屏不断连）
+## 没做的
 
-1. `connectedDevice` 前台服务（`LinkService`）持有链路
-2. CompanionDeviceManager 关联（`DualLinkCompanionService`），对端在附近时进程升为 perceptible
-3. 开机自启（`BootReceiver`，仅监听系统保护广播）
-4. 申请忽略电池优化 + 各 ROM 安全中心逐项引导
+- 文件 / 图片传输、验证码或短信读取、无障碍读剪贴板、应用接续，不做。大部分是厂商互联已经覆盖了，剩下的要的权限太多。
+- 云端中转和账号体系不做。
+- 协议里留了 `/poke`（戳一下）的路径，还没实现。
 
-### 协议已预留、功能未实装
+## 协议与安全
 
-`/poke`（戳一下）已在协议层定义，应用层尚未实现。
+链路是经典蓝牙 RFCOMM 上的自定义帧：长度前缀 + path 路由，加新功能只加新 path。当前协议是 V3：
 
-### 明确不做
+- 每台设备在 AndroidKeyStore 里有一把 P-256 身份密钥，私钥不出安全硬件。第一次连接按 TOFU 记住对方公钥，之后公钥对不上直接拒绝。
+- `/hello` 带身份签名，验签通过才放行。每次连接都会重新生成临时 ECDH 密钥，再用 HKDF-SHA256 派生该会话的 HMAC 密钥和 AES 密钥。
+- 业务帧用 AES-256-GCM 加密，带帧尾 HMAC 和 seq / nonce 防重放，未加密或认证不过的帧直接断链。
 
-文件传输（厂商互联已覆盖）、云端中转与账号体系、无障碍读剪贴板。
+需要知道的边界：`/hello` 本身还是明文，链路上的旁观者能看到 deviceId、公钥和签名，看不到通知和音乐内容；首次配对仍然是 TOFU，没有扫码之类的带外核对；清数据、卸载重装或者刷机后会丢掉 Keystore 里的身份密钥，得在本机首页点「解除绑定」再重新配对。另外 V3 和 V2 不互通，两台手机必须装同一个版本的包。
 
-## 架构
+日志面板、logcat 和主页状态行只打 deviceId 前 6 位，蓝牙 MAC 只留前三段。
 
-```
-├── app            UI（Compose）+ 链路 + 通知 + 媒体 + ROM 适配
-│   ├── link/      LinkService（前台服务）、LinkSession（RFCOMM 会话）、LinkHub（帧路由）、BootReceiver
-│   ├── security/  IdentityKeyStore（AndroidKeyStore 长期身份密钥，协议 V3）
-│   ├── notif/     NotifListenerService（收）、NotifRenderer（发）、NotifHaptics
-│   ├── media/     MediaBridge（MediaSession 控制与状态）
-│   ├── rom/       RomGuide（ROM 识别与保活引导）、NearbyPermGuide（附近设备权限引导）
-│   ├── diag/      CompatReport（兼容性自检）
-│   ├── prefs/     Prefs（SharedPreferences 封装）
-│   └── ui/        主界面、消息同步白名单页、首启权限引导页
-└── core-proto     纯 Kotlin/JVM 协议层，无 Android 依赖
-    └── FrameCodec / FrameHmac / HandshakeCrypto / IdentityKey / JsonFlat / NotifPayload / MediaPayload / Paths
-```
+## 安装和使用
 
-### 线上帧格式（`core-proto`）
+两台手机都要求 Android 8.0 以上（minSdk 26，targetSdk 37），并且装同一个构建。现在是 debug 签名，安装时需要允许未知来源；覆盖安装会保留原来的配置。
 
-```
-+--------+------+-------+-------------+--------+-------+--------+------+------+----------+
-| magic  | ver  | flags | len (4B BE) | pathL  | seq   | nonce  | path | body |   hmac   |
-| 2B     | 1B   | 1B    |             | 2B BE  | 4B BE | 8B BE  | UTF8 | 见下 | 32B 可选 |
-+--------+------+-------+-------------+--------+-------+--------+------+------+----------+
-  0xD1 0x4C  0x03   bit0=加密 bit1=带HMAC
-```
+1. 两台手机装同一个 APK，首次启动按引导给蓝牙（附近设备）权限。
+2. 打开「通知使用权」和「允许发送通知」。
+3. 按「省电设置」卡片里对应 ROM 的步骤，放行后台和自启动。
+4. 一台点「监听」，另一台在已配对设备里选中它点「连接」。
+5. 随便发条通知看另一台有没有镜像；再把两台熄屏放一会儿各发一条，保活配没配好基本这一下就能看出来。
 
-- 「长度前缀 + path 路由」设计：新增功能只加新 path，帧头不变
-- 读循环处理半包/粘包；帧头非法直接断开重连，不尝试恢复
-- **协议 V3（C 档加固，V2 硬切不互通）**：`/hello` 明文携带 deviceId、会话 nonce、临时 ECDH 公钥 `eph`、长期身份公钥 `idPub` 与身份签名 `sig`；双方验签 + TOFU 绑定身份公钥后，以 P-256 ECDH 共享秘密和握手摘要经 HKDF-SHA256 派生 `hmacKey`（帧尾 HMAC）与 `aeadKey`（载荷加密）。此后所有业务帧 body 用 AES-256-GCM 加密（IV = `seq‖nonce`，AAD = 帧头 22B + path，密文后附 16B tag）并带 HMAC；未加密 / 未认证帧直接断链。单帧上限保持 16MB；每会话临时密钥提供前向保密
-
-### 连接模型
-
-一端点「监听」（RFCOMM Server），另一端从已配对设备列表点「连接」（Client）。角色固定在 `listen()/connect()` 时，重连不换边。连接后走 `/hello` 握手，之后按 path 分发到通知/媒体各处理器。
-
-## 权限说明
-
-| 权限 | 用途 | 授权方式 |
-| --- | --- | --- |
-| BLUETOOTH_SCAN / BLUETOOTH_CONNECT | 建立链路（Android 12+ 运行时权限） | 首启引导页弹窗 |
-| 通知使用权（NotificationListener） | 读取本机通知用于镜像 | 系统设置手动开启 |
-| POST_NOTIFICATIONS | 渲染对端镜像通知 | 运行时弹窗 |
-| 前台服务（connectedDevice） | 熄屏保持链路 | 声明即用 |
-| 忽略电池优化 / 自启动 | 保活 | 系统设置，App 引导跳转 |
-| MODIFY_AUDIO_SETTINGS / VIBRATE | 音量调节、到达震动 | 安装时普通权限 |
-
-Android 11+ 包可见性（`<queries>`）仅声明厂商安全中心包名与 MAIN/LAUNCHER intent，未申请 `QUERY_ALL_PACKAGES`。
-
-## 系统要求
-
-- 双端均为 Android 8.0+（minSdk 26），targetSdk 37
-- **两端必须安装同一构建**：通信协议为 V3（V2 硬切不互通），版本不一致会握手失败并反复重连
-- 当前分发为 debug 签名，安装需允许未知来源
-
-### 已实测机型
+实测比较多的两台机器：
 
 | 机型 | ROM | 角色 |
 | --- | --- | --- |
 | Xiaomi 17 Max | HyperOS 3 | 主力机 |
 | Redmi Note 12 Turbo（marble） | ColorOS 17 移植包 | 备用机 |
 
-Flyme、OriginOS、HarmonyOS、MagicOS、One UI、myui（联想摩托罗拉）仅有代码分支与引导文案，待外部测试者回报（回报方式见各版本「测试说明」）。
+Flyme、OriginOS、HarmonyOS、MagicOS、One UI 和 myui 目前只有 ROM 识别和引导文案，没有长期拿真机跑过。手头有这些机器的话，设置页「兼容性自检」里复制一份报告发我就行。
 
 ## 构建
 
-- JDK 17+（Android Studio 自带 JBR 即可），Gradle 9.6 + AGP 9.5.3 + Kotlin 2.2.10 + Compose BOM 2026.12.00
-- 依赖仅 AndroidX / Compose 与 `:core-proto` 本地模块，无任何第三方 SDK
+JDK 17 以上（Android Studio 自带的 JBR 就行），Gradle 9.6、AGP 9.5.3、Kotlin 2.2.10、Compose BOM 2026.12.00。依赖只有 AndroidX、Compose 和本地的 `:core-proto` 模块，没有第三方 SDK。协议层是纯 Kotlin/JVM，不依赖 Android，可以单独跑测试。
 
 ```bash
-./gradlew assembleDebug     # Windows 下 gradlew.bat assembleDebug
-./gradlew :core-proto:test  # 协议层单元测试
+./gradlew assembleDebug      # Windows 上用 gradlew.bat
+./gradlew :core-proto:test
 ```
 
-产物：`app/build/outputs/apk/debug/app-debug.apk`
+产物在 `app/build/outputs/apk/debug/app-debug.apk`。
 
-## 快速上手
+## 已知问题
 
-1. 两台手机安装同一个 APK，首次启动按引导授权蓝牙（附近设备）权限
-2. App 内开启「通知使用权」与「允许发送通知」
-3. 按「省电设置」卡片提示完成电池优化豁免与自启动（保活关键）
-4. A 机点「监听」，B 机选中 A 机点「连接」，出现「握手完成」即可
-5. A 机触发一条通知，验证 B 机是否镜像；熄屏静置再测一次是保活最关键项
+- 监听器「授权还在、系统没绑定」这种假在线，在 Flyme / OriginOS 上仍然要靠放行自启动和 60 秒后台重绑兜底，不保证每次都能自己恢复。
+- V3 握手窗口里的第一帧电量上报会丢，第一次打开主页可能显示「等待对端上报」，点一下「刷新对端」就回来了。
+- 分发包是 debug 签名，只用于测试分发，没有上任何应用商店。
 
-## 已知限制
+许可证是 GPL-3.0，见 [LICENSE](LICENSE)。
 
-- 链路安全现状（协议 V3）：身份准入 = 信任列表 + TOFU 身份公钥绑定（AndroidKeyStore 托管的 P-256 长期密钥）+ `/hello` 身份签名；密钥协商 = 每会话临时 P-256 ECDH + HKDF-SHA256；业务帧 = AES-256-GCM 载荷加密 + 帧尾 HMAC + seq / nonce 防重放（K-01 / K-02 / K-05 / K-06 / K-14 已收口）。残余边界：`/hello` 本身仍明文（链路旁观者可见 deviceId、身份公钥、临时公钥与签名，看不到业务内容）；首次配对仍为 TOFU（不提供扫码等带外指纹核对）；清除应用数据 / 卸载重装会丢失 Keystore 身份密钥，需在本机首页点「解除绑定」后重新配对；对端设备本身失守不在威胁模型内
-- 通知监听器「假在线」（显示开启但实际不回调）已有真活判据（`activeNotifications` 探针 + 最近收通知时间戳），但「授权在、系统未绑定」在 Flyme / OriginOS 上仍要靠 ROM 放行自启动 + 后台 60s 巡检重绑兜底
-- 分发包为 debug 签名，仅用于测试分发---
+---
 
 <a id="english"></a>
 
 # DualLink (English)
 
-Android-to-Android Bluetooth bridge: two Android phones establish an always-on peer-to-peer channel over Classic Bluetooth RFCOMM, focused on **notification mirroring** and **music control**. No cloud, no accounts, no local network required; the app does not declare the `INTERNET` permission.
+Two Android phones keep a long-lived Classic Bluetooth (RFCOMM) link between them: one mirrors its notifications to the other, and you can control music playback on the other phone from either side. No server, no account, no shared Wi-Fi, no `INTERNET` permission — traffic only goes directly between the two devices.
 
-- Current version: `1.1-RC2` (versionCode 12); see [CHANGES.md](CHANGES.md) for the iteration log
-- Language / framework: Kotlin + Jetpack Compose (Material 3), no third-party SDKs
-- License: GPL-3.0 (see [LICENSE](LICENSE))
+Still in RC. Grab the latest APK from [Releases](https://github.com/MHANSERC/DualLink/releases); the current build is `1.1-RC2` (versionCode 12), and per-release notes live in [CHANGES.md](CHANGES.md).
 
-## Feature status
+## What it does
 
-### Implemented
+- **Notification mirroring**: notifications from the other phone show up here with title, text, source app icon and chat avatar badge. Dismissing one on this side removes it on the other. You can limit the direction (primary → backup, backup → primary, both ways, or custom), or pick only certain apps to mirror (off by default, meaning everything is mirrored).
+- **Music control**: see what the other phone is playing and control play / pause / previous / next, drag the volume slider or nudge volume by ±1 step. Playback status shows up in HyperOS Super Island / ColorOS Fluid Cloud through standard media notifications — no vendor-private APIs.
+- **Clipboard sync**: send text captured from a Quick Settings tile, a notification button or a transparent activity; the receiver writes it straight to its clipboard by default, and you can switch that to confirm-first in settings.
+- **Modules**: managed under the bottom "Modules" tab, each with its own toggle and settings.
+  - Battery dashboard / low-battery alert: shows both phones' battery level and charging state on the home screen, pings the other phone when yours is low.
+  - Lost-phone alarm: after a Bluetooth disconnect it waits a short cool-down, then rings / vibrates / posts a notification — you pick which.
+  - Auto-mute when near: while both phones are connected, notifications that would be mirrored stay silent and still on this phone, leaving the alerting to the other phone. Off by default.
+  - Find phone: one tap makes the other phone ring on the alarm stream, vibrate continuously and post a notification with a "Stop ringing" button; it is audible even when silenced, and stops after at most 120 seconds.
+  - Art skin: an optional visual skin — glowing status dot / primary buttons, a soft edge animation while charging, and so on.
+- **Other bits**: a 5-step first-run wizard (role → Bluetooth permissions → pairing/connection → notification access → battery/background); home cards can be reordered by long-press and drag in Settings; ROM detection for ColorOS / HyperOS / OriginOS / Flyme / HarmonyOS / MagicOS / One UI / myui (Lenovo Motorola) / AOSP with per-ROM keep-alive steps and intents; a compatibility self-check that copies a diagnostic report to the clipboard; a pinned repository link at the top of Settings.
 
-| Feature | Description |
-| --- | --- |
-| Primary / backup roles | Chosen in-app, changeable at any time; independent of the transport listen/connect role |
-| Notification mirroring | Title / text / package name / time mirrored to the peer; direction presets (primary → backup / backup → primary / bidirectional / custom) |
-| Notification dismissal sync | Dismissing on one phone removes the mirror on the other |
-| Message sync whitelist | Choose which apps' notifications are mirrored; off by default (behaves like older versions when off) |
-| Music control | Remote play / pause / previous / next / volume, plus a peer mini player; supports "±1 step" fine tuning and peer playback status in the island (HyperOS Super Island / ColorOS Fluid Cloud via standard media notifications, no vendor-private channels) |
-| Clipboard sync | Built-in module: the sender captures text via Quick Settings tile / notification button / transparent activity; the receiver writes it to the clipboard on arrival by default (no content blocking; credential filter is off by default), with cross-ROM read-back verification fallback |
-| Modules page | Bottom "Modules" tab manages built-in modules (battery dashboard / low-battery alert / clipboard sync / auto-mute when near / lost-phone alarm / find phone / art skin); each can be toggled separately, settings persist per module in KV storage |
-| Battery dashboard & low-battery alert | Home card shows both phones' battery level and charging state; low battery automatically alerts the peer (#17) |
-| Lost-phone alarm | Alarm after a cool-down once disconnected (ring / vibrate / notification selectable); RSSI is unavailable while connected, so it falls back to disconnect detection (#20) |
-| Find phone | Built-in module: one tap makes the peer ring loudly on the alarm channel + vibrate repeatedly + post a high-priority notification, audible even when silenced; unaffected by roles / notification mirroring switches; stoppable from the notification or the sender, auto-stops after at most 120 s (#18) |
-| Art skin (energy) | Toggleable visual skin: glowing status dot / primary button, soft edge glow animation while charging (play/pause no longer pulse with playback); turning it off restores the original UI |
-| Launcher icon background | Two launcher icons — dark background (default) and white background — switchable in Settings → Launcher icon (local preference, not synced; some launchers may need a trip back to the home screen to refresh) |
-| Mirror arrival haptics | Vibrates locally when a mirrored notification arrives (some ROMs swallow channel vibration; the app provides a fallback) |
-| Auto-mute when near | While the two phones are Bluetooth-connected, notifications that would be mirrored stay silent and vibration-free locally (system notification effects suppressed), leaving the peer to alert; module off by default |
-| ROM detection & keep-alive guidance | Weighted scoring recognizes ColorOS / HyperOS / OriginOS / Flyme / HarmonyOS / MagicOS / One UI / myui (Lenovo Motorola) / AOSP, with per-ROM background-permission steps and deep-link navigation |
-| Compatibility self-check | Generates a four-section text report (device / permissions / link / diagnostics advice) with one-tap copy for feedback |
-| 5-step onboarding | Choose role → Bluetooth permissions → Pair & connect → Notification access (plus notification posting) → Battery & background, all in one wizard; re-entry lands on the first unfinished step |
-| Home editing | Long-press and drag on the Settings page to reorder the 5 home cards (lift on drag, settle animation on release); order is stored locally only; message sync apps merged into the notification mirroring card |
-| Project link | A fixed card at the top of Settings shows the source/update repository (`https://github.com/MHANSERC/DualLink`) with one-tap open in browser or copy link |
-| Link reliability | Heartbeat liveness, auto-reconnect on disconnect (keeping the original role), foreground service single-writer sending; heartbeat probe only reports RTT measurable on the same clock |
-| Notification listener self-healing | When "access granted but not bound by the system", a background check runs every 60 s and calls `requestRebind`; home shows retry count and offers "allow auto-start" after 3 consecutive failures (v1.1-beta7) |
-| Listener true-liveness check | Access bit ≠ actually receiving notifications: uses an `activeNotifications` probe + last-notification timestamp to distinguish online / fake-online / long-idle (v1.1-beta8) |
-| Notification reconciliation | Mirrors and dismissals created while disconnected are reconciled by ledger diff after reconnect — no duplicates, no wrongful removals; when either side's ledger is empty, R7 keeps already-shown mirrors |
-| Peer binding identity | The binding card shows the bound peer's device name, so a replaced backup phone is still identifiable; unbinding clears the record too |
-| Log & screenshot privacy | Log panel / logcat and home status lines show only the first 6 chars of deviceId; Bluetooth MAC keeps only the OUI prefix |
+## Keeping it alive
 
-### Keep-alive measures (stay connected with screen off)
+Background killing is the usual pain on Chinese OEM ROMs. DualLink holds the link in a `connectedDevice` foreground service, starts on boot, and walks you through ignoring battery optimization and allowing background/auto-start for your ROM. If the notification listener loses its system binding while the permission is still granted, a background check tries to rebind every 60 seconds; a connection probe plus the last-notification timestamp are used to tell whether the listener is actually alive or just pretending to be. Settings lists the steps for the detected ROM and offers jump buttons where an intent works.
 
-1. `connectedDevice` foreground service (`LinkService`) holds the link
-2. CompanionDeviceManager association (`DualLinkCompanionService`) promotes the process to perceptible when the peer is nearby
-3. Boot auto-start (`BootReceiver`, listens only to system-protected broadcasts)
-4. Request battery-optimization exemption + per-ROM security-center guidance
+## Not planned
 
-### Reserved in protocol, not yet implemented
+- File/image transfer, OTP or SMS reading, clipboard reading via accessibility services, app hand-off. Most are already covered by vendor interconnects; the rest ask for too many permissions.
+- Cloud relay and accounts are out of scope.
+- `/poke` has a reserved path in the protocol but no implementation yet.
 
-`/poke` is defined at the protocol layer but not yet implemented in the app.
+## Protocol and security
 
-### Explicitly out of scope
+The link is a custom framed protocol over Classic Bluetooth RFCOMM: length prefix plus path routing, so new features just add new paths. The current protocol is V3:
 
-File transfer (covered by vendor interconnects), cloud relay and accounts, accessibility-based clipboard reading.
+- Each device keeps a P-256 identity key in AndroidKeyStore; the private key never leaves secure hardware. First connection is TOFU — the peer's public key is pinned to its deviceId, and a mismatch rejects the connection later.
+- `/hello` carries an identity signature and is only accepted after verification. Every connection generates fresh ephemeral ECDH keys and derives that session's HMAC key and AES key with HKDF-SHA256.
+- Business frames are encrypted with AES-256-GCM, with a frame-tail HMAC and seq/nonce replay protection; unencrypted or unauthenticated frames drop the link.
 
-## Architecture
+Boundaries worth knowing: `/hello` itself is still plaintext, so an observer on the link can see deviceId, public keys and the signature, but not notification or media content. First pairing is TOFU (no QR-code style out-of-band check). Clearing app data, reinstalling or flashing loses the Keystore identity key — tap "Unbind" on the home screen and pair again. V3 does not talk to V2, so both phones must run the same build.
 
-```
-├── app            UI (Compose) + link + notifications + media + ROM adaptation
-│   ├── link/      LinkService (foreground service), LinkSession (RFCOMM session), LinkHub (frame routing), BootReceiver
-│   ├── security/  IdentityKeyStore (AndroidKeyStore long-term identity key, protocol V3)
-│   ├── notif/     NotifListenerService (receive), NotifRenderer (send), NotifHaptics
-│   ├── media/     MediaBridge (MediaSession control and state)
-│   ├── rom/       RomGuide (ROM detection & keep-alive guidance), NearbyPermGuide (nearby-device permission guide)
-│   ├── diag/      CompatReport (compatibility self-check)
-│   ├── prefs/     Prefs (SharedPreferences wrapper)
-│   └── ui/        Main UI, message-sync whitelist page, onboarding permission wizard
-└── core-proto     Pure Kotlin/JVM protocol layer, no Android dependencies
-    └── FrameCodec / FrameHmac / HandshakeCrypto / IdentityKey / JsonFlat / NotifPayload / MediaPayload / Paths
-```
+The log panel, logcat and home status lines only show the first 6 characters of deviceId, and Bluetooth MACs keep only the first three octets.
 
-### On-wire frame format (`core-proto`)
+## Install and use
 
-```
-+--------+------+-------+-------------+--------+-------+--------+------+------------+----------+
-| magic  | ver  | flags | len (4B BE) | pathL  | seq   | nonce  | path | body       | hmac     |
-| 2B     | 1B   | 1B    |             | 2B BE  | 4B BE | 8B BE  | UTF8 | see below  | 32B opt. |
-+--------+------+-------+-------------+--------+-------+--------+------+------------+----------+
-  0xD1 0x4C  0x03   bit0=encrypted bit1=with HMAC
-```
+Both phones need Android 8.0+ (minSdk 26, targetSdk 37) and the same build. Packages are debug-signed for now, so allow unknown sources; in-place updates keep your settings.
 
-- "Length prefix + path routing": new features only add new paths; the frame header stays unchanged
-- The read loop handles partial/sticky packets; an invalid header drops the connection for reconnect instead of trying to recover
-- **Protocol V3 (C-tier hardening, hard cut from V2, not interoperable)**: `/hello` carries deviceId, session nonce, ephemeral ECDH public key `eph`, long-term identity public key `idPub`, and identity signature `sig` in plaintext; after both sides verify signatures + TOFU-bind the identity key, the P-256 ECDH shared secret and handshake transcript are passed through HKDF-SHA256 to derive `hmacKey` (frame-trailer HMAC) and `aeadKey` (payload encryption). All subsequent business-frame bodies are encrypted with AES-256-GCM (IV = `seq‖nonce`, AAD = 22-byte header + path, 16-byte tag appended) and authenticated with HMAC; unencrypted / unauthenticated frames drop the link. The single-frame limit stays 16 MB; per-session ephemeral keys provide forward secrecy
+1. Install the same APK on both phones; on first launch follow the wizard for Bluetooth (nearby devices) permission.
+2. Grant "Notification access" and "Allow notifications".
+3. Follow the "Battery settings" card for your ROM to allow background activity and auto-start.
+4. Tap "Listen" on one phone, then select it under paired devices and tap "Connect" on the other.
+5. Send a test notification and check that it mirrors; then turn both screens off for a while and send another — that usually tells you whether keep-alive is set up properly.
 
-### Connection model
-
-One endpoint "listens" (RFCOMM server); the other picks a paired device and taps "Connect" (client). Roles are fixed at `listen()/connect()` and do not swap on reconnect. After connecting, `/hello` performs the handshake, then frames are dispatched by path to notification/media handlers.
-
-## Permissions
-
-| Permission | Purpose | How it is granted |
-| --- | --- | --- |
-| BLUETOOTH_SCAN / BLUETOOTH_CONNECT | Establish the link (Android 12+ runtime permissions) | Onboarding prompt |
-| Notification access (NotificationListener) | Read local notifications for mirroring | Manual toggle in system settings |
-| POST_NOTIFICATIONS | Render peer-mirrored notifications | Runtime prompt |
-| Foreground service (connectedDevice) | Keep the link alive with screen off | Declared only |
-| Ignore battery optimization / auto-start | Keep-alive | System settings, guided by the app |
-| MODIFY_AUDIO_SETTINGS / VIBRATE | Volume adjustment, arrival haptics | Normal install-time permissions |
-
-On Android 11+, package visibility (`<queries>`) only declares vendor security-center package names and MAIN/LAUNCHER intents; `QUERY_ALL_PACKAGES` is not requested.
-
-## System requirements
-
-- Both phones on Android 8.0+ (minSdk 26), targetSdk 37
-- **Both ends must run the same build**: the protocol is V3 (hard cut from V2, not interoperable); mismatched versions fail the handshake and reconnect repeatedly
-- Current distribution is debug-signed; allow unknown sources to install
-
-### Tested devices
+Phones tested most:
 
 | Device | ROM | Role |
 | --- | --- | --- |
 | Xiaomi 17 Max | HyperOS 3 | Primary |
 | Redmi Note 12 Turbo (marble) | ColorOS 17 port | Backup |
 
-Flyme, OriginOS, HarmonyOS, MagicOS, One UI and myui (Lenovo Motorola) currently have code branches and guidance text only, awaiting external test feedback (see each version's test notes for how to report back).
+Flyme, OriginOS, HarmonyOS, MagicOS, One UI and myui only have ROM detection and guidance text right now — none have been run on real hardware for long. If you have one of those phones, copy a report from "Compatibility self-check" in Settings and send it over.
 
 ## Build
 
-- JDK 17+ (Android Studio's bundled JBR works), Gradle 9.6 + AGP 9.5.3 + Kotlin 2.2.10 + Compose BOM 2026.12.00
-- Dependencies are AndroidX / Compose only plus the local `:core-proto` module; no third-party SDKs
+JDK 17+ (Android Studio's bundled JBR is fine), Gradle 9.6, AGP 9.5.3, Kotlin 2.2.10, Compose BOM 2026.12.00. Dependencies are AndroidX, Compose and the local `:core-proto` module — no third-party SDKs. The protocol layer is pure Kotlin/JVM with no Android dependency, so it can be tested on its own.
 
 ```bash
-./gradlew assembleDebug     # on Windows: gradlew.bat assembleDebug
-./gradlew :core-proto:test  # protocol-layer unit tests
+./gradlew assembleDebug      # gradlew.bat on Windows
+./gradlew :core-proto:test
 ```
 
-Output: `app/build/outputs/apk/debug/app-debug.apk`
+Output: `app/build/outputs/apk/debug/app-debug.apk`.
 
-## Quick start
+## Known issues
 
-1. Install the same APK on both phones; on first launch follow the onboarding to grant Bluetooth (nearby devices) permission
-2. Enable "Notification access" and "Allow posting notifications" in the app
-3. Complete battery-optimization exemption and auto-start as prompted on the "Power saving" card (critical for keep-alive)
-4. Tap "Listen" on phone A; on phone B select phone A and tap "Connect"; wait for "Handshake complete"
-5. Trigger a notification on phone A and check whether it is mirrored on phone B; then retest with the screen off — this is the most important keep-alive check
+- On Flyme / OriginOS, "permission granted but system not bound" still relies on allowing auto-start and the 60-second background rebind loop; recovery is not guaranteed.
+- The first battery report inside the V3 handshake window gets dropped, so the home screen may say "waiting for peer" once — tap "Refresh peer" and it comes back.
+- Packages are debug-signed and only meant for testing; not on any app store.
 
-## Known limitations
-
-- Link security status (protocol V3): admission = trust list + TOFU identity-key binding (P-256 long-term key protected by AndroidKeyStore) + `/hello` identity signature; key agreement = per-session ephemeral P-256 ECDH + HKDF-SHA256; business frames = AES-256-GCM payload encryption + frame-trailer HMAC + seq / nonce replay protection (K-01 / K-02 / K-05 / K-06 / K-14 closed). Residual boundaries: `/hello` itself is still plaintext (a link observer sees deviceId, identity public key, ephemeral public key and signature, but not business content); first pairing is still TOFU (no out-of-band fingerprint verification such as QR codes); clearing app data / reinstalling loses the Keystore identity key, requiring "Unbind" on this phone's home screen before re-pairing; a compromised peer device is outside the threat model
-- The "fake online" notification listener (access shown enabled but no callbacks) now has a true-liveness check (`activeNotifications` probe + last-notification timestamp), but "access granted, not system-bound" on Flyme / OriginOS still relies on ROM auto-start allowances + a 60 s background rebind loop
-- Distribution packages are debug-signed and intended for test distribution only
+Licensed under GPL-3.0 — see [LICENSE](LICENSE).
