@@ -16,6 +16,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -132,6 +133,7 @@ import kotlin.math.exp
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import com.duallink.app.diag.CompatReport
+import com.duallink.app.launcher.LauncherIcon
 import com.duallink.app.link.LinkHub
 import com.duallink.app.link.LinkService
 import com.duallink.app.link.LinkState
@@ -160,6 +162,7 @@ import com.duallink.app.prefs.Prefs.trustedPeerIds
 import com.duallink.app.prefs.Prefs.peerNames
 import com.duallink.app.prefs.Prefs.notifWhitelist
 import com.duallink.app.prefs.Prefs.notifWhitelistEnabled
+import com.duallink.app.prefs.Prefs.launcherIconLight
 import com.duallink.app.prefs.Prefs.primaryControlsSecondary
 import com.duallink.app.prefs.Prefs.primaryToSecondary
 import com.duallink.app.prefs.Prefs.role
@@ -248,6 +251,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         LinkHub.init(this)
+        // 桌面图标底色：把系统里的 alias 状态与本地偏好对齐（恢复备份 / 覆盖安装后也能自愈）
+        LauncherIcon.syncFromPrefs(this)
         // 美术模块的开关在盘上（模块注册表 + Prefs），这里读一次变成可观察状态，
         // 之后用户在模块页拨开关会经 ArtModule 回调实时推过来。必须排在 LinkHub.init 之后：
         // 注册表里的内置模块是那时才登记的。
@@ -2080,6 +2085,29 @@ private fun SettingsPane(
     onHomeOrderChange: (List<HomeCard>) -> Unit,
 ) {
     val ctx = LocalContext.current
+    // 桌面图标底色：本机偏好（不同步对端）。点击切换时由 LauncherIcon 启停 activity-alias，
+    // 成功才更新这里与磁盘；失败给出提示并保持原值。
+    var launcherLight by remember { mutableStateOf(ctx.launcherIconLight) }
+    val pickLauncherIcon: (Boolean) -> Unit = { light ->
+        if (light != launcherLight) {
+            if (LauncherIcon.switchTo(ctx, light)) {
+                launcherLight = light
+                LinkHub.log("🎨 桌面图标已切换为${if (light) "白色底" else "深色底"}")
+                Toast.makeText(
+                    ctx.applicationContext,
+                    "已切换，返回桌面查看新图标",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            } else {
+                LinkHub.log("⚠️ 桌面图标切换失败（系统拒绝修改组件状态）")
+                Toast.makeText(
+                    ctx.applicationContext,
+                    "切换失败，请稍后再试",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
+    }
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -2140,6 +2168,46 @@ private fun SettingsPane(
                         )
                         Spacer(Modifier.width(4.dp))
                         Text("复制链接")
+                    }
+                }
+            }
+        }
+        item {
+            // ---------------- 桌面图标（深色底 / 白色底，本机偏好）----------------
+            Spacer(Modifier.height(Spacing.gap))
+            SectionCard(
+                title = "桌面图标",
+                subtitle = "深色底 / 白色底，只影响本机桌面图标",
+                icon = rememberVectorPainter(Icons.Filled.Home),
+                trailing = { StatusTag(if (launcherLight) "白色底" else "深色底") },
+            ) {
+                Text(
+                    "切换后返回桌面查看；部分桌面可能需要几秒才刷新图标，若没变可返回桌面再进一次。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (launcherLight) {
+                        OutlinedButton(
+                            onClick = { pickLauncherIcon(false) },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("深色底") }
+                        Button(
+                            onClick = { pickLauncherIcon(true) },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("白色底") }
+                    } else {
+                        Button(
+                            onClick = { pickLauncherIcon(false) },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("深色底") }
+                        OutlinedButton(
+                            onClick = { pickLauncherIcon(true) },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("白色底") }
                     }
                 }
             }

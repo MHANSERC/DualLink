@@ -83,13 +83,41 @@
             android:exported="true"
             android:label="@string/app_name"
             android:theme="@style/Theme.DualLink"
-            android:windowSoftInputMode="adjustResize">
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- 桌面图标底色切换（2026-12-22）：入口从 MainActivity 挪到两个 activity-alias，
+             分别挂深色底 / 白色底两套 adaptive icon。切换由 设置 → 桌面图标 调
+             LauncherIcon（PackageManager.setComponentEnabledSetting）启停 alias 完成；
+             任何时刻只启用其中一个，默认启用深色底 LauncherDark。 -->
+        <activity-alias
+            android:name=".LauncherDark"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_round"
+            android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
 
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherLight"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_light"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_round_light"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
 
         <!-- 链路持有者：前台服务，保证熄屏后进程不被回收 -->
         <service

@@ -26,6 +26,7 @@ Android 双机蓝牙互通：两台安卓手机通过经典蓝牙 RFCOMM 建立�
 | 防丢报警 | 断连后冷静期再报警（响铃 / 震动 / 通知可选），连接态拿不到 RSSI，按断连兜底（#20） |
 | 找手机 | 模块化内置模块：点一下让对端以闹钟通道强响铃 + 循环震动 + 高优先级通知，静音也能听到；不受角色 / 通知镜像开关影响；通知栏或发起端可停止，最长 120 秒自动停（#18） |
 | 美术皮肤（energy） | 可整体开关的视觉皮肤：状态圆点 / 主按钮发光、充电时边线柔光律动（播放/暂停键不再随播放起律动灯光），关掉即回原界面 |
+| 桌面图标底色 | 深色底 / 白色底两套启动图标，设置页「桌面图标」里随时切换（本机偏好，不同步对端；部分桌面可能需返回桌面后刷新） |
 | 镜像到达震动 | 通知到达时本机主动震一下（渠道震动在部分 ROM 被吞，由 App 兜底） |
 | 靠近自动静音 | 两机蓝牙已连接时，本机对会镜像的通知不响铃、不震动（系统通知音效抑制），由对端负责提醒；模块开关默认关闭 |
 | ROM 识别与保活引导 | 加权打分识别 ColorOS / HyperOS / OriginOS / Flyme / HarmonyOS / MagicOS / One UI / myui（联想摩托罗拉）/ AOSP，逐 ROM 给出后台权限设置路径并支持深链跳转 |
@@ -170,6 +171,7 @@ Android-to-Android Bluetooth bridge: two Android phones establish an always-on p
 | Lost-phone alarm | Alarm after a cool-down once disconnected (ring / vibrate / notification selectable); RSSI is unavailable while connected, so it falls back to disconnect detection (#20) |
 | Find phone | Built-in module: one tap makes the peer ring loudly on the alarm channel + vibrate repeatedly + post a high-priority notification, audible even when silenced; unaffected by roles / notification mirroring switches; stoppable from the notification or the sender, auto-stops after at most 120 s (#18) |
 | Art skin (energy) | Toggleable visual skin: glowing status dot / primary button, soft edge glow animation while charging (play/pause no longer pulse with playback); turning it off restores the original UI |
+| Launcher icon background | Two launcher icons — dark background (default) and white background — switchable in Settings → Launcher icon (local preference, not synced; some launchers may need a trip back to the home screen to refresh) |
 | Mirror arrival haptics | Vibrates locally when a mirrored notification arrives (some ROMs swallow channel vibration; the app provides a fallback) |
 | Auto-mute when near | While the two phones are Bluetooth-connected, notifications that would be mirrored stay silent and vibration-free locally (system notification effects suppressed), leaving the peer to alert; module off by default |
 | ROM detection & keep-alive guidance | Weighted scoring recognizes ColorOS / HyperOS / OriginOS / Flyme / HarmonyOS / MagicOS / One UI / myui (Lenovo Motorola) / AOSP, with per-ROM background-permission steps and deep-link navigation |

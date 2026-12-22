@@ -2248,3 +2248,20 @@ batterystats 评估里 CPU 侧还有两处可削：① `MediaBridge.watchVolume`
 
 - `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest` BUILD SUCCESSFUL（新增 7 例全过，既有单测全过）。
 - 真机待验证：连接后观察日志「空闲 15s，发送心跳 ping / 心跳正常，RTT xxms」仍按约 15s 周期出现；断链检测（对端强杀 / 关蓝牙）仍在心跳超时约 8s 后触发重连。
+
+## 未发布（桌面图标支持深色底 / 白色底两套，设置页可切换，2026-12-22）
+
+### 改动
+
+- 新增白色底图标资源：`drawable/ic_launcher_background_light.xml`（纯白 `#FFFFFF` 108dp 矢量底）、`mipmap-anydpi/ic_launcher_light.xml` 与 `ic_launcher_round_light.xml`（复用现有 `ic_launcher_foreground` PNG 前景，自适应图标）；深色底沿用现有 `ic_launcher`。
+- `AndroidManifest.xml`：桌面入口从 `MainActivity` 的 LAUNCHER intent-filter 改为两个 `activity-alias`（`.LauncherDark` 默认启用、`.LauncherLight` 默认禁用，均 MAIN/LAUNCHER + 对应 icon / roundIcon，targetActivity 均为 `.MainActivity`）。`MainActivity` 本身保留 `exported=true` 与原有属性。
+- 新增 `launcher/LauncherIcon.kt`：`apply(ctx, light)` 先启用目标 alias、再禁用另一个（`DONT_KILL_APP`，不杀页面与前台服务），已是目标状态不重复调用；`switchTo` 成功后才落盘偏好；`syncFromPrefs` 启动时对齐系统状态与偏好（恢复备份 / 覆盖安装自愈）；纯逻辑 `isComponentOn` / `variantOf` 可单测。
+- `prefs/Prefs.kt`：新增 `Context.launcherIconLight`（键 `launcher_icon_light`，默认 false = 深色底，本机外观偏好不同步对端）。
+- `MainActivity.kt`：`onCreate` 调 `LauncherIcon.syncFromPrefs(this)`；设置页在「主页编辑」上方新增「桌面图标」卡片（深色底 / 白色底两按钮，当前项高亮，切换成功 Toast + 日志，失败提示并保持原状态）。
+- 新增 `LauncherIconTest` 5 例（DEFAULT 跟随默认、ENABLED/DISABLED 系列、两 alias 组合与异常同开同关）。
+- 未改协议、依赖、版本号；`README.md` 功能表补一行。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest` BUILD SUCCESSFUL（5/5 新增用例全过）。
+- 真机 `2edfbb59`（ColorOS 17 移植包）：安装后默认 `resolve-activity LAUNCHER` = `.LauncherDark`；设置页点「白色底」→ 偏好 `launcher_icon_light=true`、`resolve-activity` = `.LauncherLight`、应用未被杀死（仍在前台），返回桌面截图确认图标变为白底；再点「深色底」→ 解析回 `.LauncherDark`，再点「白色底」→ `.LauncherLight`（双向切换通过，当前留在白色底）。
