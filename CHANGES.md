@@ -2336,3 +2336,38 @@ batterystats 评估里 CPU 侧还有两处可削：① `MediaBridge.watchVolume`
 - `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :core-proto:test assembleRelease`：BUILD SUCCESSFUL。
 - `apksigner verify --print-certs` 通过，签名者 `CN=DualLink, OU=DualLink, O=DualLink, C=CN`；`aapt2 dump badging`：`versionCode='13' versionName='1.1-RC3'`。
 - 未改协议版本（仍为 V3，可与 v1.1-RC / RC2 互通）。
+
+## 未发布（剪贴板：模块详情页新增快捷设置磁贴引导，Android 13+ 一键添加，2026-12-23）
+
+### 需求
+
+剪贴板同步的主入口是快捷面板里的「同步剪贴板」磁贴，但系统不会主动把它摆到面板上，用户进编辑里翻找成本高；需要在使用入口边上给引导，并尽量一键完成。
+
+### 改动
+
+- 新增 `clip/ClipTileGuide.kt`（纯逻辑）：`LABEL = "同步剪贴板"`；`canOneTap()` 判定 API 33+；`resultMessage(code)` 把 `StatusBarManager.requestAddTileService` 的结果码（1 已存在 / 2 已添加 / 0 未添加 / 1000~1005 错误 / 未知）翻成用户能看懂的说明，未知值不误报成功并带原始码；`requestAdd(ctx, onResult)` 在前台页面调用系统接口（`ContextCompat.getMainExecutor`），取不到服务或抛异常返回 false。
+- 新增 `ui/ClipGuideCard.kt`：插在「模块 → 剪贴板同步」详情页（与找手机操作卡同位）；说明磁贴用途；Android 13+ 显示「一键添加到快捷设置」按钮并回显结果；所有版本给手动步骤（下拉面板 → 编辑 → 拖「同步剪贴板」进面板）；补一句常驻通知「发送剪贴板」按钮是备用入口。
+- `ui/ModuleDetailScreen.kt`：`module.id == ClipModule.MODULE_ID` 时渲染 `ClipGuideCard()`。
+- 未改 Manifest（`requestAddTileService` 无需新增权限）、协议、依赖与版本号。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest assembleDebug`：BUILD SUCCESSFUL；新增 `ClipTileGuideTest` 9 例全过。
+- 真机未测（写作时无设备在线）：一键添加系统弹窗、HyperOS / ColorOS 上的回调结果与手动步骤待真机确认。
+
+## 未发布（首次引导：通知使用权「受限设置」提示，2026-12-23）
+
+### 需求
+
+Android 13 及以上，直接装安装包（侧载）的应用开启「通知使用权」时开关会是灰的，系统提示受限设置；用户不知道要去应用详情右上角 ⋮ 里「允许受限的设置」。首次引导的通知使用权步骤要给出这个提示和入口。
+
+### 改动
+
+- `ui/OnboardingScreen.kt` `NotificationStep`：未开启通知使用权时，在原说明与按钮下方新增提示块——说明侧载限制（点 DualLink 弹出「系统已拒绝向此应用授予权限」，或开关变灰提示受限设置）、进应用详情右上角 ⋮ 放行「允许受限的设置 / 允许受限设置」、验证锁屏密码后回来重开；并提示菜单没出现时先在列表点一次 DualLink 触发拒绝提示；附「打开应用详情（右上角 ⋮）」按钮（`ACTION_APPLICATION_DETAILS_SETTINGS` + `package:` URI）。`NotificationStepPreview` 同步补参数。
+- `README.md`：中英安装步骤第 2 条补受限设置处理说明。
+- 未改 Manifest、协议、依赖与版本号。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest assembleDebug`：BUILD SUCCESSFUL。
+- 真机未测（写作时无设备在线）：受限提示弹窗、应用详情 ⋮ 入口位置待真机确认。
