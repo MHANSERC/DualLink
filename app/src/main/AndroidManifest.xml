@@ -60,6 +60,8 @@
         <package android:name="com.hihonor.android.launcher" />
         <!-- 国行 myui「手机管家」（联想摩托罗拉）：RomGuide 识别 2 分证据 + 后台设置深链入口 -->
         <package android:name="com.motorola.deviceguard" />
+        <!-- 红魔 / 努比亚 / 中兴「手机管家」（努比亚安全中心）：识别 2 分证据 + 手机管家入口 -->
+        <package android:name="cn.nubia.security2" />
         <!-- v1.1-beta5「消息同步应用」白名单：queryIntentActivities(MAIN + LAUNCHER) 拿本机
              可启动应用。Android 11+ 不声明这条 intent 可见性，查询直接返回空列表（不是报错，
              是空——容易被误判成"本机没有应用"）。不用 QUERY_ALL_PACKAGES，那个权限过宽。 -->

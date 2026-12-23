@@ -42,6 +42,8 @@ object RomGuide {
         FLYME("魅族（Flyme）", "Flyme"),
         ONE_UI("三星（One UI）", "One UI"),
         MYUI("联想摩托罗拉（myui / My UX）", "myui"),
+        REDMAGIC("红魔（RedMagic OS）", "RedMagic"),
+        NUBIA("努比亚 / 中兴（MyOS）", "MyOS"),
         AOSP("原生 Android", "AOSP"),
     }
 
@@ -91,6 +93,12 @@ object RomGuide {
         if (display.contains("SAMSUNG") || display.contains("ONEUI")) c(Rom.ONE_UI).hit(3, "系统串含 OneUI")
         // 摩托罗拉国行 myui / 联想 ZUI 系（moto 海外 My UX 的系统串通常不含 MyUX，靠厂商字段与手机管家兜底）
         if (display.contains("MYUI") || display.contains("ZUI")) c(Rom.MYUI).hit(3, "系统串含 myui/ZUI")
+        // 红魔 / 努比亚 / 中兴同属中兴系：红魔系统串先判，避免 RedMagic OS 同时含 MyOS 字样时并列
+        val looksRedMagic = display.contains("REDMAGIC") || display.contains("RED MAGIC") || vendor("redmagic")
+        if (looksRedMagic) c(Rom.REDMAGIC).hit(3, "系统串/厂商含 RedMagic")
+        if (display.contains("MYOS") || display.contains("NUBIA") || display.contains("MIFAVOR")) {
+            c(Rom.NUBIA).hit(3, "系统串含 MyOS/NUBIA/MIFAVOR")
+        }
 
         // ② 厂商安全中心包（2 分）：强证据，但刷机/移植会互相残留，不能独占判定
         if (has("com.meizu.safe")) c(Rom.FLYME).hit(2, "com.meizu.safe")
@@ -106,6 +114,11 @@ object RomGuide {
         // 国行 myui 的「手机管家」（Device shield / PrcSecurityCenter），权限管理、后台运行、应用自启都绑在它上面；
         // 海外 My UX 固件没有这个包，所以只能作 2 分证据，不能独占判定。
         if (has("com.motorola.deviceguard")) c(Rom.MYUI).hit(2, "com.motorola.deviceguard")
+        // 中兴系手机管家（努比亚安全中心）：红魔与努比亚都可能带，按系统串/厂商归到对应 ROM
+        if (has("cn.nubia.security2")) {
+            if (looksRedMagic) c(Rom.REDMAGIC).hit(2, "cn.nubia.security2")
+            else c(Rom.NUBIA).hit(2, "cn.nubia.security2")
+        }
 
         // ③ 厂商字段（1 分）：会被刷机改写/伪装，只作兜底
         if (vendor("meizu")) c(Rom.FLYME).hit(1, "厂商=$manu")
@@ -116,6 +129,8 @@ object RomGuide {
         if (vendor("huawei")) c(Rom.HARMONY).hit(1, "厂商=$manu")
         if (vendor("samsung")) c(Rom.ONE_UI).hit(1, "厂商=$manu")
         if (vendor("motorola", "lenovo", "zuk")) c(Rom.MYUI).hit(1, "厂商=$manu")
+        if (vendor("redmagic")) c(Rom.REDMAGIC).hit(1, "厂商=$manu")
+        if (vendor("nubia", "zte")) c(Rom.NUBIA).hit(1, "厂商=$manu")
 
         val fieldLine = "厂商=$manu/品牌=$brand，系统串=" + (Build.DISPLAY ?: "?")
         val best = cands.entries.maxByOrNull { it.value.score }
@@ -274,6 +289,25 @@ object RomGuide {
             intents = listOf(
                 // 手机管家的具体 Activity 名逐版本变化，只知道包名；用 launcher 入口启动主页再进「实用工具」最稳
                 launchable("com.motorola.deviceguard"),
+                appDetail(ctx),
+                ignoreBatteryPage(),
+            ),
+            evidence = evidence,
+        )
+
+        Rom.REDMAGIC, Rom.NUBIA -> Guide(
+            rom = rom,
+            steps = listOf(
+                "设置 → 应用 → 应用管理 → DualLink → 电池用量 / 耗电管理 → 电池优化 → 后台运行选「允许」（红魔 / 努比亚约 90 秒就会冻结后台进程，这一步最关键）",
+                "同一页把「自启动」也选「允许」，别留「自动」（更新 / 重启后容易被系统拦）",
+                "手机管家 → 权限管理 → 自启动管理 → 允许 DualLink 自启动",
+                "手机管家 → 电量节省 → 应用省电管理 → DualLink → 选「不管控」，并开启「后台清理保护」",
+                "设置 → 通知中心 → 通知管理 → DualLink → 允许通知、锁屏显示（重要程度建议「紧急」）",
+                "最近任务里下拉锁定 DualLink 卡片，避免一键清理带走",
+            ),
+            intents = listOf(
+                // 手机管家的具体 Activity 名未知，用桌面包名入口进主页再手动进「自启动管理 / 应用省电管理」
+                launchable("cn.nubia.security2"),
                 appDetail(ctx),
                 ignoreBatteryPage(),
             ),

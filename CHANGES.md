@@ -2371,3 +2371,25 @@ Android 13 及以上，直接装安装包（侧载）的应用开启「通知使
 
 - `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest assembleDebug`：BUILD SUCCESSFUL。
 - 真机未测（写作时无设备在线）：受限提示弹窗、应用详情 ⋮ 入口位置待真机确认。
+
+## 未发布（简单适配红魔 / 努比亚（RedMagic OS / MyOS），2026-12-23）
+
+### 需求
+
+之前只做到 One UI / myui 等，红魔（RedMagic OS）和努比亚 / 中兴（MyOS）没有 ROM 项，会落到 AOSP 通用回退；这两家同属中兴系且后台冻结激进（约 90 秒冻结进程），需要先给可用的识别与引导（未拿真机，先做简单适配）。
+
+### 改动
+
+- `rom/RomGuide.kt`：`Rom` 新增 `REDMAGIC("红魔（RedMagic OS）", "RedMagic")`、`NUBIA("努比亚 / 中兴（MyOS）", "MyOS")`。
+  - 加权识别：系统串含 `REDMAGIC` / `RED MAGIC` 或厂商 `redmagic` → 红魔（3 分，先于 Nubia 判定避免并列）；系统串含 `MYOS` / `NUBIA` / `MIFAVOR` → Nubia（3 分）；包 `cn.nubia.security2`（努比亚手机管家 / 安全中心，红魔与努比亚都可能带，按 `looksRedMagic` 归属，2 分）；厂商 `redmagic` / `nubia` / `zte`（1 分）。
+  - 两 ROM 共用 6 步引导：应用管理 → 电池用量 / 耗电管理 → 电池优化 → 后台运行「允许」（最关键）+ 自启动「允许」；手机管家 → 自启动管理；手机管家 → 电量节省 → 应用省电管理 → 「不管控」+ 后台清理保护；通知中心 → 通知管理与锁屏显示；最近任务下拉锁定。
+  - 深链候选：`launchable("cn.nubia.security2")`（手机管家主页，具体 Activity 名未知）、应用详情、忽略电池优化。
+- `rom/NearbyPermGuide.kt`：两 ROM 的附近设备权限路径（设置 → 应用 → 应用管理 → DualLink → 权限 → 附近的设备）；深链兜底补系统权限控制器。
+- `AndroidManifest.xml`：`<queries>` 增加 `cn.nubia.security2`（包可见性，识别与启动手机管家依赖它）。
+- `README.md`：中英 ROM 识别列表与未实测机型说明补上 RedMagic OS / MyOS。
+- 未改协议、依赖与版本号。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :core-proto:test assembleRelease`：BUILD SUCCESSFUL。
+- 未拿真机验证：系统串 / 厂商字段实际值、手机管家包名与设置菜单路径（后台运行、自启动、应用省电管理）待真机回报后校正。

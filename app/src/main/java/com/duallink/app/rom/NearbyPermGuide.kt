@@ -24,6 +24,8 @@ object NearbyPermGuide {
         RomGuide.Rom.FLYME -> "设置 → 应用管理 → 权限管理 → 附近设备"
         RomGuide.Rom.ONE_UI -> "设置 → 应用程序 → DualLink → 权限 → 附近的设备"
         RomGuide.Rom.MYUI -> "设置 → 应用 → 应用管理 → DualLink → 权限 → 附近的设备"
+        RomGuide.Rom.REDMAGIC, RomGuide.Rom.NUBIA ->
+            "设置 → 应用 → 应用管理 → DualLink → 权限 → 附近的设备"
         RomGuide.Rom.AOSP -> "设置 → 应用 → DualLink → 权限"
     }
 
@@ -123,6 +125,18 @@ object NearbyPermGuide {
             // myui 把权限管理绑在「手机管家」（com.motorola.deviceguard）里，但其权限页 Activity 名未知；
             // 应用详情页已在最前，这里补系统权限控制器兜底。
             RomGuide.Rom.MYUI -> list += listOf(
+                comp(
+                    "com.android.permissioncontroller",
+                    "com.android.permissioncontroller.permission.ui.ManagePermissionsActivity"
+                ),
+                comp(
+                    "com.google.android.permissioncontroller",
+                    "com.android.permissioncontroller.permission.ui.ManagePermissionsActivity"
+                )
+            )
+
+            // 红魔 / 努比亚：权限页 Activity 名未知；应用详情页已在最前，这里补系统权限控制器兜底。
+            RomGuide.Rom.REDMAGIC, RomGuide.Rom.NUBIA -> list += listOf(
                 comp(
                     "com.android.permissioncontroller",
                     "com.android.permissioncontroller.permission.ui.ManagePermissionsActivity"
