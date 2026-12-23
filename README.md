@@ -44,7 +44,7 @@
 
 ## 安装和使用
 
-两台手机都要求 Android 8.0 以上（minSdk 26，targetSdk 37），并且装同一个构建。现在是 debug 签名，安装时需要允许未知来源；覆盖安装会保留原来的配置。
+两台手机都要求 Android 8.0 以上（minSdk 26，targetSdk 37），并且装同一个构建。现在是正式 release 签名，安装时需要允许未知来源。注意：v1.1-RC3 起换了签名密钥，之前 debug 签名的旧版不能直接覆盖，要先卸载旧版再装（会丢本机配置和绑定，需要重新配对）；从本版开始同签名可以直接覆盖升级。
 **其实app内做了引导**
 1. 两台手机装同一个 APK，首次启动按引导给蓝牙（附近设备）权限。
 2. 打开「通知使用权」和「允许发送通知」。
@@ -76,7 +76,7 @@ JDK 17 以上（Android Studio 自带的 JBR 就行），Gradle 9.6、AGP 9.5.3�
 
 - 监听器「授权还在、系统没绑定」这种假在线，在 Flyme / OriginOS 上仍然要靠放行自启动和 60 秒后台重绑兜底，不保证每次都能自己恢复。
 - V3 握手窗口里的第一帧电量上报会丢，第一次打开主页可能显示「等待对端上报」，点一下「刷新对端」就回来了。
-- 分发包是 debug 签名，只用于测试分发，没有上任何应用商店。
+- 分发包是 release 签名，只用于测试分发，没有上任何应用商店。
 
 许可证是 GPL-3.0，见 [LICENSE](LICENSE)。
 
@@ -128,7 +128,7 @@ The log panel, logcat and home status lines only show the first 6 characters of 
 
 ## Install and use
 
-Both phones need Android 8.0+ (minSdk 26, targetSdk 37) and the same build. Packages are debug-signed for now, so allow unknown sources; in-place updates keep your settings.
+Both phones need Android 8.0+ (minSdk 26, targetSdk 37) and the same build. Packages are release-signed now, so allow unknown sources. Note: v1.1-RC3 switched to a new signing key, so older debug-signed builds cannot be updated in place — uninstall the old one first (local settings and pairing will be lost, re-pair after installing); from this build on, same-key in-place updates keep your settings.
 
 1. Install the same APK on both phones; on first launch follow the wizard for Bluetooth (nearby devices) permission.
 2. Grant "Notification access" and "Allow notifications".
@@ -160,6 +160,6 @@ Output: `app/build/outputs/apk/debug/app-debug.apk`.
 
 - On Flyme / OriginOS, "permission granted but system not bound" still relies on allowing auto-start and the 60-second background rebind loop; recovery is not guaranteed.
 - The first battery report inside the V3 handshake window gets dropped, so the home screen may say "waiting for peer" once — tap "Refresh peer" and it comes back.
-- Packages are debug-signed and only meant for testing; not on any app store.
+- Packages are release-signed and only meant for testing; not on any app store.
 
 Licensed under GPL-3.0 — see [LICENSE](LICENSE).

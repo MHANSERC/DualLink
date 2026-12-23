@@ -1,6 +1,14 @@
-﻿plugins {
+import java.util.Properties
+
+plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+}
+
+// 发布签名：从仓库根目录的 keystore.properties 读取（该文件与 *.jks 均已在 .gitignore 中，禁止入库）
+val keystoreProperties = Properties().apply {
+    val f = rootProject.file("keystore.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
 }
 
 android {
@@ -16,14 +24,31 @@ android {
         applicationId = "com.duallink.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 12
-        versionName = "1.1-RC2"
+        versionCode = 13
+        versionName = "1.1-RC3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    // 正式发布签名（keystore.properties 不入库；缺失时 release 构建保持未签名）
+    signingConfigs {
+        create("release") {
+            val ksPath = keystoreProperties.getProperty("storeFile")
+            if (ksPath != null) {
+                val ksFile = rootProject.file(ksPath)
+                if (ksFile.exists()) {
+                    storeFile = ksFile
+                    storePassword = keystoreProperties.getProperty("storePassword")
+                    keyAlias = keystoreProperties.getProperty("keyAlias")
+                    keyPassword = keystoreProperties.getProperty("keyPassword")
+                }
+            }
+        }
+    }
+
     buildTypes {
         release {
+            signingConfig = signingConfigs.getByName("release")
             // R8 代码压缩与资源压缩（AGP 9.3+ 统一由 optimization.enable 控制，
             // enable = true 同时开启代码优化与资源优化，旧 DSL 的 isMinifyEnabled /
             // isShrinkResources 在该版本不生效）。packageScope 默认 "**" 即全量；

@@ -2313,3 +2313,26 @@ batterystats 评估里 CPU 侧还有两处可削：① `MediaBridge.watchVolume`
   - 备用机启用/停用「防丢报警」模块 → 停用需主力机「允许」后才落盘（`module_disabled` 出现 `builtin_lost`）；
   - 测试后设备状态已恢复：找手机启用、防丢报警停用、断连报警开启（默认值）。
 - 未真机点测：后台/锁屏时通知栏「允许 / 拒绝」按钮，以及 60 秒超时与断链中途失败路径（逻辑已写，超时/断链走同一回调）。
+
+## v1.1-RC3（versionCode 13，2026-12-23）
+
+第三个候选发布版：在 v1.1-RC2 基础上合入 12-22 ～ 12-23 的修复与功能改动，并把签名从 debug 改成正式 release 密钥。
+
+### 相对 v1.1-RC2 的主要变化
+
+- **敏感操作对端确认**（`389d14c`）：关闭「找手机」、关闭或修改「防丢报警」须已连接对端点「允许」才生效；拒绝 / 60 秒超时 / 断链保持原样。新增宿主静态路径 `/guard/req` `/guard/resp`（协议仍 V3）、`GuardCodec`、`GuardConfirm`、`GuardCodecTest` 9 例。
+- **镜像通知会话历史修复**（`f662458`）：历史消息不再串到别的对话（会话键加归一化标题，快照按重叠合并去重）；图标 / 头像编码移到方向与白名单过滤之后；链路看门狗由固定 2s 轮询改为按到期时刻睡眠。
+- **桌面图标**（`a2a8710`、`73fae1f`）：新启动图标；设置页可切换深色底 / 白色底两套桌面图标（activity-alias 切换，不杀应用）；自适应前景四周缩 8dp。
+- **README**：重写为中英双语，并同步网页端措辞修改。
+
+### 签名
+
+- `app/build.gradle.kts` 新增 `signingConfigs.release`，从仓库根目录 `keystore.properties`（不入库）读取 `keystore/duallink-release.jks`（不入库）；`assembleRelease` 产物直接为已签名 release 包。
+- **证书变更**：签名证书由 debug（SHA-256 `b1cc4d00…d942`）换成正式 release 密钥（SHA-256 `c5c18b1e…dcac`），两者不同，**v1.1-RC2 及更早的 debug 签名包不能覆盖升级，需先卸载旧版再装**（会丢本机配置与配对绑定）；v1.1-RC3 起同签名包可覆盖升级。
+- `versionCode 12 → 13`，`versionName "1.1-RC2" → "1.1-RC3"`。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :core-proto:test assembleRelease`：BUILD SUCCESSFUL。
+- `apksigner verify --print-certs` 通过，签名者 `CN=DualLink, OU=DualLink, O=DualLink, C=CN`；`aapt2 dump badging`：`versionCode='13' versionName='1.1-RC3'`。
+- 未改协议版本（仍为 V3，可与 v1.1-RC / RC2 互通）。
