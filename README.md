@@ -81,6 +81,8 @@ JDK 17 以上（Android Studio 自带的 JBR 就行），Gradle 9.6、AGP 9.5.3�
 
 许可证是 GPL-3.0，见 [LICENSE](LICENSE)。
 
+可以承认的是，该项目有高浓度的vibecoding成分
+
 ---
 
 <a id="english"></a>
