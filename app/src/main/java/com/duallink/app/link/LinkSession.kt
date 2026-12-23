@@ -12,7 +12,6 @@ import com.duallink.proto.FrameCodec
 import com.duallink.proto.FrameSequence
 import com.duallink.proto.HandshakeCrypto
 import com.duallink.proto.IdentityKey
-import com.duallink.proto.JsonFlat
 import com.duallink.proto.Paths
 import com.duallink.proto.ProtocolException
 import com.duallink.proto.ReplayGuard
@@ -92,6 +91,13 @@ class LinkSession(
         /** 探针魔数：PING/PONG 体以它为前缀，避免解析到旧版本的空 body。 */
         const val PROBE_MAGIC = "D1"
 
+        /**
+         * 密钥确认超时（毫秒）：从 socket 接入到收到对端 AEAD 认证确认帧的窗口。
+         * 正常双机握手 < 1s；超时说明对端没有本会话密钥（旧版对端 / 重放旧 hello / 假连接），
+         * 直接判失败断开，不进入 CONNECTED、不写信任与绑定。
+         */
+        const val HANDSHAKE_CONFIRM_TIMEOUT_MS = 6_000L
+
         /** 方案 §5.4：1s → 2s → 4s → 8s → 16s → 32s（上限） */
         private val BACKOFF_MS = longArrayOf(1_000, 2_000, 4_000, 8_000, 16_000, 32_000)
 
@@ -108,8 +114,14 @@ class LinkSession(
     /** 应用层注入：返回 /hello 的 JSON 体。 */
     var helloProvider: (() -> String)? = null
 
-    /** 收到对端 /hello。 */
-    var onPeerHello: ((Map<String, Any?>) -> Unit)? = null
+    /** 收到对端 /hello（原文 JSON，由应用层解析、验签并在通过后调用 [establishCrypto]）。 */
+    var onPeerHello: ((String) -> Unit)? = null
+
+    /**
+     * 收到对端 AEAD 认证确认帧（密钥确认通过）、即将/已经进入 CONNECTED 后回调。
+     * 应用层在这个阶段才落定对端身份绑定、对端状态并触发同步，防止重放 hello 造成假连接副作用。
+     */
+    var onHandshakeConfirmed: (() -> Unit)? = null
 
     /** 心跳往返延迟（毫秒）。 */
     var onHeartbeat: ((Long) -> Unit)? = null
@@ -155,6 +167,13 @@ class LinkSession(
      */
     @Volatile
     private var sessionKeys: HandshakeCrypto.SessionKeys? = null
+
+    /** 密钥确认是否完成（收到对端 `/hs/confirm`）。仅传输线程读写；控制是否进入 CONNECTED。 */
+    @Volatile
+    private var handshakeConfirmed: Boolean = false
+
+    /** 握手确认超时任务：进入 CONNECTED 或断链时取消。 */
+    private var handshakeTimeoutJob: Job? = null
 
     /**
      * V3（C 档）：本轮 socket 的临时 ECDH 密钥对（每次 [attach] 重新生成，断链即弃）。
@@ -263,7 +282,11 @@ class LinkSession(
      *         调用方需要「真的发出去了」语义时应检查返回值（如音乐指令要提示用户没发出去）。
      */
     fun send(path: String, body: ByteArray = ByteArray(0)): Boolean {
-        if (state != LinkState.CONNECTED) {
+        // 握手期（socket 已连、密钥确认未完成）只允许发握手帧：/hello（明文）与 /hs/confirm（加密）。
+        // 业务帧在确认完成前一律丢弃，应用层也还没收到 CONNECTED 回调，本就不该有业务发送。
+        val isHandshakePath = path == Paths.HELLO || path == Paths.HS_CONFIRM
+        val handshaking = state == LinkState.CONNECTING && isHandshakePath
+        if (state != LinkState.CONNECTED && !handshaking) {
             Log.w(TAG, "未连接，丢弃 $path")
             return false
         }
@@ -297,60 +320,65 @@ class LinkSession(
     fun sendText(path: String, text: String): Boolean = send(path, text.toByteArray())
 
     /**
-     * V3（C 档）：收到对端 /hello 且应用层验签 / TOFU 通过后，建立本会话的两把密钥。
+     * V4（hello v4）：收到对端 /hello 且应用层验签 / TOFU 预检通过后，建立本会话的两把密钥。
      *
-     * 共享秘密 = ECDH(本端临时私钥, 对端临时公钥)；以完整握手摘要为 salt 走 HKDF-SHA256，
-     * 派生 `hmacKey`（帧尾 HMAC）与 `aeadKey`（AES-256-GCM）。本端 nonce / 临时密钥每次
-     * [attach] 重新生成；对端字段来自其 /hello。
+     * 共享秘密 = ECDH(本端临时私钥, 对端临时公钥)；以**双方完整握手指纹**（全部签名字段的
+     * SHA-256）排序拼接为 salt 走 HKDF-SHA256，派生 `hmacKey`（帧尾 HMAC）与 `aeadKey`
+     * （AES-256-GCM）。本端 nonce / 临时密钥每次 [attach] 重新生成；对端声明来自其 /hello。
      *
-     * 任一侧字段缺失 / 非法（含对端公钥不在 P-256 曲线上）一律返回 false，绝不退回静态派生；
+     * 成功后立刻在写队列入一帧加密的 [Paths.HS_CONFIRM]（body = 对端 hello 里的会话 nonce）；
+     * 只有收到对端同等的确认帧，才进入 CONNECTED（见 [onHandshakeConfirmFrame]）。
+     *
+     * 任一侧字段缺失 / 非法 / 与本端会话状态不符一律返回 false，绝不退回静态派生；
      * 调用方（LinkHub）必须据此断开链路。
      *
-     * @return true = 密钥就绪；false = 协商失败（参数非法 / 本端临时密钥或身份密钥缺失）
+     * @return true = 密钥就绪且确认帧已入队；false = 协商失败（参数非法 / 本端临时密钥或身份密钥缺失）
      */
     fun establishCrypto(
-        peerDeviceId: String,
-        peerNonce: String,
-        peerEphemeralSpki: ByteArray,
-        peerIdentitySpki: ByteArray,
+        localClaims: HandshakeCrypto.HelloClaims,
+        peerClaims: HandshakeCrypto.HelloClaims,
     ): Boolean {
         val mine = localDeviceIdProvider?.invoke().orEmpty().trim()
-        val peerId = peerDeviceId.trim()
         val myNonce = sessionNonce
-        val otherNonce = peerNonce.trim()
         val localEph = ephemeral
-        val localIdentitySpki = localIdentityProvider?.invoke()?.publicKeySpki
-        if (localEph == null || mine.isEmpty() || peerId.isEmpty() ||
-            !SessionNonce.isValid(myNonce) || !SessionNonce.isValid(otherNonce) ||
-            !HandshakeCrypto.isValidPublicKey(peerEphemeralSpki) ||
-            !HandshakeCrypto.isValidPublicKey(peerIdentitySpki) ||
-            !HandshakeCrypto.isValidPublicKey(localIdentitySpki)
-        ) {
+        val localIdPub = localIdentityProvider?.invoke()?.publicKeySpki
+        val ok = localEph != null && mine.isNotEmpty() &&
+            localClaims.version == HandshakeCrypto.HELLO_VERSION &&
+            peerClaims.version == HandshakeCrypto.HELLO_VERSION &&
+            localClaims.deviceId.trim() == mine &&
+            localClaims.nonce == myNonce &&
+            localClaims.ephSpki.contentEquals(localEph.publicKeySpki) &&
+            localIdPub != null && localClaims.idPubSpki.contentEquals(localIdPub) &&
+            peerClaims.deviceId.trim().isNotEmpty() &&
+            SessionNonce.isValid(peerClaims.nonce) &&
+            HandshakeCrypto.isValidPublicKey(peerClaims.ephSpki) &&
+            HandshakeCrypto.isValidPublicKey(peerClaims.idPubSpki)
+        if (!ok) {
             Log.w(
                 TAG,
-                "会话密钥协商失败：本机 deviceId=${maskId(mine)} 对端=${maskId(peerId)} " +
-                    "本端/对端 nonce ${myNonce.length}/${otherNonce.length} 位 " +
-                    "本端临时密钥=${localEph != null} 身份公钥=${localIdentitySpki != null}"
+                "会话密钥协商失败：本机 deviceId=${maskId(mine)} 对端=${maskId(peerClaims.deviceId)} " +
+                    "本端/对端 nonce ${myNonce.length}/${peerClaims.nonce.length} 位 " +
+                    "本端临时密钥=${localEph != null} 身份公钥=${localIdPub != null}"
             )
             return false
         }
         val keys = try {
-            HandshakeCrypto.deriveSession(
-                local = localEph,
-                localDeviceId = mine,
-                localNonce = myNonce,
-                localIdPubSpki = localIdentitySpki!!,
-                peerDeviceId = peerId,
-                peerNonce = otherNonce,
-                peerEphSpki = peerEphemeralSpki,
-                peerIdPubSpki = peerIdentitySpki,
-            )
+            HandshakeCrypto.deriveSession(localEph!!, localClaims, peerClaims)
         } catch (e: Exception) {
             Log.w(TAG, "会话密钥协商失败：${e.javaClass.simpleName}: ${e.message}")
             return false
         }
         sessionKeys = keys
-        Log.i(TAG, "会话密钥已建立｜本机 ${maskId(mine)}｜对端 ${maskId(peerId)}｜P-256 ECDH + HKDF（协议 V3）")
+        Log.i(
+            TAG,
+            "会话密钥已建立｜本机 ${maskId(mine)}｜对端 ${maskId(peerClaims.deviceId)}｜" +
+                "P-256 ECDH + HKDF（协议 V3 / hello v4）"
+        )
+        // 密钥确认：发一帧加密帧，body 回显**对端 hello 里的会话 nonce**（对端收到时
+        // 正好等于它自己的 sessionNonce）；对端必须能解出并回发同等的帧。
+        if (!sendText(Paths.HS_CONFIRM, peerClaims.nonce)) {
+            Log.w(TAG, "握手确认帧入队失败")
+        }
         return true
     }
 
@@ -597,6 +625,9 @@ class LinkSession(
         // 一律作废，否则重连后对端会用新密钥收到的帧被判「序号回退」而整批丢弃。
         // 临时 ECDH 密钥对与会话 nonce 每次新会话重新生成：上个会话抓到的帧在新密钥下作废。
         sessionKeys = null
+        handshakeConfirmed = false
+        handshakeTimeoutJob?.cancel()
+        handshakeTimeoutJob = null
         ephemeral = runCatching { HandshakeCrypto.generateEphemeral() }
             .onFailure { Log.w(TAG, "本会话临时 ECDH 密钥生成失败：${it.javaClass.simpleName}: ${it.message}") }
             .getOrNull()
@@ -607,7 +638,10 @@ class LinkSession(
         // 对端设备名留一份给应用层：首页「对端绑定」卡片显示「绑的是哪台」靠它
         // （safeName 已兜住没授权时的 SecurityException，不会为空）
         peerDeviceName = safeName(s.remoteDevice)
-        setState(LinkState.CONNECTED, "已连接：$peerDeviceName")
+        // V4：socket 接通先算 CONNECTING；/hello 验签、ECDH 派生、且收到对端加密确认帧后
+        // 才 setState(CONNECTED)。重放旧 hello 的攻击者拿不出确认帧，不会产生「已连接」状态，
+        // 也不会触发模块广播 / 对账同步 / 信任落盘。
+        setState(LinkState.CONNECTING, "已连上，等待握手确认：$peerDeviceName")
         onPeerDevice?.invoke(s.remoteDevice)
 
         // 握手必须先入写队列、再启动读循环：否则读循环可能先收到对端 hello 并触发
@@ -618,7 +652,17 @@ class LinkSession(
 
         writerJob = scope.launch { writerLoop() }
         readerJob = scope.launch { readerLoop(s) }
-        watchdogJob = scope.launch { watchdogLoop() }
+        // 确认超时：到点仍在 CONNECTING → 对端没有本会话密钥（重放 old hello / 旧版 / 假连接）
+        handshakeTimeoutJob = scope.launch {
+            delay(HANDSHAKE_CONFIRM_TIMEOUT_MS)
+            if (!handshakeConfirmed && state == LinkState.CONNECTING) {
+                setState(
+                    LinkState.ERROR,
+                    "握手超时：${HANDSHAKE_CONFIRM_TIMEOUT_MS / 1000}s 内未收到对端加密确认帧"
+                )
+                closeSocketQuietly()
+            }
+        }
     }
 
     private suspend fun writerLoop() {
@@ -719,16 +763,52 @@ class LinkSession(
             }
 
             Paths.HELLO -> {
-                // V3：本会话密钥已建立后忽略重复 / 重放的 hello，防止中途被旧 hello 重置密钥
+                // V4：本会话密钥已建立后忽略重复 / 重放的 hello，防止中途被旧 hello 重置密钥
                 if (sessionKeys != null) {
                     Log.w(TAG, "忽略重复 / 重放的 hello（本会话密钥已建立）")
                     return
                 }
-                val map = runCatching { JsonFlat.decode(frame.bodyText()) }.getOrNull()
-                if (map != null) onPeerHello?.invoke(map) else Log.w(TAG, "hello 解析失败")
+                val raw = frame.bodyText()
+                if (raw.isNotEmpty()) onPeerHello?.invoke(raw) else Log.w(TAG, "hello 为空")
             }
 
+            // V4 密钥确认：只有这帧（AEAD + HMAC 验证通过）才把连接从 CONNECTING 升到 CONNECTED。
+            Paths.HS_CONFIRM -> onHandshakeConfirmFrame(frame)
+
             else -> onFrame(frame)
+        }
+    }
+
+    /**
+     * 处理对端加密确认帧 `/hs/confirm`。
+     *
+     * 读循环已经验过 HMAC + AEAD，能送到这里说明对端确实派生了同一套会话密钥
+     * （即同时知道双方本轮 nonce 与临时公钥）。重放旧 hello 的攻击者算不出密钥，
+     * 伪造不出这一帧，会话在超时前不会进入 CONNECTED、也不会触发应用层落定状态。
+     */
+    private fun onHandshakeConfirmFrame(frame: Frame) {
+        if (handshakeConfirmed) return
+        if (sessionKeys == null) {
+            Log.w(TAG, "握手确认帧到达但本端会话密钥未就绪，忽略")
+            return
+        }
+        val expected = sessionNonce
+        if (expected.isEmpty() || frame.bodyText() != expected) {
+            Log.w(TAG, "握手确认帧内容与本端会话 nonce 不符，断开")
+            setState(LinkState.ERROR, "握手确认帧内容不匹配，已断开")
+            closeSocketQuietly()
+            return
+        }
+        handshakeConfirmed = true
+        handshakeTimeoutJob?.cancel()
+        handshakeTimeoutJob = null
+        setState(LinkState.CONNECTED, "已连接：$peerDeviceName")
+        if (state != LinkState.CONNECTED) return
+        // 应用层落定对端身份绑定、对端角色/方向并触发首次同步（见 LinkHub.onHandshakeConfirmed）
+        onHandshakeConfirmed?.invoke()
+        if (state == LinkState.CONNECTED) {
+            watchdogJob?.cancel()
+            watchdogJob = scope.launch { watchdogLoop() }
         }
     }
 
@@ -898,6 +978,9 @@ class LinkSession(
         // （对端已换设备时会全帧校验失败）。
         sessionKeys = null
         ephemeral = null
+        handshakeConfirmed = false
+        handshakeTimeoutJob?.cancel()
+        handshakeTimeoutJob = null
         try { socket?.close() } catch (_: Throwable) {}
         socket = null
         output = null

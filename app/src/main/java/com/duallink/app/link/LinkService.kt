@@ -153,7 +153,8 @@ class LinkService : Service() {
             onState = { st, msg -> LinkHub.setState(st, msg) },
         ).apply {
             helloProvider = { LinkHub.buildHello(this@LinkService) }
-            onPeerHello = { m -> LinkHub.onPeerHello(m) }
+            onPeerHello = { raw -> LinkHub.onPeerHello(raw) }
+            onHandshakeConfirmed = { LinkHub.onHandshakeConfirmed() }
             onHeartbeat = { rtt -> LinkHub.lastRttMs = rtt }
             onPeerDevice = { d -> this@LinkService.lastPeerMac = d.address }
             // K-05：注入本机 deviceId，供 /hello 密钥协商使用。

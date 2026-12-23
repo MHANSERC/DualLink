@@ -133,6 +133,17 @@ object LinkHub {
     @Volatile
     var lastRttMs: Long = -1
 
+    // ---- 握手期暂存（hello v4：密钥确认通过前不落定对端信任与状态）----
+    private class PendingPeer(val pid: String, val claims: HandshakeCrypto.HelloClaims)
+
+    /** 本轮 attach 时 [buildHello] 生成的完整声明；establishCrypto 用它参与握手摘要。 */
+    @Volatile
+    private var localHelloClaims: HandshakeCrypto.HelloClaims? = null
+
+    /** 已通过验签 / 准入预检、但尚未收到对端密钥确认的 hello。 */
+    @Volatile
+    private var pendingPeer: PendingPeer? = null
+
     // ---- 音乐播放控制（§5.8）----
     /** 对端推过来的播放状态（对端没在放歌时 hasSession=false）。 */
     @Volatile
@@ -197,6 +208,11 @@ object LinkHub {
         val prev = state
         state = s
         log(msg)
+        // hello v4：断链 / 重连时丢弃未确认的握手暂存，避免旧 hello / 旧声明残留到下一次
+        if (s != LinkState.CONNECTED) {
+            pendingPeer = null
+            localHelloClaims = null
+        }
         // v1.1-beta8（阶段一第 3 项）：链路刚连上的瞬间是后台 bind 最容易放行的窗口
         // ——进程正被对端读写、系统刚处理完蓝牙回调，ColorOS 的 AppStartupManager
         // 对这种「活跃进程」通常不拦。借这个时机补一次监听器自愈，成本为零。
@@ -316,11 +332,21 @@ object LinkHub {
      * 规则：在集合内 → 直通；集合为空 → 按 TOFU 接纳，但历史 lastPeerId 存在且
      * 不是这台时拒绝，避免老用户升级后被陌生设备顶掉；集合非空且不含该 id → 拒绝。
      */
-    private fun admitPeer(ctx: Context, pid: String): Boolean {
+    /**
+     * K-01 准入判定的**只读预检**（hello v4 拆分）：规则同 [admitPeer]，
+     * 但不写信任列表 —— 在收到对端密钥确认帧前不允许把任何东西落盘。
+     */
+    private fun isPeerAdmissible(ctx: Context, pid: String): Boolean {
         val trusted = ctx.trustedPeerIds
         if (pid in trusted) return true
         val last = ctx.lastPeerId
-        if (trusted.isNotEmpty() || (last.isNotEmpty() && last != pid)) return false
+        return !(trusted.isNotEmpty() || (last.isNotEmpty() && last != pid))
+    }
+
+    private fun admitPeer(ctx: Context, pid: String): Boolean {
+        val trusted = ctx.trustedPeerIds
+        if (pid in trusted) return true
+        if (!isPeerAdmissible(ctx, pid)) return false
         ctx.trustedPeerIds = trusted + pid
         log("首次信任对端 ${shortId(pid)}")
         return true
@@ -334,18 +360,35 @@ object LinkHub {
         session?.dropPeer(reason)
     }
 
-    /** 组 /hello：交换 deviceId、会话 nonce、临时/身份公钥与签名、角色、方向配置、能力集。 */
+    /** 组 /hello：构造全部签名字段 → 身份私钥签名 → 编码 JSON（hello v4）。 */
     fun buildHello(ctx: Context): String {
         val s = session
         val nonce = s?.localSessionNonce.orEmpty()
         val ephSpki = s?.localEphemeralSpki ?: ByteArray(0)
         val identity = IdentityKeyStore.get()
         val idPubSpki = identity?.publicKeySpki ?: ByteArray(0)
-        // V3（C 档）：身份私钥对 (deviceId, nonce, eph) 摘要签名，证明「本端持有该身份的私钥」
-        // 并把本轮临时公钥绑进去；签名失败 / 密钥不可用时发空串，对端会按验签失败拒连（不降级）。
+        val claims = HandshakeCrypto.HelloClaims(
+            version = HandshakeCrypto.HELLO_VERSION,
+            deviceId = deviceId,
+            nonce = nonce,
+            ephSpki = ephSpki,
+            idPubSpki = idPubSpki,
+            role = ctx.role.name,
+            enabled = ctx.mirrorEnabled,
+            p2s = ctx.primaryToSecondary,
+            s2p = ctx.secondaryToPrimary,
+            mEnabled = ctx.mediaEnabled,
+            mP2s = ctx.primaryControlsSecondary,
+            mS2p = ctx.secondaryControlsPrimary,
+            caps = "notif,media",
+            ts = System.currentTimeMillis(),
+        )
+        // hello v4：身份私钥对**全部字段**签名（role / 开关与方向 / caps / ts 也在内），
+        // 把「我是这个 deviceId」与本轮临时公钥、nonce 及全部握手参数绑在一起；
+        // 任一项被中间人改掉都会让验签失败，不再只保护 deviceId / nonce / eph。
         val sig = if (identity != null && ephSpki.isNotEmpty() && nonce.isNotEmpty()) {
             runCatching {
-                identity.sign(HandshakeCrypto.helloSignaturePayload(deviceId, nonce, ephSpki))
+                identity.sign(HandshakeCrypto.helloSignaturePayload(claims))
             }.onFailure {
                 log("⚠️ hello 身份签名失败：${it.javaClass.simpleName}: ${it.message}")
             }.getOrNull()
@@ -353,131 +396,143 @@ object LinkHub {
             null
         }
         if (identity == null || ephSpki.isEmpty() || sig == null) {
-            log("⚠️ 身份密钥或临时密钥未就绪，hello 缺少 V3 字段（对端会拒连）")
+            log("⚠️ 身份密钥或临时密钥未就绪，hello 缺少 v4 字段（对端会拒连）")
         }
-        val enc = Base64.getEncoder()
-        return JsonFlat.encode(
-            linkedMapOf(
-                "v" to 3,
-                "deviceId" to deviceId,
-                // v1.1 B1：本会话随机 nonce（attach() 里每次新 socket 重新生成）。
-                // session 为空只可能是未装配完成，发出去的是空串，对端会按「缺 nonce」拒连。
-                "nonce" to nonce,
-                // V3：临时 ECDH 公钥 / 长期身份公钥（SPKI Base64）/ 身份签名（DER Base64）
-                "eph" to if (ephSpki.isNotEmpty()) enc.encodeToString(ephSpki) else "",
-                "idPub" to if (idPubSpki.isNotEmpty()) enc.encodeToString(idPubSpki) else "",
-                "sig" to (sig?.let { enc.encodeToString(it) } ?: ""),
-                "role" to ctx.role.name,
-                "enabled" to ctx.mirrorEnabled,
-                "p2s" to ctx.primaryToSecondary,
-                "s2p" to ctx.secondaryToPrimary,
-                // 音乐控制方向（§5.8）——和上面通知那组是**独立的**，不能混用
-                "mEnabled" to ctx.mediaEnabled,
-                "mP2s" to ctx.primaryControlsSecondary,
-                "mS2p" to ctx.secondaryControlsPrimary,
-                "caps" to "notif,media",
-                "ts" to System.currentTimeMillis(),
+        localHelloClaims = claims
+        return HandshakeCrypto.encodeHelloJson(claims, sig ?: ByteArray(0))
+    }
+
+    /**
+     * 收到对端 /hello 原文（hello v4）。
+     *
+     * 这里只做「解析 + 验签 + 只读预检 + 密钥协商 + 入队确认帧」：对端信任写入、身份公钥 TOFU
+     * 首次绑定、对端状态、角色让位与首次同步全部推迟到 [onHandshakeConfirmed]（收到对端
+     * AEAD 认证确认帧之后）。重放旧 /hello 的攻击者拿不出确认帧，只能走到超时断开，
+     * 不会产生信任落盘、角色改写或假连接状态。
+     */
+    fun onPeerHello(raw: String) {
+        val parsed = HandshakeCrypto.parseHelloJson(raw)
+        if (parsed == null) {
+            rejectPeer("对端 /hello 缺字段或格式非法（可能双端版本不一致），已断开")
+            return
+        }
+        val claims = parsed.claims
+        if (claims.version != HandshakeCrypto.HELLO_VERSION) {
+            rejectPeer(
+                "对端 /hello 协议版本 v${claims.version} 不匹配（本端 v${HandshakeCrypto.HELLO_VERSION}，双端需同版本），已断开"
             )
-        )
-    }
-
-    /** V3：hello 里的 Base64 字段解码（限长，空串 / 非 Base64 / 超长一律返回 null）。 */
-    private fun decodeHelloBase64(value: Any?, maxChars: Int = 512): ByteArray? {
-        val s = (value as? String)?.trim().orEmpty()
-        if (s.isEmpty() || s.length > maxChars) return null
-        return runCatching { Base64.getDecoder().decode(s) }.getOrNull()
-    }
-
-    fun onPeerHello(map: Map<String, Any?>) {
-        // K-02：deviceId 是传输角色协商的输入（§5.5 字典序），空串或超长会操纵角色让位，
-        // 必须在进入任何状态更新之前挡掉。
-        val pid = (map["deviceId"] as? String).orEmpty().trim()
+            return
+        }
+        // K-02：deviceId 是传输角色协商的输入（§5.5 字典序），空串或超长会操纵角色让位
+        val pid = claims.deviceId.trim()
         if (pid.isEmpty() || pid.length > MAX_DEVICE_ID_LEN) {
             rejectPeer("对端 deviceId 非法（${pid.length} 字符），已断开")
             return
         }
-        // v1.1 B1：会话 nonce 必须存在且合法（32 位小写 hex）。校验放在 admitPeer 之前 ——
-        // 否则一个缺 nonce 的旧版 / 畸形 hello 会先把对方写进信任列表再被拒。
-        // 缺 nonce 一律断开，绝不退回旧的静态派生（那等于给「伪造不带 nonce 的 hello」留降级门）。
-        val peerNonce = (map["nonce"] as? String).orEmpty().trim()
-        if (!SessionNonce.isValid(peerNonce)) {
+        // v1.1 B1：会话 nonce 必须存在且合法（32 位小写 hex）
+        if (!SessionNonce.isValid(claims.nonce)) {
             rejectPeer("对端 /hello 缺少或非法的会话 nonce（旧版对端？v1.1 起双端需同版本），已断开")
             return
         }
-        // V3（C 档）：解析并校验临时公钥 / 身份公钥 / 身份签名，全部在 admitPeer 之前 ——
-        // 否则畸形或伪造的 hello 会先把对端写进信任列表 / 身份绑定。
-        val peerEph = decodeHelloBase64(map["eph"])
-        if (peerEph == null || !HandshakeCrypto.isValidPublicKey(peerEph)) {
+        if (!HandshakeCrypto.isValidPublicKey(claims.ephSpki)) {
             rejectPeer("对端 /hello 缺少或非法的临时公钥 eph（旧版对端？协议 V3 起双端需同版本），已断开")
             return
         }
-        val peerIdPub = decodeHelloBase64(map["idPub"])
-        if (peerIdPub == null || !HandshakeCrypto.isValidPublicKey(peerIdPub)) {
+        if (!HandshakeCrypto.isValidPublicKey(claims.idPubSpki)) {
             rejectPeer("对端 /hello 缺少或非法的身份公钥 idPub，已断开")
             return
         }
-        val peerSig = decodeHelloBase64(map["sig"])
-        if (peerSig == null ||
-            !HandshakeCrypto.verifyHelloSignature(peerIdPub, pid, peerNonce, peerEph, peerSig)
-        ) {
-            rejectPeer("对端 /hello 身份签名校验失败（可能被篡改或对端身份密钥异常），已断开")
+        // hello v4：签名覆盖全部字段（v / deviceId / nonce / eph / idPub / role / 开关方向 / caps / ts）
+        if (!HandshakeCrypto.verifyHelloSignature(claims, parsed.signature)) {
+            rejectPeer("对端 /hello 身份签名校验失败（字段被篡改或对端身份密钥异常），已断开")
             return
         }
-        // K-01：RFCOMM 的 secure socket 只保证链路层加密，不保证对端就是上次那台设备，
-        // 这里补一层应用层准入。
+        // K-01：应用层准入只读预检（写信任列表留到密钥确认之后）
         val ctxChk = appCtx
-        if (ctxChk != null && !admitPeer(ctxChk, pid)) {
+        if (ctxChk != null && !isPeerAdmissible(ctxChk, pid)) {
             rejectPeer("未信任设备 ${shortId(pid)} 尝试连接，已拒绝")
             return
         }
-        // V3 K-01 / K-02：身份公钥 TOFU 绑定 —— 首次见到该 deviceId 记下公钥；
-        // 之后同一 deviceId 必须出示同一把身份公钥，否则拒连（换机 / 清数据 / 疑似中间人）。
+        // V3 K-01 / K-02：身份公钥 TOFU 预检 —— 已绑定的 deviceId 必须出示同一把公钥；
+        // 首次绑定同样推迟到密钥确认之后，防止随便一个 hello 就把空白设备的绑定占掉。
         if (ctxChk != null) {
             val boundB64 = ctxChk.peerIdentityKeys[pid]
-            if (boundB64 == null) {
-                ctxChk.rememberPeerIdentityKey(pid, Base64.getEncoder().encodeToString(peerIdPub))
-                log("首次绑定对端身份密钥 ${IdentityKeys.shortFingerprint(peerIdPub)}")
-            } else {
+            if (boundB64 != null) {
                 val boundRaw = runCatching { Base64.getDecoder().decode(boundB64) }.getOrNull()
-                if (boundRaw == null || !boundRaw.contentEquals(peerIdPub)) {
+                if (boundRaw == null || !boundRaw.contentEquals(claims.idPubSpki)) {
                     rejectPeer("对端身份密钥与本机绑定不一致（换机 / 清数据 / 疑似中间人），已断开")
                     return
                 }
             }
         }
-
-        // V3（C 档）：准入 + 验签通过，立刻用双方临时公钥做 ECDH 并派生本会话的 HMAC / AEAD 密钥。
-        // 必须早于后面任何一次 send（角色让位 pushDirectionConfig、媒体状态补推都会发帧），
-        // 否则这些帧会因密钥未就绪被传输层丢弃。失败一律断开，绝不退回静态派生。
-        val cryptoOk = session?.establishCrypto(pid, peerNonce, peerEph, peerIdPub) == true
+        // 本端 hello 声明（buildHello 时生成）必须与本会话 nonce / 临时密钥一致
+        val localClaims = localHelloClaims
+        if (localClaims == null || localClaims.nonce != session?.localSessionNonce.orEmpty()) {
+            rejectPeer("本端握手声明缺失或与会话不一致，已断开")
+            return
+        }
+        // 密钥协商（ECDH + 全字段摘要 + HKDF）；成功后立刻在写队列入 /hs/confirm 确认帧
+        val cryptoOk = session?.establishCrypto(localClaims, claims) == true
         if (!cryptoOk) {
             rejectPeer("会话密钥协商失败（ECDH 参数非法或本端密钥缺失），已断开")
             return
         }
+        pendingPeer = PendingPeer(pid, claims)
+        log("握手校验通过，等待对端加密确认…")
+    }
+
+    /**
+     * 收到对端 `/hs/confirm` 后由传输层回调：对端已证明持有本会话密钥，这里才落定信任、
+     * 对端状态、角色让位与首次同步。
+     */
+    fun onHandshakeConfirmed() {
+        val pending = pendingPeer
+        val ctx = appCtx
+        if (pending == null || ctx == null) {
+            log("⚠️ 握手确认到达但缺少待落定的对端 hello，忽略")
+            return
+        }
+        val pid = pending.pid
+        val claims = pending.claims
+        pendingPeer = null
+        // 到这里才真正写入信任列表 / 首次身份公钥绑定（预检已通过）
+        if (!admitPeer(ctx, pid)) {
+            rejectPeer("未信任设备 ${shortId(pid)} 尝试连接，已拒绝")
+            return
+        }
+        val boundB64 = ctx.peerIdentityKeys[pid]
+        if (boundB64 == null) {
+            ctx.rememberPeerIdentityKey(pid, Base64.getEncoder().encodeToString(claims.idPubSpki))
+            log("首次绑定对端身份密钥 ${IdentityKeys.shortFingerprint(claims.idPubSpki)}")
+        } else {
+            val boundRaw = runCatching { Base64.getDecoder().decode(boundB64) }.getOrNull()
+            if (boundRaw == null || !boundRaw.contentEquals(claims.idPubSpki)) {
+                rejectPeer("对端身份密钥与本机绑定不一致（换机 / 清数据 / 疑似中间人），已断开")
+                return
+            }
+        }
         peerDeviceId = pid
-        peerRole = (map["role"] as? String).orEmpty()
-        peerEnabled = map["enabled"] as? Boolean ?: true
-        peerP2s = map["p2s"] as? Boolean ?: true
-        peerS2p = map["s2p"] as? Boolean ?: false
-        peerMediaEnabled = map["mEnabled"] as? Boolean ?: false
-        peerMediaP2s = map["mP2s"] as? Boolean ?: false
-        peerMediaS2p = map["mS2p"] as? Boolean ?: true
+        peerRole = claims.role
+        peerEnabled = claims.enabled
+        peerP2s = claims.p2s
+        peerS2p = claims.s2p
+        peerMediaEnabled = claims.mEnabled
+        peerMediaP2s = claims.mP2s
+        peerMediaS2p = claims.mS2p
 
         // 持久化对端 ID：下次开机自动重连时要用它算传输角色（方案 §5.5 字典序）
-        val ctx0 = appCtx
-        if (ctx0 != null && peerDeviceId.isNotEmpty()) {
-            ctx0.lastPeerId = peerDeviceId
+        if (peerDeviceId.isNotEmpty()) {
+            ctx.lastPeerId = peerDeviceId
             // 对端设备名只在连接期取得到，握手完成时抄一份存下来：首页「对端绑定」卡片
             // 要显示「绑的是哪台」，否则只剩一串 deviceId，换过机的用户根本认不出。
             // 名字取不到时 safeName 会退回 MAC（含 5 个冒号），那种不算名字，不记。
             session?.peerDeviceName
                 ?.takeIf { it.isNotEmpty() && it.count { c -> c == ':' } != 5 }
-                ?.let { ctx0.rememberPeerName(peerDeviceId, it) }
+                ?.let { ctx.rememberPeerName(peerDeviceId, it) }
         }
 
-        log("🤝 握手完成｜对端 ${peerDeviceId.ifEmpty { "?" }}｜身份 ${IdentityKeys.shortFingerprint(peerIdPub)}｜角色 $peerRole｜方向 p2s=$peerP2s s2p=$peerS2p")
+        log("🤝 握手完成｜对端 ${peerDeviceId.ifEmpty { "?" }}｜身份 ${IdentityKeys.shortFingerprint(claims.idPubSpki)}｜角色 $peerRole｜方向 p2s=$peerP2s s2p=$peerS2p")
 
-        val ctx = appCtx ?: return
         if (peerRole == ctx.role.name) {
             // 角色撞车（两端都自认主力 / 都自认备用）时方向规则会退化成双向镜像。
             // 这里只让一方让位，用 deviceId 比较决定谁让：两边同时翻转的话翻完还是撞车，会来回抖。
