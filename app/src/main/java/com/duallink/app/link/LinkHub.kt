@@ -14,6 +14,7 @@ import com.duallink.app.model.peerMayControlMe
 import com.duallink.app.model.shouldSendNotification
 import com.duallink.app.model.switchesToPreset
 import com.duallink.app.module.CapabilityGateway
+import com.duallink.app.module.GuardConfirm
 import com.duallink.app.module.ModuleHost
 import com.duallink.app.module.ModuleRegistry
 import com.duallink.app.notif.NotifListenerService
@@ -214,6 +215,8 @@ object LinkHub {
             // #20：断开要带上「是不是用户自己点的」。主动断开不该触发防丢报警，
             // 否则每次手动断开都响一次，等于逼用户把这个功能关掉。
             val expectedByUser = s != LinkState.CONNECTED && userStopRequested
+            // 敏感操作对端确认：链路断开时立刻让等待中的请求失败，不让界面干等 60s 超时
+            GuardConfirm.onLinkStateChanged(s == LinkState.CONNECTED)
             ModuleRegistry.broadcastLinkState(s == LinkState.CONNECTED, expectedByUser)
             // 标记只用一次：它描述的是「这一次断开」。无论这次是不是主动断开，用完即清——
             // 连着清是为了处理「已经断开时又点了一次断开」的残留，否则那枚标记会一直挂着，
@@ -529,6 +532,9 @@ object LinkHub {
         Paths.MEDIA_DIR to ::routeMediaDir,
         Paths.SYNC_REQ to ::routeSyncReq,
         Paths.SYNC_DATA to ::routeSyncData,
+        // 敏感操作对端确认（找手机关闭 / 防丢关闭或改设置）：宿主级路由，不受模块启停影响
+        Paths.GUARD_REQ to ::routeGuardReq,
+        Paths.GUARD_RESP to ::routeGuardResp,
         // `/clip/text` 已迁出静态表：静态表先于模块层分发，留在这里模块开关就管不到它。
         // 现由 ClipModule 的 legacyPaths 认领（与 #17 /battery 同一套做法）
     )
@@ -545,6 +551,16 @@ object LinkHub {
         // 由声明了 legacyPaths 的模块接管，权限/防重放已在这一帧进 dispatch 前过完
         if (ModuleRegistry.dispatchLegacy(frame)) return
         log("未处理的路径：${frame.path}（${frame.body.size}B）")
+    }
+
+    /** `/guard/req`：对端请求本机确认一项敏感操作。 */
+    private fun routeGuardReq(frame: Frame) {
+        GuardConfirm.onRequest(frame.bodyText())
+    }
+
+    /** `/guard/resp`：对端回复了本机发起的确认请求。 */
+    private fun routeGuardResp(frame: Frame) {
+        GuardConfirm.onResponse(frame.bodyText())
     }
 
     /** 原 when 分支 [Paths.NOTIF_POST]；提前 return 只结束本帧处理，语义与原分支一致。 */

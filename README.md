@@ -17,6 +17,7 @@
   - 靠近自动静音：两台连上时，本机对要镜像的通知不响也不震，交给对端提醒。默认关闭。
   - 找手机：点一下让对端按闹钟通道响铃、循环震动并弹一个带「停止响铃」的通知，静音也能听到，最长响 120 秒。
   - 美术皮肤：一套可以整个关掉的视觉效果，状态圆点 / 主按钮发光、充电时边线律动之类。
+- **敏感操作对端确认**：「找手机」的停用，以及「防丢报警」的停用和设置修改，都要在已连接对端上点「允许」后才生效；对端拒绝、超时（60 秒）或链路断开保持原样。
 - **其他**：首次启动有 5 步引导（选角色 → 蓝牙权限 → 配对连接 → 通知使用权 → 电池与后台）；主页卡片可以在设置里长按拖动排序；能识别 ColorOS / HyperOS / OriginOS / Flyme / HarmonyOS / MagicOS / One UI / myui（联想摩托罗拉）/ AOSP，并按 ROM 给后台保活步骤和跳转；设置页有兼容性自检，可以把诊断报告一键复制出来发我；页面顶部固定放了仓库地址。
 
 ## 保活
@@ -100,6 +101,7 @@ Still in RC. Grab the latest APK from [Releases](https://github.com/MHANSERC/Dua
   - Auto-mute when near: while both phones are connected, notifications that would be mirrored stay silent and still on this phone, leaving the alerting to the other phone. Off by default.
   - Find phone: one tap makes the other phone ring on the alarm stream, vibrate continuously and post a notification with a "Stop ringing" button; it is audible even when silenced, and stops after at most 120 seconds.
   - Art skin: an optional visual skin — glowing status dot / primary buttons, a soft edge animation while charging, and so on.
+- **Peer confirmation for sensitive changes**: disabling Find phone, or disabling / changing settings of the Lost-phone alarm, only takes effect after the connected peer taps "Allow"; a denial, a 60-second timeout or a dropped link leaves everything unchanged.
 - **Other bits**: a 5-step first-run wizard (role → Bluetooth permissions → pairing/connection → notification access → battery/background); home cards can be reordered by long-press and drag in Settings; ROM detection for ColorOS / HyperOS / OriginOS / Flyme / HarmonyOS / MagicOS / One UI / myui (Lenovo Motorola) / AOSP with per-ROM keep-alive steps and intents; a compatibility self-check that copies a diagnostic report to the clipboard; a pinned repository link at the top of Settings.
 
 ## Keeping it alive

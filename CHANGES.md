@@ -2281,3 +2281,35 @@ batterystats 评估里 CPU 侧还有两处可削：① `MediaBridge.watchVolume`
 ### 验证
 
 - `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug` BUILD SUCCESSFUL；已 `adb -s 2edfbb59 install -r` 并截图对比：桌面图标前景在圆角方块内四周留白明显增大，居中正常、无裁切。
+
+## 未发布（敏感操作对端确认：关闭找手机 / 关闭或修改防丢报警须对端允许，2026-12-23）
+
+### 需求
+
+关闭「找手机」模块，或关闭 / 修改「防丢报警」模块（含模块停用与全部设置项）会削弱找回能力，不能本机单方面生效，必须由已连接的对端确认后才允许修改。
+
+### 改动
+
+- `core-proto/Paths.kt`：新增宿主静态路径 `GUARD_REQ = "/guard/req"`、`GUARD_RESP = "/guard/resp"`（不受模块启停影响；协议仍 V3，仅加路径）。
+- 新增 `module/GuardCodec.kt`（纯逻辑）：`GuardPolicy` 判定哪些操作需确认（停用：找手机 / 防丢报警；改设置：仅防丢报警）；`GuardCodec` 负责请求/应答扁平 JSON 编解码（畸形 JSON、缺字段、类型不符一律返回 null）与 SWITCH 值的中文展示（true/false → 开启/关闭）。
+- 新增 `module/GuardConfirm.kt`：
+  - 发起端：`requestDisable` / `requestLostSetting` 先查链路已连接、无待确认请求，生成 UUID 请求经 `/guard/req` 发出；本地先不改；`pending` StateFlow 供界面显示等待；只有收到 `approve=true` 的 `/guard/resp` 才执行停用或写设置；拒绝、60 秒超时、链路断开一律不改并回传原因；过期/未知应答忽略。
+  - 被请求端：`onRequest` 校验模块/操作/设置键合法后，弹高优先级通知（渠道 `duallink_guard_confirm_v1`，带「允许 / 拒绝」按钮，60 秒自动消失；锁屏可见）+ 应用内 `AlertDialog`（两处共用 `respond`）；`/guard/resp` 由 `GuardConfirmReceiver`（exported=false）处理；未授予通知权限时记日志并放弃确认。
+- `link/LinkHub.kt`：`frameRoutes` 注册 `/guard/req`、`/guard/resp`；`setState` 断链时通知 `GuardConfirm.onLinkStateChanged(false)`，等待中请求立即失败不等超时。
+- `ui/ModuleDetailScreen.kt` / `ui/ModuleListScreen.kt`：停用找手机 / 防丢报警改为走 `GuardConfirm.requestDisable`，防丢报警设置项（`ModuleSettingAware` 写入前）改为走 `GuardConfirm.requestLostSetting`；等待期间禁用开关并显示「等待对端确认…」，结果提示成功 / 被拒 / 超时 / 未连接；详情页文案补充「停用需对端确认」「修改防丢报警设置需对端确认」。
+- `MainActivity.kt`：收集 `GuardConfirm.incomingUi`，前台收到请求时弹不可点外部关闭的 `AlertDialog`（允许 / 拒绝），与通知按钮二选一确认。
+- `AndroidManifest.xml`：新增 `GuardConfirmReceiver`（exported=false）。
+- `README.md` 两语种补充确认规则说明。
+- 新增 `GuardCodecTest` 9 例（策略边界、请求/应答编解码、特殊字符转义、缺字段/空串/畸形 JSON/类型错误、展示值转换）。
+- 未改协议版本（仍 V3）、依赖、版本号。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest :core-proto:test`：BUILD SUCCESSFUL（107+ 例全过）。
+- 双机真机（`2edfbb59` 备用机 ↔ `9e1d07a6` 主力机，同 debug 包，已连接）：
+  - 备用机在模块列表关「找手机」→ 本地保持启用、提示「等待对端确认：关闭「找手机」模块…」；主力机前台弹确认框 → 点「允许」→ 备用机模块停用、提示「对端已确认，修改已生效」；
+  - 再启用后重复，主力机点「拒绝」→ 备用机保持启用、提示「对端拒绝了本次操作」；
+  - 备用机改防丢报警「断连报警」开关 → 主力机提示「把「防丢报警」的「断连报警」改为「关闭」」→ 允许后设置落盘；恢复为「开启」同样经确认生效；
+  - 备用机启用/停用「防丢报警」模块 → 停用需主力机「允许」后才落盘（`module_disabled` 出现 `builtin_lost`）；
+  - 测试后设备状态已恢复：找手机启用、防丢报警停用、断连报警开启（默认值）。
+- 未真机点测：后台/锁屏时通知栏「允许 / 拒绝」按钮，以及 60 秒超时与断链中途失败路径（逻辑已写，超时/断链走同一回调）。

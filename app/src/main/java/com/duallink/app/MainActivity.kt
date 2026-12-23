@@ -65,6 +65,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material.icons.Icons
@@ -88,6 +89,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -174,6 +176,7 @@ import com.duallink.app.prefs.Prefs.secondaryToPrimary
 import com.duallink.app.notif.NotifGuard
 import com.duallink.app.notif.NotifListenerService
 import com.duallink.app.prefs.Prefs.startPermissionDone
+import com.duallink.app.module.GuardConfirm
 import com.duallink.app.module.ModuleRegistry
 import com.duallink.app.module.ModuleSettings
 import com.duallink.app.module.builtin.BatteryModule
@@ -265,6 +268,32 @@ class MainActivity : ComponentActivity() {
                     color = MaterialTheme.colorScheme.background
                 ) {
                     val appCtx = LocalContext.current
+                    // 敏感操作对端确认（关闭找手机 / 关闭或修改防丢报警）：应用在前台时直接弹窗，
+                    // 用户必须点「允许 / 拒绝」；后台/锁屏时由 GuardConfirm 的高优先级通知承载同一确认。
+                    val guardReq by GuardConfirm.incomingUi.collectAsState()
+                    val currentGuard = guardReq
+                    if (currentGuard != null) {
+                        AlertDialog(
+                            onDismissRequest = { /* 必须明确允许或拒绝，点外部/返回不关闭；超时自动撤 */ },
+                            title = { Text("对端请求确认") },
+                            text = {
+                                Text(
+                                    "对端请求${currentGuard.summary}，是否允许？\n" +
+                                        "允许后对端才会生效；拒绝则对端保持原样。"
+                                )
+                            },
+                            confirmButton = {
+                                Button(onClick = { GuardConfirm.respond(appCtx, currentGuard.id, approve = true) }) {
+                                    Text("允许")
+                                }
+                            },
+                            dismissButton = {
+                                OutlinedButton(onClick = { GuardConfirm.respond(appCtx, currentGuard.id, approve = false) }) {
+                                    Text("拒绝")
+                                }
+                            },
+                        )
+                    }
                     // 首启分支（#27 首次引导合一）：没走过引导就先走「角色 → 蓝牙权限 → 配对与连接
                     // → 通知使用权 → 电池与后台」五步向导，免得进了主页才发现扫描不到对端、收不到通知。
                     // 注意 MirrorScreen 内部行为（含 LinkService.ensureRunning）一点没动，这里只做入口切换。

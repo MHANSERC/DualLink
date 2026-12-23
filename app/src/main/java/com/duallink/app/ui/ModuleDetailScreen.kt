@@ -23,6 +23,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,6 +34,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.duallink.app.module.Capability
+import com.duallink.app.module.GuardConfirm
+import com.duallink.app.module.GuardPolicy
 import com.duallink.app.module.CapabilityGateway
 import com.duallink.app.module.DualLinkModule
 import com.duallink.app.module.ModuleRegistry
@@ -83,6 +86,15 @@ fun ModuleDetailScreen(
         mutableStateOf(granted)
     }
     var selfCheckResult by remember(module.id) { mutableStateOf("") }
+    // 敏感操作对端确认（关闭找手机 / 关闭或修改防丢报警）：等待状态与结果提示
+    val pendingRequest by GuardConfirm.pending.collectAsState()
+    var guardMsg by remember(module.id) { mutableStateOf("") }
+    val guardBusy = pendingRequest?.moduleId == module.id
+    val guardNote = when {
+        guardBusy && pendingRequest != null -> "等待对端确认：${pendingRequest!!.summary}…"
+        guardMsg.isNotEmpty() -> guardMsg
+        else -> ""
+    }
 
     // 说明页是详情页的下一层：返回只回退这一层，不打断用户在模块区的浏览位置。
     // 放在所有 remember 之后，避免条件分支改变组合顺序
@@ -104,13 +116,32 @@ fun ModuleDetailScreen(
         changedCount = changedCount,
         grantedCapabilities = grants.value,
         selfCheckResult = selfCheckResult,
+        guardNote = guardNote,
+        guardBusy = guardBusy,
         onBack = onBack,
         onToggleEnabled = { next ->
-            ModuleRegistry.setEnabled(ctx, module.id, next)
-            enabled = next
+            if (enabled && !next && GuardPolicy.requiresDisableConfirm(module.id)) {
+                // 关闭找手机 / 防丢报警必须经对端确认：发出申请，批准回调里才真正停用
+                guardMsg = ""
+                GuardConfirm.requestDisable(ctx, module.id) { ok, msg ->
+                    if (ok) enabled = false
+                    guardMsg = msg
+                }
+            } else {
+                ModuleRegistry.setEnabled(ctx, module.id, next)
+                enabled = next
+                guardMsg = ""
+            }
         },
         onSettingChange = { setting, raw ->
-            if (ModuleSettings.write(ctx, module, setting.key, raw)) {
+            if (GuardPolicy.requiresSettingConfirm(module.id)) {
+                // 修改防丢报警设置同样必须经对端确认；批准回调里才落盘并刷新界面
+                guardMsg = ""
+                GuardConfirm.requestLostSetting(ctx, setting.key, raw) { ok, msg ->
+                    if (ok) settingsRefresh++
+                    guardMsg = msg
+                }
+            } else if (ModuleSettings.write(ctx, module, setting.key, raw)) {
                 settingsRefresh++
                 ModuleRegistry.notifySettingChanged(ctx, module, setting.key, raw)
             }
@@ -147,6 +178,8 @@ private fun ModuleDetailContent(
     changedCount: Int,
     grantedCapabilities: Set<String>,
     selfCheckResult: String,
+    guardNote: String = "",
+    guardBusy: Boolean = false,
     onBack: () -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
     onSettingChange: (ModuleSetting, String) -> Unit,
@@ -224,14 +257,29 @@ private fun ModuleDetailContent(
                     Column(Modifier.weight(1f)) {
                         Text("启用模块", style = MaterialTheme.typography.bodySmall)
                         Text(
-                            "停用后模块收不到任何帧，设置与授权都保留",
+                            "停用后模块收不到任何帧，设置与授权都保留" +
+                                if (GuardPolicy.requiresDisableConfirm(module.id)) "；停用需对端确认" else "",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Switch(checked = enabled, onCheckedChange = onToggleEnabled)
+                    Switch(
+                        checked = enabled,
+                        enabled = !guardBusy,
+                        onCheckedChange = onToggleEnabled,
+                    )
                 }
             }
+        }
+
+        // 对端确认状态 / 结果（发起端）
+        if (guardNote.isNotEmpty()) {
+            Text(
+                guardNote,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (guardBusy) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
         }
 
         // 找手机（#18）：设置声明里没有「按钮」类型，响铃动作单独用宿主操作卡承载。
@@ -243,6 +291,13 @@ private fun ModuleDetailContent(
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("模块设置", style = MaterialTheme.typography.titleSmall)
+                if (GuardPolicy.requiresSettingConfirm(module.id)) {
+                    Text(
+                        "修改防丢报警设置需要已连接对端并在对端确认后生效；等待期间保持原值。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 ModuleDeclarativeRenderer(
                     module = module,
                     values = values,
