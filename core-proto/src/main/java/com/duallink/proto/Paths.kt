@@ -9,6 +9,14 @@ package com.duallink.proto
 object Paths {
     const val HELLO = "/hello"
     /**
+     * 加密的完整握手声明（hello v5，第二阶段）。
+     *
+     * 明文 `/hello` 只带最小信封（v / nonce / eph）；双方用临时 ECDH 派生信封密钥后，
+     * 把完整 `HelloClaims`（deviceId / 身份公钥 / 角色 / 开关方向 / caps / ts + 签名）
+     * 放进本路径，用信封密钥 AES-256-GCM + HMAC 加密传输。验签通过后派生最终会话密钥。
+     */
+    const val HELLO_AUTH = "/hello/auth"
+    /**
      * 握手密钥确认（2026-12-23，hello v4）。
      *
      * 双方派生会话密钥后各发一帧 AEAD 认证 + HMAC 的 `/hs/confirm`（body = 对端 hello 里的会话 nonce，即接收方自己的 nonce）；

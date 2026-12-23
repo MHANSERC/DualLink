@@ -30,16 +30,17 @@
 - 云端中转和账号体系不做。
 - 协议里留了 `/poke`（戳一下）的路径，还没实现。
 
-## 协议与安全（V3 帧 + hello v4 握手：除首次配对 TOFU 外，已补齐握手参数篡改与重放假连接）
+## 协议与安全（V3 帧 + hello v5 握手：明文元数据收敛、全字段签名与密钥确认）
 
-链路是经典蓝牙 RFCOMM 上的自定义帧：长度前缀 + path 路由，加新功能只加新 path。帧格式为 V3，`/hello` 握手 2026-12-23 起升级为 v4：
+链路是经典蓝牙 RFCOMM 上的自定义帧：长度前缀 + path 路由，加新功能只加新 path。帧格式为 V3，`/hello` 握手 2026-12-23 起升级为 v5：
 
 - 每台设备在 AndroidKeyStore 里有一把 P-256 身份密钥，私钥不出安全硬件。第一次连接按 TOFU 记住对方公钥，之后公钥对不上直接拒绝。
-- `/hello` 带身份签名，覆盖版本、deviceId、nonce、临时公钥、身份公钥、角色、镜像/音乐开关与方向、caps、时间戳等**全部字段**；验签通过才放行，且这些字段全部纳入握手摘要。每次连接都会重新生成临时 ECDH 密钥，再用 HKDF-SHA256 派生该会话的 HMAC 密钥和 AES 密钥。
-- 派生密钥后双端互发一帧 AEAD + HMAC 的 `/hs/confirm`（回显对方 nonce）；收到对端这帧才进入「已连接」并落定对端身份绑定与状态，重放旧 `/hello` 伪造不出这帧，会在 6 秒确认超时后断开。
+- 明文 `/hello` 只是**最小信封**：只带版本、每会话随机 nonce 与临时 ECDH 公钥，不再明文出现 deviceId、身份公钥、角色或开关方向等稳定元数据。
+- 双方先用临时 ECDH 派生信封密钥，再把完整声明（deviceId、身份公钥、角色、镜像/音乐开关方向、caps、时间戳）连同身份签名放进 AES-256-GCM + HMAC 的 `/hello/auth` 加密交换；签名覆盖**全部字段**并全部纳入握手摘要，验签通过才派生最终会话密钥（HKDF-SHA256）。
+- 派生最终密钥后双端互发一帧 AEAD + HMAC 的 `/hs/confirm`（回显对方 nonce）；收到对端这帧才进入「已连接」并落定对端身份绑定与状态，重放旧 `/hello` 伪造不出这帧，会在 6 秒确认超时后断开。
 - 业务帧用 AES-256-GCM 加密，带帧尾 HMAC 和 seq / nonce 防重放，未加密或认证不过的帧直接断链。
 
-需要知道的边界：`/hello` 本身还是明文，链路上的旁观者能看到 deviceId、公钥、签名与握手配置，看不到通知和音乐内容；首次配对仍然是 TOFU，没有扫码之类的带外核对；清数据、卸载重装或者刷机后会丢掉 Keystore 里的身份密钥，得在本机首页点「解除绑定」再重新配对。hello v4 与 RC3 及更早版本不互通，两台手机必须装同一个新包。
+需要知道的边界：明文 `/hello` 仍暴露每会话随机的 nonce、临时公钥以及帧路径/长度/时序，但同一设备两次连接之间无法靠它关联；看不到通知和音乐内容。首次配对仍然是 TOFU，没有扫码之类的带外核对；清数据、卸载重装或者刷机后会丢掉 Keystore 里的身份密钥，得在本机首页点「解除绑定」再重新配对。hello v5 与 v4 / RC3 及更早版本不互通，两台手机必须装同一个新包。
 
 日志面板、logcat 和主页状态行只打 deviceId 前 6 位，蓝牙 MAC 只留前三段。
 
@@ -116,14 +117,15 @@ Background killing is the usual pain on Chinese OEM ROMs. DualLink holds the lin
 
 ## Protocol and security
 
-The link is a custom framed protocol over Classic Bluetooth RFCOMM: length prefix plus path routing, so new features just add new paths. Frames stay on V3; the `/hello` handshake moved to v4 on 2026-12-23:
+The link is a custom framed protocol over Classic Bluetooth RFCOMM: length prefix plus path routing, so new features just add new paths. Frames stay on V3; the `/hello` handshake moved to v5 on 2026-12-23:
 
 - Each device keeps a P-256 identity key in AndroidKeyStore; the private key never leaves secure hardware. First connection is TOFU — the peer's public key is pinned to its deviceId, and a mismatch rejects the connection later.
-- `/hello` carries an identity signature covering **every field** (version, deviceId, nonce, ephemeral key, identity key, role, mirror/media switches and directions, caps, timestamp); it is only accepted after verification, and all fields feed the handshake transcript. Every connection generates fresh ephemeral ECDH keys and derives that session's HMAC key and AES key with HKDF-SHA256.
-- After key derivation both sides send an AEAD + HMAC `/hs/confirm` frame (echoing the peer's nonce). A session only becomes "connected" and commits peer identity/state after receiving that frame; replayed old `/hello` messages cannot produce it and time out after 6 seconds.
+- Plaintext `/hello` is only a **minimal envelope**: version, a fresh per-session nonce and an ephemeral ECDH public key — no deviceId, identity key, role or switch directions in the clear.
+- Both sides derive envelope keys from ephemeral ECDH, then exchange the full claims (deviceId, identity key, role, mirror/media switches and directions, caps, timestamp) plus an identity signature in an AES-256-GCM + HMAC `/hello/auth` frame; the signature covers **every field** and all fields feed the handshake transcript. After verification the final session keys are derived with HKDF-SHA256.
+- After final keys both sides send an AEAD + HMAC `/hs/confirm` frame (echoing the peer's nonce). A session only becomes "connected" and commits peer identity/state after receiving that frame; replayed old `/hello` messages cannot produce it and time out after 6 seconds.
 - Business frames are encrypted with AES-256-GCM, with a frame-tail HMAC and seq/nonce replay protection; unencrypted or unauthenticated frames drop the link.
 
-Boundaries worth knowing: `/hello` itself is still plaintext, so an observer on the link can see deviceId, public keys, the signature and handshake config, but not notification or media content. First pairing is TOFU (no QR-code style out-of-band check). Clearing app data, reinstalling or flashing loses the Keystore identity key — tap "Unbind" on the home screen and pair again. hello v4 does not talk to RC3 or earlier, so both phones must run the same new build.
+Boundaries worth knowing: plaintext `/hello` still exposes the per-session nonce, ephemeral key plus frame path/size/timing, but sessions cannot be linked across connections by device identity; notification and media content stay private. First pairing is TOFU (no QR-code style out-of-band check). Clearing app data, reinstalling or flashing loses the Keystore identity key — tap "Unbind" on the home screen and pair again. hello v5 does not talk to v4 / RC3 or earlier, so both phones must run the same new build.
 
 The log panel, logcat and home status lines only show the first 6 characters of deviceId, and Bluetooth MACs keep only the first three octets.
 

@@ -26,14 +26,14 @@ import javax.crypto.spec.SecretKeySpec
  *   被动抓到一次握手即可算出密钥并伪造后续帧；
  * - 载荷在应用层明文，只靠蓝牙链路加密。
  *
- * V3 流程（每轮新 socket）：
+ * 当前流程（协议 V3 帧 · hello v5 握手，每轮新 socket）：
  * 1. 每端生成**临时 ECDH 密钥对**（P-256，secp256r1，内存中、会话结束即弃）；
- * 2. `/hello` 仍明文，但携带：会话 nonce、`eph`（临时公钥 SPKI Base64）、
- *    `idPub`（长期身份公钥 SPKI Base64）、`sig`（用身份私钥对 hello 摘要的 ECDSA 签名）；
- * 3. 收到对端 hello 后先验签（证明对端持有该 deviceId 绑定的身份私钥），
- *    再做 ECDH 得到共享秘密，把**按 deviceId 排序后的完整握手摘要**作为 HKDF salt，
- *    派生两把 32 字节会话密钥：`hmacKey`（帧尾 HMAC）与 `aeadKey`（AES-256-GCM 载荷加密）；
- * 4. 其余所有帧的 body 用 `aeadKey` 加密（见 [FrameCodec]），`/hello` 之外不再有明文载荷。
+ * 2. 明文 `/hello` 只发**最小信封**：版本、会话 nonce、`eph`（临时公钥）—— 不含 deviceId、
+ *    身份公钥、角色或开关配置；双方各自用 ECDH 临时密钥 + nonce/eph 摘要派生**信封密钥**；
+ * 3. 完整 `HelloClaims`（deviceId、`idPub`、role、开关方向、caps、ts）加身份签名放进
+ *    `/hello/auth`，用信封密钥加密交换；收到后验签（证明对端持有该 deviceId 绑定的私钥）；
+ * 4. 验签通过再用 ECDH 共享秘密 + 完整握手摘要派生最终会话密钥（`hmacKey` / `aeadKey`）；
+ * 5. 双端互发 AEAD + HMAC 的 `/hs/confirm`，收到确认才算连接建立；其余帧全部加密 + HMAC。
  *
  * 本对象零 Android 依赖：JVM 上用 SunEC，Android 上走系统 JCA（无新依赖）。
  */
@@ -49,11 +49,14 @@ object HandshakeCrypto {
     const val SIGNATURE_ALGORITHM: String = "SHA256withECDSA"
 
     /**
-     * `/hello` 握手协议版本（协议 V3 的帧格式不变；2026-12-23 起握手载荷升级为 v4）：
-     * - 签名覆盖 `/hello` 全部字段（不止 deviceId / nonce / eph）并纳入握手摘要，防参数篡改；
-     * - 双端在派生会话密钥后还要互发一帧 AEAD 认证确认（见 [com.duallink.proto.Paths.HS_CONFIRM]）。
+     * `/hello` 握手协议版本（协议 V3 的帧格式不变；2026-12-23 起握手升级为 v5）：
+     * - 明文 `/hello` 收敛为**最小信封**：只带 `v / nonce / eph`（全是每会话随机值），
+     *   deviceId、身份公钥、角色、开关方向等元数据全部不再明文出现；
+     * - 双方先用临时 ECDH 派生**信封密钥**，再把完整 `HelloClaims`（含签名）放进
+     *   `/hello/auth` 加密交换；验签通过后派生最终会话密钥（摘要覆盖完整声明）；
+     * - 双端再互发一帧 AEAD+HMAC 的 `/hs/confirm` 密钥确认，确认后才进入 CONNECTED。
      */
-    const val HELLO_VERSION: Int = 4
+    const val HELLO_VERSION: Int = 5
 
     /** 公钥 DER 上限：P-256 SPKI 约 91 字节，超过这个量级必非法，防畸形输入。 */
     const val MAX_PUBLIC_KEY_DER: Int = 256
@@ -62,8 +65,10 @@ object HandshakeCrypto {
     const val MAX_SIGNATURE_DER: Int = 256
 
     private const val DOMAIN_TRANSCRIPT = "DualLink/V3/transcript"
-    private const val DOMAIN_HELLO = "DualLink/HELLO/v4"
+    private const val DOMAIN_HELLO = "DualLink/HELLO/v5"
     private const val DOMAIN_SESSION_KEYS = "DualLink/V3/session-keys"
+    private const val DOMAIN_ENVELOPE_SALT = "DualLink/V5/envelope-salt"
+    private const val DOMAIN_ENVELOPE_KEYS = "DualLink/V5/envelope-keys"
 
     private val random = SecureRandom()
 
@@ -90,8 +95,18 @@ object HandshakeCrypto {
         val ts: Long,
     )
 
-    /** 解析后的 `/hello`：claims 与签名分开存放，验签前不得信任任何 claim。 */
+    /** 解析后的 `/hello/auth`：claims 与签名分开存放，验签前不得信任任何 claim。 */
     class ParsedHello(val claims: HelloClaims, val signature: ByteArray)
+
+    /**
+     * 明文 `/hello` 的最小信封（hello v5）：只暴露每会话随机的 `v / nonce / eph`。
+     * 稳定的 deviceId、身份公钥与全部配置都不在明文里；它们只在 `/hello/auth` 加密后交换。
+     */
+    class HelloEnvelope(
+        val version: Int,
+        val nonce: String,
+        val ephSpki: ByteArray,
+    )
 
     /** 单字段 Base64 上限：P-256 公钥约 124 字符、签名约 96 字符，512 足够且防超大输入。 */
     private const val MAX_B64_CHARS = 512
@@ -305,6 +320,62 @@ object HandshakeCrypto {
         return runCatching { Base64.getDecoder().decode(s) }.getOrNull()
     }
 
+    // ---------------------------------------------------------------- hello v5 明文信封
+
+    /** 组明文 `/hello` 最小信封（只有版本、会话 nonce、临时公钥）。 */
+    fun encodeHelloEnvelope(version: Int, nonce: String, ephSpki: ByteArray): String {
+        val enc = Base64.getEncoder()
+        return JsonFlat.encode(
+            linkedMapOf(
+                "v" to version,
+                "nonce" to nonce,
+                "eph" to if (ephSpki.isNotEmpty()) enc.encodeToString(ephSpki) else "",
+            )
+        )
+    }
+
+    /** 解析明文 `/hello` 信封；缺字段 / 类型不符 / Base64 非法一律返回 null。 */
+    fun parseHelloEnvelope(raw: String): HelloEnvelope? {
+        val map = runCatching { JsonFlat.decode(raw) }.getOrNull() ?: return null
+        val version = (map["v"] as? Number)?.toInt() ?: return null
+        val nonce = map["nonce"] as? String ?: return null
+        val eph = decodeB64Field(map["eph"]) ?: return null
+        return HelloEnvelope(version, nonce, eph)
+    }
+
+    /**
+     * 信封密钥（hello v5 阶段一）：ECDH(临时私钥, 对端临时公钥) + 双方 (nonce, eph) 排序摘要，
+     * 走 HKDF-SHA256；info 与最终会话密钥不同域，只用于加密 `/hello/auth`。
+     */
+    fun deriveEnvelopeKeys(
+        local: EphemeralKeyPair,
+        localNonce: String,
+        peerNonce: String,
+        peerEphSpki: ByteArray,
+    ): SessionKeys {
+        val shared = sharedSecret(local, peerEphSpki)
+        val a = EnvelopeEntry(localNonce, local.publicKeySpki)
+        val b = EnvelopeEntry(peerNonce, peerEphSpki)
+        val ordered = if (compareEnvelopeEntries(a, b) <= 0) listOf(a, b) else listOf(b, a)
+        val out = ByteArrayOutputStream()
+        out.write(DOMAIN_ENVELOPE_SALT.toByteArray(Charsets.UTF_8))
+        for (e in ordered) {
+            putLengthPrefixed(out, e.nonce.toByteArray(Charsets.UTF_8))
+            putLengthPrefixed(out, e.eph)
+        }
+        val salt = MessageDigest.getInstance("SHA-256").digest(out.toByteArray())
+        val okm = hkdfSha256(
+            ikm = shared,
+            salt = salt,
+            info = DOMAIN_ENVELOPE_KEYS.toByteArray(Charsets.UTF_8),
+            length = KEY_SIZE * 2,
+        )
+        return SessionKeys(
+            hmacKey = okm.copyOfRange(0, KEY_SIZE),
+            aeadKey = okm.copyOfRange(KEY_SIZE, KEY_SIZE * 2),
+        )
+    }
+
     // ---------------------------------------------------------------- 会话密钥派生
 
     /**
@@ -432,6 +503,14 @@ object HandshakeCrypto {
 
     private fun putBoolean(out: ByteArrayOutputStream, v: Boolean) {
         out.write(if (v) 1 else 0)
+    }
+
+    private class EnvelopeEntry(val nonce: String, val eph: ByteArray)
+
+    private fun compareEnvelopeEntries(a: EnvelopeEntry, b: EnvelopeEntry): Int {
+        val c = a.nonce.compareTo(b.nonce)
+        if (c != 0) return c
+        return compareBytes(a.eph, b.eph)
     }
 
     private fun compareClaims(a: HelloClaims, b: HelloClaims): Int {

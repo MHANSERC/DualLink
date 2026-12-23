@@ -79,7 +79,7 @@ class HandshakeCryptoTest {
         }
     }
 
-    // ---------------------------------------------------------------- 测试夹具（hello v4）
+    // ---------------------------------------------------------------- 测试夹具（hello v5）
 
     private fun claims(
         deviceId: String,
@@ -181,7 +181,7 @@ class HandshakeCryptoTest {
             "对端 deviceId 不同" to HandshakeCrypto.deriveSession(
                 ephA, cA, claims("device-C", nonceB, ephB, idB),
             ),
-            // hello v4：以下字段以前不在签名/摘要里，现在任一变化都必须换密钥
+            // hello v5：以下字段以前不在签名/摘要里，现在任一变化都必须换密钥
             "对端 role 不同" to HandshakeCrypto.deriveSession(
                 ephA, cA, claims("device-B", nonceB, ephB, idB, role = "SECONDARY"),
             ),
@@ -342,7 +342,7 @@ class HandshakeCryptoTest {
             "用另一把身份公钥验签" to HandshakeCrypto.verifyHelloSignature(
                 claims("device-A", nonceA, eph, idOther), sig,
             ),
-            // hello v4 新增覆盖的字段：改任一字段也应验签失败
+            // hello v5 新增覆盖的字段：改任一字段也应验签失败
             "role 被改" to HandshakeCrypto.verifyHelloSignature(
                 claims("device-A", nonceA, eph, idA, role = "SECONDARY"), sig,
             ),
@@ -452,6 +452,63 @@ class HandshakeCryptoTest {
         // 旧版 RC3 的 /hello 没有 mP2s / ts 等 v4 严格字段 → 解析直接 null
         val legacy = "{\"v\":3,\"deviceId\":\"device-A\",\"nonce\":\"$nonceA\",\"eph\":\"\",\"idPub\":\"\",\"sig\":\"\",\"role\":\"PRIMARY\",\"enabled\":true,\"p2s\":true,\"s2p\":false,\"mEnabled\":false,\"caps\":\"notif,media\",\"ts\":1}"
         org.junit.Assert.assertNull(HandshakeCrypto.parseHelloJson(legacy))
+    }
+
+    // ---------------------------------------------------------------- hello v5 明文信封
+
+    @Test
+    fun `hello 信封只含版本与随机值且可往返`() {
+        val eph = HandshakeCrypto.generateEphemeral()
+        val json = HandshakeCrypto.encodeHelloEnvelope(HandshakeCrypto.HELLO_VERSION, nonceA, eph.publicKeySpki)
+        // 明文信封不含任何稳定标识或配置字段
+        for (field in listOf("deviceId", "idPub", "sig", "role", "enabled", "p2s", "caps", "ts")) {
+            assertFalse("明文信封不应包含 $field", json.contains("\"$field\""))
+        }
+        val env = HandshakeCrypto.parseHelloEnvelope(json)!!
+        assertEquals(HandshakeCrypto.HELLO_VERSION, env.version)
+        assertEquals(nonceA, env.nonce)
+        assertArrayEquals(eph.publicKeySpki, env.ephSpki)
+    }
+
+    @Test
+    fun `hello 信封缺字段或非法类型被拒`() {
+        val eph = HandshakeCrypto.generateEphemeral()
+        val json = HandshakeCrypto.encodeHelloEnvelope(HandshakeCrypto.HELLO_VERSION, nonceA, eph.publicKeySpki)
+        org.junit.Assert.assertNull(HandshakeCrypto.parseHelloEnvelope("{\"v\":5,\"nonce\":\"$nonceA\"}"))
+        org.junit.Assert.assertNull(HandshakeCrypto.parseHelloEnvelope(json.replace("\"eph\":", "\"ephX\":")))
+        org.junit.Assert.assertNull(HandshakeCrypto.parseHelloEnvelope(""))
+    }
+
+    @Test
+    fun `两端信封密钥一致且随 nonce 或临时公钥变化`() {
+        val ephA = HandshakeCrypto.generateEphemeral()
+        val ephB = HandshakeCrypto.generateEphemeral()
+        val ephC = HandshakeCrypto.generateEphemeral()
+        val kA = HandshakeCrypto.deriveEnvelopeKeys(ephA, nonceA, nonceB, ephB.publicKeySpki)
+        val kB = HandshakeCrypto.deriveEnvelopeKeys(ephB, nonceB, nonceA, ephA.publicKeySpki)
+        assertTrue(kA.matches(kB))
+        val otherNonce = "00000000000000000000000000000001"
+        val cases = listOf(
+            "对端 nonce 不同" to HandshakeCrypto.deriveEnvelopeKeys(ephA, nonceA, otherNonce, ephB.publicKeySpki),
+            "对端临时公钥不同" to HandshakeCrypto.deriveEnvelopeKeys(ephA, nonceA, nonceB, ephC.publicKeySpki),
+        )
+        for ((name, k) in cases) assertFalse("$name 时应换信封密钥", kA.matches(k))
+        // 信封密钥与最终会话密钥使用不同 HKDF info，不能互相替代
+        val cA = claims("device-A", nonceA, ephA, newIdentity())
+        val cB = claims("device-B", nonceB, ephB, newIdentity())
+        val finalKeys = HandshakeCrypto.deriveSession(ephA, cA, cB)
+        assertFalse(kA.matches(finalKeys))
+    }
+
+    @Test
+    fun `信封密钥派生的对端公钥非法时抛异常`() {
+        val ephA = HandshakeCrypto.generateEphemeral()
+        try {
+            HandshakeCrypto.deriveEnvelopeKeys(ephA, nonceA, nonceB, ByteArray(32))
+            fail("非法临时公钥应抛 IllegalArgumentException")
+        } catch (e: IllegalArgumentException) {
+            assertTrue(e.message!!.contains("公钥"))
+        }
     }
 
     // ---------------------------------------------------------------- 指纹

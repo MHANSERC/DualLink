@@ -172,6 +172,23 @@ class LinkSession(
     @Volatile
     private var handshakeConfirmed: Boolean = false
 
+    /**
+     * hello v5：最终会话密钥是否已建立（`/hello/auth` 验签通过、[establishCrypto] 成功）。
+     * 为 false 时 [sessionKeys] 即使非空也只是「信封密钥」，只能收发 `/hello/auth`。
+     */
+    @Volatile
+    private var finalKeysEstablished: Boolean = false
+
+    /** hello v5：对端明文 `/hello` 信封（收到后记下，供认证帧校验与信封密钥派生）。 */
+    private class PeerEnvelope(val nonce: String, val ephSpki: ByteArray)
+
+    @Volatile
+    private var peerEnvelope: PeerEnvelope? = null
+
+    /** hello v5：本端完整声明 JSON（buildHello 生成），收到对端信封后加密作为 `/hello/auth` 发出。 */
+    @Volatile
+    private var pendingLocalHelloJson: String? = null
+
     /** 握手确认超时任务：进入 CONNECTED 或断链时取消。 */
     private var handshakeTimeoutJob: Job? = null
 
@@ -236,6 +253,12 @@ class LinkSession(
      */
     private val watchdogWake = Channel<Unit>(Channel.CONFLATED)
 
+    /**
+     * 退避等待的提前唤醒信号（蓝牙重新打开 / 对端 ACL 恢复）：由 [requestReconnectNow] 投递，
+     * 让 runLoop 不必等完当前退避（最长 32 秒）就立刻重试。
+     */
+    private val reconnectWake = Channel<Unit>(Channel.CONFLATED)
+
     private var mode: Mode = Mode.NONE
     private var peer: BluetoothDevice? = null
 
@@ -282,20 +305,20 @@ class LinkSession(
      *         调用方需要「真的发出去了」语义时应检查返回值（如音乐指令要提示用户没发出去）。
      */
     fun send(path: String, body: ByteArray = ByteArray(0)): Boolean {
-        // 握手期（socket 已连、密钥确认未完成）只允许发握手帧：/hello（明文）与 /hs/confirm（加密）。
+        // 握手期（socket 已连、密钥确认未完成）只允许发握手帧：/hello（明文）、
+        // /hello/auth（信封密钥加密的完整声明）与 /hs/confirm（最终密钥加密的确认）。
         // 业务帧在确认完成前一律丢弃，应用层也还没收到 CONNECTED 回调，本就不该有业务发送。
-        val isHandshakePath = path == Paths.HELLO || path == Paths.HS_CONFIRM
+        val isHandshakePath = path == Paths.HELLO || path == Paths.HELLO_AUTH || path == Paths.HS_CONFIRM
         val handshaking = state == LinkState.CONNECTING && isHandshakePath
         if (state != LinkState.CONNECTED && !handshaking) {
             Log.w(TAG, "未连接，丢弃 $path")
             return false
         }
-        // V3：/hello 是密钥协商帧（携带 eph / idPub / sig），对端收到它之前没有密钥，必须明文发；
-        // 其余路径一律加密 + HMAC，密钥未就绪时丢弃 —— 宁可不发，也不发明文业务帧。
+        // /hello 是唯一明文帧（v5 最小信封），其余一律加密 + HMAC；密钥未就绪时丢弃。
         val isHello = path == Paths.HELLO
         val k = if (isHello) null else sessionKeys
         if (!isHello && k == null) {
-            Log.w(TAG, "会话密钥未就绪，丢弃 $path（等 /hello 协商完成）")
+            Log.w(TAG, "会话密钥未就绪，丢弃 $path（等握手密钥协商完成）")
             return false
         }
         return pipeLock.withLock {
@@ -342,7 +365,9 @@ class LinkSession(
         val myNonce = sessionNonce
         val localEph = ephemeral
         val localIdPub = localIdentityProvider?.invoke()?.publicKeySpki
+        val env = peerEnvelope
         val ok = localEph != null && mine.isNotEmpty() &&
+            !finalKeysEstablished &&
             localClaims.version == HandshakeCrypto.HELLO_VERSION &&
             peerClaims.version == HandshakeCrypto.HELLO_VERSION &&
             localClaims.deviceId.trim() == mine &&
@@ -352,13 +377,17 @@ class LinkSession(
             peerClaims.deviceId.trim().isNotEmpty() &&
             SessionNonce.isValid(peerClaims.nonce) &&
             HandshakeCrypto.isValidPublicKey(peerClaims.ephSpki) &&
-            HandshakeCrypto.isValidPublicKey(peerClaims.idPubSpki)
+            HandshakeCrypto.isValidPublicKey(peerClaims.idPubSpki) &&
+            // hello v5：加密的 /hello/auth 声明必须与本轮明文信封一致（nonce 与临时公钥）
+            env != null &&
+            peerClaims.nonce == env.nonce &&
+            peerClaims.ephSpki.contentEquals(env.ephSpki)
         if (!ok) {
             Log.w(
                 TAG,
                 "会话密钥协商失败：本机 deviceId=${maskId(mine)} 对端=${maskId(peerClaims.deviceId)} " +
                     "本端/对端 nonce ${myNonce.length}/${peerClaims.nonce.length} 位 " +
-                    "本端临时密钥=${localEph != null} 身份公钥=${localIdPub != null}"
+                    "本端临时密钥=${localEph != null} 身份公钥=${localIdPub != null} 信封=${env != null}"
             )
             return false
         }
@@ -369,12 +398,13 @@ class LinkSession(
             return false
         }
         sessionKeys = keys
+        finalKeysEstablished = true
         Log.i(
             TAG,
             "会话密钥已建立｜本机 ${maskId(mine)}｜对端 ${maskId(peerClaims.deviceId)}｜" +
-                "P-256 ECDH + HKDF（协议 V3 / hello v4）"
+                "P-256 ECDH + HKDF（协议 V3 / hello v5）"
         )
-        // 密钥确认：发一帧加密帧，body 回显**对端 hello 里的会话 nonce**（对端收到时
+        // 密钥确认：发一帧最终密钥加密的帧，body 回显**对端 hello 里的会话 nonce**（对端收到时
         // 正好等于它自己的 sessionNonce）；对端必须能解出并回发同等的帧。
         if (!sendText(Paths.HS_CONFIRM, peerClaims.nonce)) {
             Log.w(TAG, "握手确认帧入队失败")
@@ -516,6 +546,14 @@ class LinkSession(
         setState(LinkState.IDLE, "已断开")
     }
 
+    /**
+     * 蓝牙恢复 / 对端 ACL 回来时由服务层调用：唤醒 runLoop 的退避等待，立刻重试一次。
+     * 只在重连等待窗口生效；平时投递的信号会在下次等待前清掉，不影响正常节奏。
+     */
+    fun requestReconnectNow() {
+        reconnectWake.trySend(Unit)
+    }
+
     fun destroy() {
         close()
         scope.cancel()
@@ -565,7 +603,14 @@ class LinkSession(
             val wait = BACKOFF_MS[attempt.coerceAtMost(BACKOFF_MS.size - 1)]
             attempt++
             setState(LinkState.RECONNECTING, "断开，${wait / 1000}s 后重连（第 $attempt 次）")
-            delay(wait)
+            // 清掉进入等待前残留的唤醒信号，再等「退避到点」或「蓝牙/ACL 恢复唤醒」
+            while (reconnectWake.tryReceive().isSuccess) {}
+            val woken = withTimeoutOrNull(wait) { reconnectWake.receive() } != null
+            if (woken) {
+                // 蓝牙重新打开 / 对端 ACL 回来时不必等满退避（最长 32s），立即重试并重置退避档位
+                attempt = 0
+                Log.i(TAG, "蓝牙/链路恢复，跳过退避立即重连")
+            }
         }
         setState(LinkState.IDLE, "已停止")
     }
@@ -625,6 +670,9 @@ class LinkSession(
         // 一律作废，否则重连后对端会用新密钥收到的帧被判「序号回退」而整批丢弃。
         // 临时 ECDH 密钥对与会话 nonce 每次新会话重新生成：上个会话抓到的帧在新密钥下作废。
         sessionKeys = null
+        finalKeysEstablished = false
+        peerEnvelope = null
+        pendingLocalHelloJson = null
         handshakeConfirmed = false
         handshakeTimeoutJob?.cancel()
         handshakeTimeoutJob = null
@@ -644,11 +692,19 @@ class LinkSession(
         setState(LinkState.CONNECTING, "已连上，等待握手确认：$peerDeviceName")
         onPeerDevice?.invoke(s.remoteDevice)
 
-        // 握手必须先入写队列、再启动读循环：否则读循环可能先收到对端 hello 并触发
-        // 应用层立刻回帧（加密帧），这些帧会抢在本端 hello 之前落到线上，
-        // 对端读到时还没有密钥 → 按「帧带 HMAC 但本端没有密钥」断链（V3 实测踩到）。
-        // hello 明文、seq=1，先入队后启动 writer/reader，线上顺序才有保证。
-        helloProvider?.let { sendText(Paths.HELLO, it()) }
+        // hello v5：先生成本端完整声明（buildHello 签名）缓存，明文 /hello 只发最小信封
+        // （v / nonce / eph）；收到对端信封、派生出信封密钥后，再把完整声明作为
+        // /hello/auth 加密发出。明文里不再出现 deviceId、身份公钥、角色与配置。
+        val fullHello = helloProvider?.invoke()
+        pendingLocalHelloJson = fullHello
+        if (fullHello == null) Log.w(TAG, "helloProvider 为空，无法发送 /hello/auth")
+        val envelopeJson = HandshakeCrypto.encodeHelloEnvelope(
+            HandshakeCrypto.HELLO_VERSION,
+            sessionNonce,
+            localEphemeralSpki,
+        )
+        // 握手帧先入写队列、再启动读循环：线上顺序保证 /hello（seq=1）先于任何加密帧。
+        sendText(Paths.HELLO, envelopeJson)
 
         writerJob = scope.launch { writerLoop() }
         readerJob = scope.launch { readerLoop(s) }
@@ -692,11 +748,27 @@ class LinkSession(
                 if (writeSignal.receiveCatching().isFailure) break
             }
         } catch (t: Throwable) {
-            Log.w(TAG, "写失败：${t.message}")
+            if (isExpectedWriteClose(t)) {
+                // 断链/关闭 socket 时写循环被取消或流关闭属预期，不再刷 W 级告警
+                Log.d(TAG, "写循环结束（链路已断开）：${t.javaClass.simpleName}: ${t.message}")
+            } else {
+                Log.w(TAG, "写失败：${t.javaClass.simpleName}: ${t.message}")
+            }
             // 写失败退出时必须清在途标记，否则 replyPong 会永久走队列回退分支。
             pipeLock.withLock { frameInFlight = false }
             closeSocketQuietly()
         }
+    }
+
+    /** 断链收尾阶段的写失败（job 取消 / socket 关闭）不算异常，只降级到 debug 日志。 */
+    private fun isExpectedWriteClose(t: Throwable): Boolean {
+        if (state != LinkState.CONNECTED) return true
+        val name = t.javaClass.simpleName
+        val msg = t.message.orEmpty()
+        return name.contains("Cancellation") ||
+            msg.contains("cancel", ignoreCase = true) ||
+            msg.contains("closed", ignoreCase = true) ||
+            msg.contains("Broken pipe", ignoreCase = true)
     }
 
     private suspend fun readerLoop(s: BluetoothSocket) {
@@ -723,6 +795,14 @@ class LinkSession(
                 if (!replayGuard.accept(frame.seq, frame.nonce)) {
                     Log.w(TAG, "丢弃重放/陈旧帧 ${frame.path}（seq=${frame.seq}）")
                     continue
+                }
+
+                // hello v5：信封阶段（只有信封密钥、身份尚未验签）只接受 /hello 与 /hello/auth，
+                // 防止能算出信封密钥的在途攻击者在认证完成前注入业务帧。
+                if (!finalKeysEstablished &&
+                    frame.path != Paths.HELLO && frame.path != Paths.HELLO_AUTH
+                ) {
+                    throw ProtocolException("握手认证完成前收到非握手帧 ${frame.path}")
                 }
 
                 dispatch(frame)
@@ -762,21 +842,79 @@ class LinkSession(
                 }
             }
 
-            Paths.HELLO -> {
-                // V4：本会话密钥已建立后忽略重复 / 重放的 hello，防止中途被旧 hello 重置密钥
-                if (sessionKeys != null) {
-                    Log.w(TAG, "忽略重复 / 重放的 hello（本会话密钥已建立）")
-                    return
-                }
-                val raw = frame.bodyText()
-                if (raw.isNotEmpty()) onPeerHello?.invoke(raw) else Log.w(TAG, "hello 为空")
-            }
+            Paths.HELLO -> onHelloEnvelope(frame.bodyText())
+            Paths.HELLO_AUTH -> onHelloAuth(frame.bodyText())
 
-            // V4 密钥确认：只有这帧（AEAD + HMAC 验证通过）才把连接从 CONNECTING 升到 CONNECTED。
+            // hello v5 密钥确认：只有这帧（AEAD + HMAC 验证通过）才把连接从 CONNECTING 升到 CONNECTED。
             Paths.HS_CONFIRM -> onHandshakeConfirmFrame(frame)
 
             else -> onFrame(frame)
         }
+    }
+
+    /**
+     * 处理对端明文 `/hello` 最小信封（v5）：只含 v / nonce / 临时公钥。
+     *
+     * 派生信封密钥（ECDH 临时密钥 + 双方 nonce/eph 摘要）后，把本端完整声明作为
+     * `/hello/auth` 加密发出；此时身份尚未认证，所以信封阶段只允许这两类握手帧。
+     */
+    private fun onHelloEnvelope(raw: String) {
+        if (peerEnvelope != null) {
+            Log.w(TAG, "忽略重复 / 重放的 hello 信封")
+            return
+        }
+        val env = HandshakeCrypto.parseHelloEnvelope(raw)
+        if (env == null || env.version != HandshakeCrypto.HELLO_VERSION ||
+            !SessionNonce.isValid(env.nonce) ||
+            !HandshakeCrypto.isValidPublicKey(env.ephSpki)
+        ) {
+            Log.w(TAG, "对端 /hello 信封非法或版本不匹配")
+            setState(LinkState.ERROR, "对端 /hello 非法或版本不匹配（双端需同版本），已断开")
+            closeSocketQuietly()
+            return
+        }
+        val localEph = ephemeral
+        if (localEph == null || !SessionNonce.isValid(sessionNonce)) {
+            Log.w(TAG, "本端临时密钥/nonce 未就绪，无法派生信封密钥")
+            setState(LinkState.ERROR, "本端握手密钥未就绪，已断开")
+            closeSocketQuietly()
+            return
+        }
+        val envKeys = try {
+            HandshakeCrypto.deriveEnvelopeKeys(localEph, sessionNonce, env.nonce, env.ephSpki)
+        } catch (e: Exception) {
+            Log.w(TAG, "信封密钥派生失败：${e.javaClass.simpleName}: ${e.message}")
+            setState(LinkState.ERROR, "握手信封密钥协商失败，已断开")
+            closeSocketQuietly()
+            return
+        }
+        peerEnvelope = PeerEnvelope(env.nonce, env.ephSpki)
+        sessionKeys = envKeys
+        val authJson = pendingLocalHelloJson
+        if (authJson.isNullOrEmpty()) {
+            Log.w(TAG, "本端 /hello/auth 声明缺失")
+            setState(LinkState.ERROR, "本端握手声明缺失，已断开")
+            closeSocketQuietly()
+            return
+        }
+        if (!sendText(Paths.HELLO_AUTH, authJson)) {
+            Log.w(TAG, "握手认证帧入队失败")
+        }
+    }
+
+    /** 处理信封密钥加密的 `/hello/auth`：应用层验签 / TOFU 并通过后派生最终会话密钥。 */
+    private fun onHelloAuth(raw: String) {
+        if (peerEnvelope == null || finalKeysEstablished || handshakeConfirmed) {
+            Log.w(TAG, "忽略重复 / 重放的 /hello/auth")
+            return
+        }
+        if (raw.isEmpty()) {
+            Log.w(TAG, "对端 /hello/auth 为空，断开")
+            setState(LinkState.ERROR, "对端握手认证帧为空，已断开")
+            closeSocketQuietly()
+            return
+        }
+        onPeerHello?.invoke(raw)
     }
 
     /**
@@ -788,8 +926,8 @@ class LinkSession(
      */
     private fun onHandshakeConfirmFrame(frame: Frame) {
         if (handshakeConfirmed) return
-        if (sessionKeys == null) {
-            Log.w(TAG, "握手确认帧到达但本端会话密钥未就绪，忽略")
+        if (!finalKeysEstablished || sessionKeys == null) {
+            Log.w(TAG, "握手确认帧到达但最终会话密钥未就绪，忽略")
             return
         }
         val expected = sessionNonce
@@ -977,6 +1115,9 @@ class LinkSession(
         // V3：密钥与临时 ECDH 密钥随会话一起销毁，避免下次连接沿用旧密钥
         // （对端已换设备时会全帧校验失败）。
         sessionKeys = null
+        finalKeysEstablished = false
+        peerEnvelope = null
+        pendingLocalHelloJson = null
         ephemeral = null
         handshakeConfirmed = false
         handshakeTimeoutJob?.cancel()

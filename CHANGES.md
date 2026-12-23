@@ -2416,3 +2416,31 @@ Android 13 及以上，直接装安装包（侧载）的应用开启「通知使
 
 - `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :core-proto:test :app:testDebugUnitTest assembleDebug`：BUILD SUCCESSFUL；core-proto 84 例、app 117 例全过（`HandshakeCryptoTest` 19 例，含全字段篡改、JSON 往返、旧版缺字段拒绝、本端声明一致性等）。
 - 真机未测（当前无设备在线）：需双端装同一新包验证握手确认、重连、角色撞车、通知/音乐/剪贴板；新包与 RC3 旧包应互拒。
+
+## 未发布（hello v5 明文元数据收敛 + 蓝牙恢复立即重连 + 断链写失败告警清理，2026-12-23）
+
+### 需求
+
+1. hello v4 虽然全字段签名，但明文 `/hello` 仍每次暴露稳定 deviceId、静态身份公钥、角色与开关方向，可被动关联设备；
+2. 真机实测关蓝牙再开后被当前退避卡住（撞上 8s，最坏 32s）才重连；
+3. 断链时写循环把正常的取消/关闭 socket 记成 W 级「写失败：… was cancelled」，刷告警。
+
+### 改动
+
+- `core-proto/HandshakeCrypto.kt`：`HELLO_VERSION = 5`；新增 `HelloEnvelope(v / nonce / eph)` 与 `encodeHelloEnvelope` / `parseHelloEnvelope`（明文信封不含任何稳定标识或配置）；新增 `deriveEnvelopeKeys`（ECDH 临时密钥 + 双方 nonce/eph 排序摘要，HKDF info `DualLink/V5/envelope-keys` 与最终会话密钥分域）；签名/摘要域改为 `DualLink/HELLO/v5`，`HelloClaims` 全部字段与签名改由 `/hello/auth` 加密携带。
+- `core-proto/Paths.kt`：新增 `HELLO_AUTH = "/hello/auth"`。
+- `app/link/LinkSession.kt`：
+  - attach 时先生成并缓存本端完整声明（`buildHello`），明文 `/hello` 只发最小信封；收到对端信封后派生信封密钥（暂作 `sessionKeys`），再把完整声明作为 `/hello/auth` 加密发出。
+  - 读循环在信封阶段（`finalKeysEstablished=false`）只接受 `/hello` 与 `/hello/auth`，防止算得出信封密钥的在途方注入业务帧；`/hello/auth` 经 `LinkHub` 验签、`establishCrypto` 确认 claims 的 nonce/eph 与本轮信封一致、派生最终密钥后，才置 `finalKeysEstablished=true` 并加密发送 `/hs/confirm`；`/hs/confirm` 必须等最终密钥建立后才接受。
+  - 新增 `reconnectWake`（CONFLATED）+ `requestReconnectNow()`：退避等待改为 `withTimeoutOrNull(wait) { reconnectWake.receive() }`，被唤醒时重置退避档位立即重试。
+  - 写循环清理：断链收尾阶段的取消 / socket 关闭 / Broken pipe 不再记 W「写失败」，降级为 D「写循环结束（链路已断开）」；其它真写失败仍 W。
+- `app/link/LinkService.kt`：注册 `BluetoothAdapter.ACTION_STATE_CHANGED`（STATE_ON）与 `BluetoothDevice.ACTION_ACL_CONNECTED`（匹配 `lastPeerMac`）接收器，处于 `RECONNECTING` 时立即唤醒重连；`onDestroy` 反注册。
+- `README.md`：协议与安全章节（中英）更新为 hello v5：明文信封只带随机值、完整声明走 `/hello/auth`、全字段签名 + `/hs/confirm`、与 v4 / RC3 及更早不互通。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :core-proto:test :app:testDebugUnitTest assembleRelease`：BUILD SUCCESSFUL；`HandshakeCryptoTest` 23 例（新增信封编解码/不含敏感字段、两端信封密钥一致性与换钥、信封密钥与最终密钥分域等），core-proto 88 例、app 117 例全过。
+- 真机（`2edfbb59` Redmi Note 12 Turbo / ColorOS 与 `9e1d07a6` Xiaomi 17 Max / HyperOS，release 包覆盖安装）：
+  - hello v5 首次连接成功：两端「会话密钥已建立…hello v5」→「握手校验通过，等待对端加密确认…」→ `[CONNECTED]` →「🤝 握手完成」，电量双向首帧正常（约 100–160ms 完成）。
+  - 蓝牙恢复立即重连：关闭 `9e1d07a6` 蓝牙后处于 `RECONNECTING（4s 后重连 第 3 次）`，重新打开时收到「蓝牙/链路状态恢复，立即重连」→ 3ms 后即发起连接（不再等 4s 退避），随后 v5 握手、CONNECTED、电量双向与通知对账补发正常。
+  - 断链日志：`写失败：eo1 was cancelled` 已消失，只留 D 级「写循环结束（链路已断开）」，W 级仅剩蓝牙关闭期间预期的「本轮连接失败：IOException: null」。
