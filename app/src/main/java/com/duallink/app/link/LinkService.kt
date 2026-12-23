@@ -5,12 +5,15 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.ServiceInfo
 import android.os.Build
@@ -119,6 +122,33 @@ class LinkService : Service() {
     /** 剪贴板探针的排程器，只服务 [probeClipboard]。 */
     private val clipProbe = Handler(Looper.getMainLooper())
 
+    /**
+     * 蓝牙恢复 / 对端 ACL 回来时打断重连退避。
+     *
+     * 之前蓝牙关闭再打开后要等当前退避到点（实测撞上 8s，最坏 32s）才会重连；
+     * 收到 Bluetooth STATE_ON 或本机与已记录对端的 ACL_CONNECTED 时立即唤醒 runLoop 重试。
+     */
+    private val reconnectReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val wake = when (intent?.action) {
+                BluetoothAdapter.ACTION_STATE_CHANGED ->
+                    intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1) == BluetoothAdapter.STATE_ON
+                BluetoothDevice.ACTION_ACL_CONNECTED -> {
+                    @Suppress("DEPRECATION")
+                    val dev = intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
+                    val mac = lastPeerMac
+                    mac.isNotEmpty() && dev?.address == mac
+                }
+                else -> false
+            }
+            if (!wake) return
+            if (LinkHub.state == LinkState.RECONNECTING) {
+                LinkHub.log("蓝牙/链路状态恢复，立即重连")
+                LinkHub.session?.requestReconnectNow()
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         LinkHub.init(this)
@@ -163,6 +193,13 @@ class LinkService : Service() {
             localIdentityProvider = { com.duallink.app.security.IdentityKeyStore.get() }
         }
         LinkHub.session = s
+        val reconnectFilter = IntentFilter().apply {
+            addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
+            addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(this, reconnectReceiver, reconnectFilter, ContextCompat.RECEIVER_EXPORTED)
+        }.onFailure { LinkHub.log("⚠️ 注册蓝牙状态接收器失败：${it.message}") }
         LinkHub.log("前台服务已启动（connectedDevice）")
 
         // 开机 / 进程重启后自动恢复链路。等 3s 让蓝牙协议栈就绪。
@@ -318,6 +355,11 @@ class LinkService : Service() {
         getSystemService(BluetoothManager::class.java)?.adapter?.bondedDevices?.firstOrNull { it.address == mac }
     } catch (e: SecurityException) {
         null
+    }
+
+    override fun onDestroy() {
+        runCatching { unregisterReceiver(reconnectReceiver) }
+        super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
