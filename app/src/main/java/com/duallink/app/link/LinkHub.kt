@@ -14,6 +14,7 @@ import com.duallink.app.model.peerMayControlMe
 import com.duallink.app.model.shouldSendNotification
 import com.duallink.app.model.switchesToPreset
 import com.duallink.app.module.CapabilityGateway
+import com.duallink.app.module.GuardConfirm
 import com.duallink.app.module.ModuleHost
 import com.duallink.app.module.ModuleRegistry
 import com.duallink.app.notif.NotifListenerService
@@ -214,6 +215,8 @@ object LinkHub {
             // #20：断开要带上「是不是用户自己点的」。主动断开不该触发防丢报警，
             // 否则每次手动断开都响一次，等于逼用户把这个功能关掉。
             val expectedByUser = s != LinkState.CONNECTED && userStopRequested
+            // 敏感操作对端确认：链路断开时立刻让等待中的请求失败，不让界面干等 60s 超时
+            GuardConfirm.onLinkStateChanged(s == LinkState.CONNECTED)
             ModuleRegistry.broadcastLinkState(s == LinkState.CONNECTED, expectedByUser)
             // 标记只用一次：它描述的是「这一次断开」。无论这次是不是主动断开，用完即清——
             // 连着清是为了处理「已经断开时又点了一次断开」的残留，否则那枚标记会一直挂着，
@@ -529,6 +532,9 @@ object LinkHub {
         Paths.MEDIA_DIR to ::routeMediaDir,
         Paths.SYNC_REQ to ::routeSyncReq,
         Paths.SYNC_DATA to ::routeSyncData,
+        // 敏感操作对端确认（找手机关闭 / 防丢关闭或改设置）：宿主级路由，不受模块启停影响
+        Paths.GUARD_REQ to ::routeGuardReq,
+        Paths.GUARD_RESP to ::routeGuardResp,
         // `/clip/text` 已迁出静态表：静态表先于模块层分发，留在这里模块开关就管不到它。
         // 现由 ClipModule 的 legacyPaths 认领（与 #17 /battery 同一套做法）
     )
@@ -545,6 +551,16 @@ object LinkHub {
         // 由声明了 legacyPaths 的模块接管，权限/防重放已在这一帧进 dispatch 前过完
         if (ModuleRegistry.dispatchLegacy(frame)) return
         log("未处理的路径：${frame.path}（${frame.body.size}B）")
+    }
+
+    /** `/guard/req`：对端请求本机确认一项敏感操作。 */
+    private fun routeGuardReq(frame: Frame) {
+        GuardConfirm.onRequest(frame.bodyText())
+    }
+
+    /** `/guard/resp`：对端回复了本机发起的确认请求。 */
+    private fun routeGuardResp(frame: Frame) {
+        GuardConfirm.onResponse(frame.bodyText())
     }
 
     /** 原 when 分支 [Paths.NOTIF_POST]；提前 return 只结束本帧处理，语义与原分支一致。 */
@@ -770,10 +786,21 @@ object LinkHub {
 
     // ---------------------------------------------------------------- 发帧
 
-    /** NotificationListenerService 抓到通知后调这里。 */
-    fun onLocalNotification(p: NotifPayload) {
+    /**
+     * NotificationListenerService 抓到通知后调这里。
+     *
+     * [p] 可以是只含基础字段的轻量载荷；方向、白名单都通过后才会调用 [enrich] 补齐
+     * 耗时字段（会话头像 / 来源 App 图标）并继续记账、发送。这样被过滤掉的通知
+     * 不会在图标截取与 WebP 编码上白耗 CPU。
+     *
+     * @return 通过过滤并完成 enrich 的最终载荷；被方向或白名单拦下时返回 null
+     */
+    fun onLocalNotification(
+        p: NotifPayload,
+        enrich: (NotifPayload) -> NotifPayload = { it },
+    ): NotifPayload? {
         lastNotifAt = System.currentTimeMillis()
-        val ctx = appCtx ?: return
+        val ctx = appCtx ?: return null
         val role = ctx.role
         val enabled = ctx.mirrorEnabled
         val p2s = ctx.primaryToSecondary
@@ -790,7 +817,7 @@ object LinkHub {
                 "方向不允许，跳过：${p.app} pkg=${p.pkg} role=${role.name} " +
                     "mirror=$enabled p2s=$p2s s2p=$s2p"
             )
-            return
+            return null
         }
 
         // ---- 消息同步白名单（v1.1-beta5）----
@@ -813,18 +840,21 @@ object LinkHub {
             log("白名单检查 pkg=${p.pkg} 命中=$hit 集合=${if (wl.isEmpty()) "(空)" else shown}")
             if (!hit) {
                 log("应用 ${p.pkg} 不在消息同步白名单，跳过镜像")
-                return
+                return null
             }
         }
 
+        // 过滤已通过：此时才补齐耗时字段（头像截取 / 图标编码），再记账发帧。
+        val full = enrich(p)
+
         // #8：先记账、再判连接。断连期的通知发不出去，但「对端应当显示这条」这件事依然成立，
         // 握手后由 /sync/req + /sync/data 补发。这里是「断连窗口期通知不再丢」的唯一收口。
-        rememberSent(p)
+        rememberSent(full)
 
         if (state != LinkState.CONNECTED) {
-            Log.d(TAG, "未连接，跳过：${p.app}")
-            log("未连接，已记入待补发：${p.app} / ${p.title}")
-            return
+            Log.d(TAG, "未连接，跳过：${full.app}")
+            log("未连接，已记入待补发：${full.app} / ${full.title}")
+            return full
         }
 
         val s = session
@@ -832,11 +862,12 @@ object LinkHub {
             // v1.1-beta6 修正：这里原本是 session?.sendText(...) 后无条件打「发出通知」，
             // 连接状态已 CONNECTED 但 session 还没挂上时会打出「发出去了」的假日志 ——
             // 排查时会被误导成「对端没渲染」。现在会话为空直接记录真实原因。
-            log("会话为空，通知未发出（已记入待补发）：${p.app} pkg=${p.pkg}")
-            return
+            log("会话为空，通知未发出（已记入待补发）：${full.app} pkg=${full.pkg}")
+            return full
         }
-        s.sendText(Paths.NOTIF_POST, p.toJson())
-        log("→ 发出通知 ${p.app}：${p.title}｜${p.text.take(20)}")
+        s.sendText(Paths.NOTIF_POST, full.toJson())
+        log("→ 发出通知 ${full.app}：${full.title}｜${full.text.take(20)}")
+        return full
     }
 
     /**

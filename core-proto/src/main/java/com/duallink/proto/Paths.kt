@@ -29,6 +29,13 @@ object Paths {
 
     const val FIND_RING = "/find/ring"
     const val FIND_STOP = "/find/stop"
+
+    // 敏感操作对端确认（2026-12-23）：关闭「找手机」/ 关闭或修改「防丢报警」必须由对端确认后才生效。
+    // 走宿主静态路由（不受模块启停影响），body 为 GuardCodec 的扁平 JSON：
+    //   /guard/req  {"id","module","op","key","value","ts"}
+    //   /guard/resp {"id","approve"}
+    const val GUARD_REQ = "/guard/req"
+    const val GUARD_RESP = "/guard/resp"
     const val POKE = "/poke"
     const val BATTERY = "/battery"
 

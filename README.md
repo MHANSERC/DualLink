@@ -17,6 +17,7 @@
   - 靠近自动静音：两台连上时，本机对要镜像的通知不响也不震，交给对端提醒。默认关闭。
   - 找手机：点一下让对端按闹钟通道响铃、循环震动并弹一个带「停止响铃」的通知，静音也能听到，最长响 120 秒。
   - 美术皮肤：一套可以整个关掉的视觉效果，状态圆点 / 主按钮发光、充电时边线律动之类。
+- **敏感操作对端确认**：「找手机」的停用，以及「防丢报警」的停用和设置修改，都要在已连接对端上点「允许」后才生效；对端拒绝、超时（60 秒）或链路断开保持原样。
 - **其他**：首次启动有 5 步引导（选角色 → 蓝牙权限 → 配对连接 → 通知使用权 → 电池与后台）；主页卡片可以在设置里长按拖动排序；能识别 ColorOS / HyperOS / OriginOS / Flyme / HarmonyOS / MagicOS / One UI / myui（联想摩托罗拉）/ AOSP，并按 ROM 给后台保活步骤和跳转；设置页有兼容性自检，可以把诊断报告一键复制出来发我；页面顶部固定放了仓库地址。
 
 ## 保活
@@ -43,7 +44,7 @@
 
 ## 安装和使用
 
-两台手机都要求 Android 8.0 以上（minSdk 26，targetSdk 37），并且装同一个构建。现在是 debug 签名，安装时需要允许未知来源；覆盖安装会保留原来的配置。
+两台手机都要求 Android 8.0 以上（minSdk 26，targetSdk 37），并且装同一个构建。现在是正式 release 签名，安装时需要允许未知来源。注意：v1.1-RC3 起换了签名密钥，之前 debug 签名的旧版不能直接覆盖，要先卸载旧版再装（会丢本机配置和绑定，需要重新配对）；从本版开始同签名可以直接覆盖升级。
 **其实app内做了引导**
 1. 两台手机装同一个 APK，首次启动按引导给蓝牙（附近设备）权限。
 2. 打开「通知使用权」和「允许发送通知」。
@@ -75,7 +76,7 @@ JDK 17 以上（Android Studio 自带的 JBR 就行），Gradle 9.6、AGP 9.5.3�
 
 - 监听器「授权还在、系统没绑定」这种假在线，在 Flyme / OriginOS 上仍然要靠放行自启动和 60 秒后台重绑兜底，不保证每次都能自己恢复。
 - V3 握手窗口里的第一帧电量上报会丢，第一次打开主页可能显示「等待对端上报」，点一下「刷新对端」就回来了。
-- 分发包是 debug 签名，只用于测试分发，没有上任何应用商店。
+- 分发包是 release 签名，只用于测试分发，没有上任何应用商店。
 
 许可证是 GPL-3.0，见 [LICENSE](LICENSE)。
 
@@ -100,6 +101,7 @@ Still in RC. Grab the latest APK from [Releases](https://github.com/MHANSERC/Dua
   - Auto-mute when near: while both phones are connected, notifications that would be mirrored stay silent and still on this phone, leaving the alerting to the other phone. Off by default.
   - Find phone: one tap makes the other phone ring on the alarm stream, vibrate continuously and post a notification with a "Stop ringing" button; it is audible even when silenced, and stops after at most 120 seconds.
   - Art skin: an optional visual skin — glowing status dot / primary buttons, a soft edge animation while charging, and so on.
+- **Peer confirmation for sensitive changes**: disabling Find phone, or disabling / changing settings of the Lost-phone alarm, only takes effect after the connected peer taps "Allow"; a denial, a 60-second timeout or a dropped link leaves everything unchanged.
 - **Other bits**: a 5-step first-run wizard (role → Bluetooth permissions → pairing/connection → notification access → battery/background); home cards can be reordered by long-press and drag in Settings; ROM detection for ColorOS / HyperOS / OriginOS / Flyme / HarmonyOS / MagicOS / One UI / myui (Lenovo Motorola) / AOSP with per-ROM keep-alive steps and intents; a compatibility self-check that copies a diagnostic report to the clipboard; a pinned repository link at the top of Settings.
 
 ## Keeping it alive
@@ -126,7 +128,7 @@ The log panel, logcat and home status lines only show the first 6 characters of 
 
 ## Install and use
 
-Both phones need Android 8.0+ (minSdk 26, targetSdk 37) and the same build. Packages are debug-signed for now, so allow unknown sources; in-place updates keep your settings.
+Both phones need Android 8.0+ (minSdk 26, targetSdk 37) and the same build. Packages are release-signed now, so allow unknown sources. Note: v1.1-RC3 switched to a new signing key, so older debug-signed builds cannot be updated in place — uninstall the old one first (local settings and pairing will be lost, re-pair after installing); from this build on, same-key in-place updates keep your settings.
 
 1. Install the same APK on both phones; on first launch follow the wizard for Bluetooth (nearby devices) permission.
 2. Grant "Notification access" and "Allow notifications".
@@ -158,6 +160,6 @@ Output: `app/build/outputs/apk/debug/app-debug.apk`.
 
 - On Flyme / OriginOS, "permission granted but system not bound" still relies on allowing auto-start and the 60-second background rebind loop; recovery is not guaranteed.
 - The first battery report inside the V3 handshake window gets dropped, so the home screen may say "waiting for peer" once — tap "Refresh peer" and it comes back.
-- Packages are debug-signed and only meant for testing; not on any app store.
+- Packages are release-signed and only meant for testing; not on any app store.
 
 Licensed under GPL-3.0 — see [LICENSE](LICENSE).

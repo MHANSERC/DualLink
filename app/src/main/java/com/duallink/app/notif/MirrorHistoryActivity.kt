@@ -45,7 +45,7 @@ class MirrorHistoryActivity : Activity() {
     private lateinit var emptyView: TextView
     private lateinit var listView: ListView
 
-    private var entries: List<NotifRenderer.Entry> = emptyList()
+    private var entries: List<NotifHistory.Entry> = emptyList()
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
 
     private val night: Boolean by lazy {
@@ -150,7 +150,7 @@ class MirrorHistoryActivity : Activity() {
     private inner class RowAdapter : BaseAdapter() {
         override fun getCount(): Int = entries.size
 
-        override fun getItem(position: Int): NotifRenderer.Entry = entries[position]
+        override fun getItem(position: Int): NotifHistory.Entry = entries[position]
 
         override fun getItemId(position: Int): Long = position.toLong()
 
@@ -200,7 +200,7 @@ class MirrorHistoryActivity : Activity() {
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
     companion object {
-        /** 会话标识：[NotifRenderer.keyOf] 的产物（对端包名|对端通知 id）。 */
+        /** 会话标识：[NotifRenderer.keyOf] 的产物（对端包名|对端通知 id|归一化会话标题）。 */
         const val EXTRA_SESSION = "session"
 
         /** 通知标题（含「N条新消息」这类角标），直接当页面标题。 */

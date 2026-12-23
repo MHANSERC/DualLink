@@ -2179,3 +2179,160 @@ batterystats 评估里 CPU 侧还有两处可削：① `MediaBridge.watchVolume`
 - ColorOS 后台调音量真机复测通过（后台连续 51% / 72% / 20% / 80% / 40% 均静默相对步进生效，未弹面板）。
 - 音乐控制 P0 真机复测通过；WebP 图标显示正常；myui 仅代码分支与引导文案，待真机验证。
 - 未改协议版本（仍为 V3，与 v1.1-RC 可互通）。
+
+## 未发布（修复镜像会话历史串台：不同对话的历史消息混在一起，2026-12-22）
+
+### 问题
+
+用户反馈镜像通知的历史消息会参杂进错误的对话里。
+
+### 根因
+
+- 收端会话键只有 `pkg|id`（对端通知 key）。部分聊天应用会把同一个通知 id 切换给不同联系人使用（或 id 相同、标题切到另一个会话），新会话的消息于是被追加进旧会话的历史桶；通知卡与历史详情页都按该桶取历史，导致 A 对话里出现 B 对话的消息。
+- 同时通知每次更新若携带整段 InboxStyle 多行快照，原 `historyOf` 只把新帧逐行与「最后一条」比较，会把已在历史里的旧行再次追加（`[m1,m2]` 后收到 `[m1,m2,m3]` 变成 `[m1,m2,m1,m2,m3]`）。
+
+### 改动
+
+- 新增 `notif/NotifHistory.kt`（纯 Kotlin，无 Android 依赖）：
+  - `normalizeTitle`：剥掉标题尾部未读角标（半/全角括号、方括号，`N条新消息 / 条未读 / 条消息 / 条`，可连续剥），普通括号不误伤。
+  - `sessionKey`：会话键改为 `pkg|id|归一化标题`（标题为空时退回 `pkg|id`）。同 id 换联系人自然分桶；同一会话未读角标 `(2条新消息)`→`(7条新消息)` 仍归一为同一键；同名不同 id 不合并。
+  - `merge`：整段快照按「已有历史尾部 == 新快照前缀」求最大重叠，只追加新增行并刷新重叠行时间戳；兼容最新在前的倒序快照；单条同文更新只刷新时间戳；乱序补发仍按 ts 重排；裁到 60 条上限。
+- `notif/NotifRenderer.kt`：`keyOf` 委托 `NotifHistory.sessionKey`；`historyOf` 委托 `NotifHistory.merge`；删掉内联的 `linesOf` / 旧逐行追加逻辑；`Entry` 改用 `NotifHistory.Entry`；其余通知渲染、tag / id、撤下防抖、对账逻辑未动。
+- `notif/MirrorHistoryActivity.kt`：`entries` 类型改 `NotifHistory.Entry`，会话 extra 注释同步。
+- 未改协议（仍 V3）、依赖、Manifest、版本号。
+
+### 验证
+
+- 新增 `NotifHistoryTest` 17 例（角标归一化 3、会话键 4、拆行 2、合并 8），`JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest` BUILD SUCCESSFUL（17/17 通过，既有单测全过）。
+- 真机验证：待补（需对端发来不同会话通知后点开历史页确认不再串台、同会话快照更新不重复）。
+
+## 未发布（省电：通知图标/头像编码移到方向与白名单过滤之后，2026-12-22）
+
+### 背景
+
+2026-12-22 耗电排查发现：`NotifListenerService.onNotificationPosted` 先 `buildPayload(sbn)`（其中包含会话头像截取 + WebP 编码、来源 App 图标编码），再交给 `LinkHub.onLocalNotification` 做方向与白名单判断；被过滤掉的通知（镜像关闭、方向不允许、不在白名单）在这之前已经白做了整套图片处理。另外 `onNotificationRemoved` 构造消除帧时也会先编码头像/图标、再 `copy(avatar="", appIcon="")` 丢弃，纯属浪费。
+
+### 改动
+
+- `notif/NotifListenerService.kt`：
+  - `buildPayload(sbn, withIcons: Boolean = true)`：`withIcons=false` 时不提取头像、不编码图标（返回空串）；标题/正文/多行解析与全部过滤条件保持原样。
+  - `onNotificationPosted`：先只做轻量解析（`withIcons=false`），把「补图标」作为 enrich 回调交给 `LinkHub.onLocalNotification`，只有通过方向 + 白名单后才执行 `enrichPayload`（头像 + 图标编码）并 `alignWithPrevious`；返回 null（被过滤）时直接结束，不再排程头像校准。
+  - 新增 `enrichPayload(sbn, header)`：在已通过过滤的轻量载荷上补 `avatar` 与 `appIcon`。
+  - `onNotificationRemoved`：改用 `buildPayload(sbn, withIcons = false)`，不再做无用图片编码。
+  - 头像校准 `calibrateAvatar` 仍用 `buildPayload(active)`（默认 withIcons=true），因为比较需要真实头像/图标。
+- `link/LinkHub.kt`：
+  - `onLocalNotification(p, enrich = { it })`：方向、白名单判断保持在最前；通过后才调用 `enrich(p)` 得到 `full`，后续 `rememberSent` / 连接判断 / `sendText` / 日志全部改用 `full`；被方向或白名单拦下返回 `null`，发帧后返回 `full`（供调用方决定是否排程头像校准）。
+  - 过滤判定顺序、日志文案、记账与发送逻辑未变；未改协议、依赖、Manifest、版本号。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest` BUILD SUCCESSFUL（含 `NotifHistoryTest` 17 例与既有单测全过）。
+- 未真机验证：需确认镜像正常发送时仍带头像/图标、关闭镜像或白名单不命中时日志与旧版一致且不再编辑图片（可通过耗时/行为观察）。
+
+## 未发布（省电：链路看门狗由固定 2s 轮询改为按到期时刻睡眠，2026-12-22）
+
+### 背景
+
+`LinkSession.watchdogLoop` 连接期间固定 `delay(2000)` 每 2 秒醒一次检查心跳状态，空载一天约 4.3 万次唤醒；大多数时刻没有事情要做。
+
+### 改动
+
+- `link/LinkSession.kt`：
+  - 删除固定 `WATCHDOG_TICK_MS = 2_000L`；新增纯函数 `watchdogWaitMs(now, pingSentAt, lastTxAt)`：有待回应 ping 时返回 `pingSentAt + HEARTBEAT_TIMEOUT_MS - now`（睡到超时判定截止点），空闲时返回 `lastTxAt + HEARTBEAT_IDLE_MS - now`（睡到该发下一次 ping 的时刻），下限 1ms 防忙等。
+  - 看门狗循环改用 `withTimeoutOrNull(wait) { watchdogWake.receive() }`：按到期时刻睡眠；新增 `watchdogWake = Channel<Unit>(CONFLATED)`，`dispatch` 收到 PONG 且确有未决 ping 时 `trySend` 提前唤醒重算，正常心跳周期约每 15s 醒一次。
+  - 超时 / 空闲判据边界由 `>` 改为 `>=`（睡到截止点即触发，避免恰好到期后再空转 1ms 轮次）；超时日志、判定条件、断链重连逻辑不变。`HEARTBEAT_IDLE_MS` / `HEARTBEAT_TIMEOUT_MS` 数值未改（仍 15s / 8s）。
+- 新增 `LinkWatchdogScheduleTest` 7 例（空闲整窗 / 剩 5s / 已超时、ping 整窗 / 剩 5s / 已超时优先于空闲、初值全零）。
+- 未改协议、依赖、Manifest、版本号、CHANGES 历史记录。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest` BUILD SUCCESSFUL（新增 7 例全过，既有单测全过）。
+- 真机待验证：连接后观察日志「空闲 15s，发送心跳 ping / 心跳正常，RTT xxms」仍按约 15s 周期出现；断链检测（对端强杀 / 关蓝牙）仍在心跳超时约 8s 后触发重连。
+
+## 未发布（桌面图标支持深色底 / 白色底两套，设置页可切换，2026-12-22）
+
+### 改动
+
+- 新增白色底图标资源：`drawable/ic_launcher_background_light.xml`（纯白 `#FFFFFF` 108dp 矢量底）、`mipmap-anydpi/ic_launcher_light.xml` 与 `ic_launcher_round_light.xml`（复用现有 `ic_launcher_foreground` PNG 前景，自适应图标）；深色底沿用现有 `ic_launcher`。
+- `AndroidManifest.xml`：桌面入口从 `MainActivity` 的 LAUNCHER intent-filter 改为两个 `activity-alias`（`.LauncherDark` 默认启用、`.LauncherLight` 默认禁用，均 MAIN/LAUNCHER + 对应 icon / roundIcon，targetActivity 均为 `.MainActivity`）。`MainActivity` 本身保留 `exported=true` 与原有属性。
+- 新增 `launcher/LauncherIcon.kt`：`apply(ctx, light)` 先启用目标 alias、再禁用另一个（`DONT_KILL_APP`，不杀页面与前台服务），已是目标状态不重复调用；`switchTo` 成功后才落盘偏好；`syncFromPrefs` 启动时对齐系统状态与偏好（恢复备份 / 覆盖安装自愈）；纯逻辑 `isComponentOn` / `variantOf` 可单测。
+- `prefs/Prefs.kt`：新增 `Context.launcherIconLight`（键 `launcher_icon_light`，默认 false = 深色底，本机外观偏好不同步对端）。
+- `MainActivity.kt`：`onCreate` 调 `LauncherIcon.syncFromPrefs(this)`；设置页在「主页编辑」上方新增「桌面图标」卡片（深色底 / 白色底两按钮，当前项高亮，切换成功 Toast + 日志，失败提示并保持原状态）。
+- 新增 `LauncherIconTest` 5 例（DEFAULT 跟随默认、ENABLED/DISABLED 系列、两 alias 组合与异常同开同关）。
+- 未改协议、依赖、版本号；`README.md` 功能表补一行。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest` BUILD SUCCESSFUL（5/5 新增用例全过）。
+- 真机 `2edfbb59`（ColorOS 17 移植包）：安装后默认 `resolve-activity LAUNCHER` = `.LauncherDark`；设置页点「白色底」→ 偏好 `launcher_icon_light=true`、`resolve-activity` = `.LauncherLight`、应用未被杀死（仍在前台），返回桌面截图确认图标变为白底；再点「深色底」→ 解析回 `.LauncherDark`，再点「白色底」→ `.LauncherLight`（双向切换通过，当前留在白色底）。
+
+## 未发布（桌面图标前景缩小：InsetDrawable 四周缩 8dp，2026-12-22）
+
+### 背景
+
+新启动图标前景 PNG 的内容外接框约占 108dp 画布的 29%~71% × 21%~79%，自适应图标在圆形/圆角遮罩下视觉偏大、贴近安全区边缘，按用户要求「把图标缩小一点再看看效果」。
+
+### 改动
+
+- 新增 `drawable/ic_launcher_foreground_scaled.xml`：`<inset android:drawable="@drawable/ic_launcher_foreground" android:inset="8dp"/>`，把前景四周各缩 8dp（整体约 85.2%）。
+- `mipmap-anydpi/ic_launcher.xml`、`ic_launcher_round.xml`、`ic_launcher_light.xml`、`ic_launcher_round_light.xml`：`foreground` 与 `monochrome` 改引用 `@drawable/ic_launcher_foreground_scaled`；深色底 / 白色底共用同一缩放，改幅度只动 inset 一处。
+- 未改 PNG 原图、Manifest、代码、版本号。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug` BUILD SUCCESSFUL；已 `adb -s 2edfbb59 install -r` 并截图对比：桌面图标前景在圆角方块内四周留白明显增大，居中正常、无裁切。
+
+## 未发布（敏感操作对端确认：关闭找手机 / 关闭或修改防丢报警须对端允许，2026-12-23）
+
+### 需求
+
+关闭「找手机」模块，或关闭 / 修改「防丢报警」模块（含模块停用与全部设置项）会削弱找回能力，不能本机单方面生效，必须由已连接的对端确认后才允许修改。
+
+### 改动
+
+- `core-proto/Paths.kt`：新增宿主静态路径 `GUARD_REQ = "/guard/req"`、`GUARD_RESP = "/guard/resp"`（不受模块启停影响；协议仍 V3，仅加路径）。
+- 新增 `module/GuardCodec.kt`（纯逻辑）：`GuardPolicy` 判定哪些操作需确认（停用：找手机 / 防丢报警；改设置：仅防丢报警）；`GuardCodec` 负责请求/应答扁平 JSON 编解码（畸形 JSON、缺字段、类型不符一律返回 null）与 SWITCH 值的中文展示（true/false → 开启/关闭）。
+- 新增 `module/GuardConfirm.kt`：
+  - 发起端：`requestDisable` / `requestLostSetting` 先查链路已连接、无待确认请求，生成 UUID 请求经 `/guard/req` 发出；本地先不改；`pending` StateFlow 供界面显示等待；只有收到 `approve=true` 的 `/guard/resp` 才执行停用或写设置；拒绝、60 秒超时、链路断开一律不改并回传原因；过期/未知应答忽略。
+  - 被请求端：`onRequest` 校验模块/操作/设置键合法后，弹高优先级通知（渠道 `duallink_guard_confirm_v1`，带「允许 / 拒绝」按钮，60 秒自动消失；锁屏可见）+ 应用内 `AlertDialog`（两处共用 `respond`）；`/guard/resp` 由 `GuardConfirmReceiver`（exported=false）处理；未授予通知权限时记日志并放弃确认。
+- `link/LinkHub.kt`：`frameRoutes` 注册 `/guard/req`、`/guard/resp`；`setState` 断链时通知 `GuardConfirm.onLinkStateChanged(false)`，等待中请求立即失败不等超时。
+- `ui/ModuleDetailScreen.kt` / `ui/ModuleListScreen.kt`：停用找手机 / 防丢报警改为走 `GuardConfirm.requestDisable`，防丢报警设置项（`ModuleSettingAware` 写入前）改为走 `GuardConfirm.requestLostSetting`；等待期间禁用开关并显示「等待对端确认…」，结果提示成功 / 被拒 / 超时 / 未连接；详情页文案补充「停用需对端确认」「修改防丢报警设置需对端确认」。
+- `MainActivity.kt`：收集 `GuardConfirm.incomingUi`，前台收到请求时弹不可点外部关闭的 `AlertDialog`（允许 / 拒绝），与通知按钮二选一确认。
+- `AndroidManifest.xml`：新增 `GuardConfirmReceiver`（exported=false）。
+- `README.md` 两语种补充确认规则说明。
+- 新增 `GuardCodecTest` 9 例（策略边界、请求/应答编解码、特殊字符转义、缺字段/空串/畸形 JSON/类型错误、展示值转换）。
+- 未改协议版本（仍 V3）、依赖、版本号。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew assembleDebug :app:testDebugUnitTest :core-proto:test`：BUILD SUCCESSFUL（107+ 例全过）。
+- 双机真机（`2edfbb59` 备用机 ↔ `9e1d07a6` 主力机，同 debug 包，已连接）：
+  - 备用机在模块列表关「找手机」→ 本地保持启用、提示「等待对端确认：关闭「找手机」模块…」；主力机前台弹确认框 → 点「允许」→ 备用机模块停用、提示「对端已确认，修改已生效」；
+  - 再启用后重复，主力机点「拒绝」→ 备用机保持启用、提示「对端拒绝了本次操作」；
+  - 备用机改防丢报警「断连报警」开关 → 主力机提示「把「防丢报警」的「断连报警」改为「关闭」」→ 允许后设置落盘；恢复为「开启」同样经确认生效；
+  - 备用机启用/停用「防丢报警」模块 → 停用需主力机「允许」后才落盘（`module_disabled` 出现 `builtin_lost`）；
+  - 测试后设备状态已恢复：找手机启用、防丢报警停用、断连报警开启（默认值）。
+- 未真机点测：后台/锁屏时通知栏「允许 / 拒绝」按钮，以及 60 秒超时与断链中途失败路径（逻辑已写，超时/断链走同一回调）。
+
+## v1.1-RC3（versionCode 13，2026-12-23）
+
+第三个候选发布版：在 v1.1-RC2 基础上合入 12-22 ～ 12-23 的修复与功能改动，并把签名从 debug 改成正式 release 密钥。
+
+### 相对 v1.1-RC2 的主要变化
+
+- **敏感操作对端确认**（`389d14c`）：关闭「找手机」、关闭或修改「防丢报警」须已连接对端点「允许」才生效；拒绝 / 60 秒超时 / 断链保持原样。新增宿主静态路径 `/guard/req` `/guard/resp`（协议仍 V3）、`GuardCodec`、`GuardConfirm`、`GuardCodecTest` 9 例。
+- **镜像通知会话历史修复**（`f662458`）：历史消息不再串到别的对话（会话键加归一化标题，快照按重叠合并去重）；图标 / 头像编码移到方向与白名单过滤之后；链路看门狗由固定 2s 轮询改为按到期时刻睡眠。
+- **桌面图标**（`a2a8710`、`73fae1f`）：新启动图标；设置页可切换深色底 / 白色底两套桌面图标（activity-alias 切换，不杀应用）；自适应前景四周缩 8dp。
+- **README**：重写为中英双语，并同步网页端措辞修改。
+
+### 签名
+
+- `app/build.gradle.kts` 新增 `signingConfigs.release`，从仓库根目录 `keystore.properties`（不入库）读取 `keystore/duallink-release.jks`（不入库）；`assembleRelease` 产物直接为已签名 release 包。
+- **证书变更**：签名证书由 debug（SHA-256 `b1cc4d00…d942`）换成正式 release 密钥（SHA-256 `c5c18b1e…dcac`），两者不同，**v1.1-RC2 及更早的 debug 签名包不能覆盖升级，需先卸载旧版再装**（会丢本机配置与配对绑定）；v1.1-RC3 起同签名包可覆盖升级。
+- `versionCode 12 → 13`，`versionName "1.1-RC2" → "1.1-RC3"`。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :core-proto:test assembleRelease`：BUILD SUCCESSFUL。
+- `apksigner verify --print-certs` 通过，签名者 `CN=DualLink, OU=DualLink, O=DualLink, C=CN`；`aapt2 dump badging`：`versionCode='13' versionName='1.1-RC3'`。
+- 未改协议版本（仍为 V3，可与 v1.1-RC / RC2 互通）。

@@ -17,6 +17,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -31,6 +32,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.duallink.app.module.DualLinkModule
+import com.duallink.app.module.GuardConfirm
+import com.duallink.app.module.GuardPolicy
 import com.duallink.app.module.ModuleRegistry
 import com.duallink.app.module.ModuleRenderSpec
 import com.duallink.app.module.ModuleSetting
@@ -63,14 +66,34 @@ fun ModuleListScreen(
         }
     }
 
+    val pendingRequest by GuardConfirm.pending.collectAsState()
+    var guardMsg by remember { mutableStateOf("") }
+    val pendingHere = pendingRequest?.moduleId?.let { id -> modules.any { it.id == id } } == true
+    val note = if (pendingHere && pendingRequest != null) {
+        "等待对端确认：${pendingRequest!!.summary}…"
+    } else {
+        guardMsg
+    }
     ModuleListContent(
         modules = modules,
         isEnabled = { id -> enabledMap[id] ?: true },
         onToggle = { module, enabled ->
-            ModuleRegistry.setEnabled(ctx, module.id, enabled)
-            enabledMap[module.id] = enabled
+            if (!enabled && GuardPolicy.requiresDisableConfirm(module.id)) {
+                // 从列表停用找手机 / 防丢报警：同样要先经对端确认
+                guardMsg = ""
+                GuardConfirm.requestDisable(ctx, module.id) { ok, msg ->
+                    if (ok) enabledMap[module.id] = false
+                    guardMsg = msg
+                }
+            } else {
+                ModuleRegistry.setEnabled(ctx, module.id, enabled)
+                enabledMap[module.id] = enabled
+                guardMsg = ""
+            }
         },
         onOpen = onOpenModule,
+        note = note,
+        pendingModuleId = if (pendingHere) pendingRequest?.moduleId else null,
         modifier = modifier
     )
 }
@@ -85,6 +108,8 @@ private fun ModuleListContent(
     isEnabled: (String) -> Boolean,
     onToggle: (DualLinkModule, Boolean) -> Unit,
     onOpen: (String, Rect) -> Unit,
+    note: String = "",
+    pendingModuleId: String? = null,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -99,6 +124,14 @@ private fun ModuleListContent(
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        if (note.isNotEmpty()) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                note,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
         Spacer(Modifier.height(10.dp))
         if (modules.isEmpty()) {
             // 空态要说清「为什么空」和「以后怎么有」，否则用户会以为是加载失败
@@ -114,6 +147,7 @@ private fun ModuleListContent(
                 ModuleRow(
                     module = module,
                     enabled = isEnabled(module.id),
+                    busy = module.id == pendingModuleId,
                     onToggle = { onToggle(module, it) },
                     onOpen = { origin -> onOpen(module.id, origin) }
                 )
@@ -131,6 +165,7 @@ private fun ModuleListContent(
 private fun ModuleRow(
     module: DualLinkModule,
     enabled: Boolean,
+    busy: Boolean = false,
     onToggle: (Boolean) -> Unit,
     onOpen: (Rect) -> Unit,
 ) {
@@ -161,7 +196,7 @@ private fun ModuleRow(
                     )
                 }
             }
-            Switch(checked = enabled, onCheckedChange = onToggle)
+            Switch(checked = enabled, enabled = !busy, onCheckedChange = onToggle)
         }
     }
 }

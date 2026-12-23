@@ -137,20 +137,12 @@ object NotifRenderer {
 
     // ------------------------------------------------------------ 会话历史
 
-    /**
-     * 同一会话最多保留几条。
-     *
-     * 系统通知卡只能铺五六行（[INBOX_LINES]），但点击进 [MirrorHistoryActivity] 后
-     * 用的是自己的列表，能一条一条往下翻，所以存储上限放宽到 [MAX_STORE]。
-     * QQ/微信收到新消息会复用同一个通知 key，只留最后一条的话连详情页也翻不出前文，
-     * 这里在收端做一次累积（不改协议，老版本对端照样能用）。
-     */
-    private const val MAX_STORE = 60
-
     /** 通知卡上最多铺几条（InboxStyle 的实际上限，再多会被系统截断成省略号）。 */
     private const val INBOX_LINES = 6
 
-    /** 同时跟踪的会话数上限，超出按最久未更新淘汰，防止长跑后内存堆积。 */
+    /**
+     * 同时跟踪的会话数上限，超出按最久未更新淘汰，防止长跑后内存堆积。
+     */
     private const val MAX_SESSIONS = 128
 
     /** 撤下通知的延迟窗口：覆盖 QQ/微信「先 remove 再 post」的更新间隔。 */
@@ -159,77 +151,44 @@ object NotifRenderer {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pendingCancels = mutableMapOf<String, Runnable>()
 
-    /** 一条历史消息：正文 + 到达时间（详情页要按时间逐条展示）。 */
-    data class Entry(val text: String, val ts: Long)
-
     /** accessOrder=true：按最近使用排序，便于按 LRU 淘汰。 */
-    private val history = object : LinkedHashMap<String, MutableList<Entry>>(16, 0.75f, true) {
+    private val history = object : LinkedHashMap<String, MutableList<NotifHistory.Entry>>(16, 0.75f, true) {
         override fun removeEldestEntry(
-            eldest: MutableMap.MutableEntry<String, MutableList<Entry>>,
+            eldest: MutableMap.MutableEntry<String, MutableList<NotifHistory.Entry>>,
         ): Boolean = size > MAX_SESSIONS
     }
 
-    /** 会话标识：对端包名 + 对端通知 id，同一会话的消息共用一条历史。 */
-    fun keyOf(p: NotifPayload): String = "${p.pkg}|${p.id}"
+    /**
+     * 会话标识：`pkg|id|归一化标题`（见 [NotifHistory.sessionKey]）。
+     *
+     * 2026-12-22 修复「历史消息串进错误对话」：原来只用 `pkg|id`，部分聊天应用会把同一个
+     * 通知 id 切给不同联系人使用，导致新对话的消息被追加进旧对话历史；补上归一化标题后，
+     * 同 id 换联系人自然分桶，而同一会话标题里的「(N条新消息)」角标变化会被归一化掉。
+     */
+    fun keyOf(p: NotifPayload): String = NotifHistory.sessionKey(p)
 
-    /** 供详情页读取某会话的全部历史（时间升序，最多 [MAX_STORE] 条）。 */
-    fun entriesOf(session: String): List<Entry> = synchronized(history) {
+    /** 供详情页读取某会话的全部历史（时间升序，最多 [NotifHistory.MAX_STORE] 条）。 */
+    fun entriesOf(session: String): List<NotifHistory.Entry> = synchronized(history) {
         history[session]?.toList() ?: emptyList()
     }
 
     /**
-     * 把一帧载荷拆成若干行正文。
+     * 记录一帧消息并返回该会话最近的存储历史（时间升序，最多 [NotifHistory.MAX_STORE] 条）。
      *
-     * 发送端会把 InboxStyle 的多行正文用 \n 拼进 [NotifPayload.big]，所以先按行拆。
-     * 纯数字行一律丢弃：QQ 的聚合通知正文只放未读计数（实测 big/text 就是 "7"），
-     * 摊到列表里毫无信息量。一行都不剩时退回标题（形如「17MAX(7条新消息)」），
-     * 至少能看出是谁、几条。
+     * 合并细节全部收在纯逻辑 [NotifHistory.merge]：整段 InboxStyle 快照只追加新增行，
+     * 单条更新同文只刷新时间戳，不重复堆积。
      */
-    private fun linesOf(p: NotifPayload): List<String> {
-        val out = mutableListOf<String>()
-        val raw = p.big.split('\n') + p.text
-        for (item in raw) {
-            val t = item.trim()
-            if (t.isEmpty()) continue
-            if (t.all { it.isDigit() }) continue
-            if (out.any { it == t }) continue
-            out.add(t)
-        }
-        if (out.isEmpty()) {
-            val t = p.title.trim()
-            if (t.isNotEmpty()) out.add(t)
-        }
-        return out
-    }
-
-    /**
-     * 记录一帧消息并返回该会话最近的存储历史（时间升序，最多 [MAX_STORE] 条）。
-     *
-     * 一帧可能带多行（对端 InboxStyle 整批），按到达顺序整批并入；
-     * 文本没变只更新时间戳：通知被「更新」但正文不动不该多出一行重复内容。
-     */
-    private fun historyOf(p: NotifPayload): List<Entry> {
-        val incoming = linesOf(p)
+    private fun historyOf(p: NotifPayload): List<NotifHistory.Entry> {
+        val incoming = NotifHistory.linesOf(p)
         if (incoming.isEmpty()) return emptyList()
         val ts = if (p.ts > 0) p.ts else System.currentTimeMillis()
 
         synchronized(history) {
-            val list = history.getOrPut(keyOf(p)) { mutableListOf() }
-            incoming.forEachIndexed { i, line ->
-                // 同帧多行共用一个 ts，用下标区分先后，排序稳定
-                val lineTs = ts + i
-                val last = list.lastOrNull()
-                if (last != null && last.text == line) {
-                    list[list.size - 1] = Entry(line, lineTs)
-                } else {
-                    list.add(Entry(line, lineTs))
-                }
-            }
-            // 补发的旧帧可能乱序到达，出现倒挂就按时间戳重排
-            if (list.size >= 2 && list[list.size - 2].ts > list.last().ts) {
-                list.sortBy { it.ts }
-            }
-            while (list.size > MAX_STORE) list.removeAt(0)
+            val key = keyOf(p)
+            val list = history.getOrPut(key) { mutableListOf() }
+            val merged = NotifHistory.merge(list, incoming, ts)
+            list.clear()
+            list.addAll(merged)
             return list.toList()
         }
     }

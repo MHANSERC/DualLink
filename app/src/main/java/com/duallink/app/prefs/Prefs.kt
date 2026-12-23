@@ -47,6 +47,10 @@ object Prefs {
     // 关掉后本机发通知不再提取/传输会话头像，收镜像通知也不再画头像角标（来源 App 图标保留）。
     private const val K_NOTIF_AVATAR_BADGE = "notif_avatar_badge"
 
+    // 桌面图标底色（2026-12-22）：false=深色底（默认），true=白色底。
+    // 单端外观偏好，不同步对端；实际切换由 launcher/LauncherIcon 启停两个 activity-alias 完成。
+    private const val K_LAUNCHER_ICON_LIGHT = "launcher_icon_light"
+
     // 首启「开始界面」是否已走过（用户点过「进入 DualLink」或「稍后设置」）。
     // 只决定要不要再自动进引导页，不代表权限一定已授予——权限状态每次进页面实时查。
     private const val K_START_PERM_DONE = "start_permission_done"
@@ -295,6 +299,11 @@ object Prefs {
     var Context.startPermissionDone: Boolean
         get() = sp(this).getBoolean(K_START_PERM_DONE, false)
         set(v) = sp(this).edit().putBoolean(K_START_PERM_DONE, v).apply()
+
+    /** 桌面图标是否使用白色底（false=深色底默认；只影响本机桌面入口图标）。 */
+    var Context.launcherIconLight: Boolean
+        get() = sp(this).getBoolean(K_LAUNCHER_ICON_LIGHT, false)
+        set(v) = sp(this).edit().putBoolean(K_LAUNCHER_ICON_LIGHT, v).apply()
 
     // ---- 消息同步白名单（v1.1-beta5）----
 
