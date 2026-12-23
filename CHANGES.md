@@ -2393,3 +2393,26 @@ Android 13 及以上，直接装安装包（侧载）的应用开启「通知使
 
 - `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :core-proto:test assembleRelease`：BUILD SUCCESSFUL。
 - 未拿真机验证：系统串 / 厂商字段实际值、手机管家包名与设置菜单路径（后台运行、自启动、应用省电管理）待真机回报后校正。
+
+## 未发布（协议握手加固：hello v4 全字段签名 + `/hs/confirm` 密钥确认，2026-12-23）
+
+### 需求
+
+上一轮安全复盘后剩下的两处非「首次 TOFU」残留：
+1. `/hello` 签名只覆盖 `(deviceId, nonce, eph)`，`role / enabled / p2s / s2p / m* / caps / ts` 与 `idPub` 不在签名和握手摘要里，在途可改初始参数（例如触发角色撞车逻辑改写本机持久角色）；
+2. 重放旧 `/hello`：新会话 `replayGuard` 是新的，签名与 TOFU 仍能通过，本机用「新临时密钥 × 旧对端临时公钥」派生无法互通的密钥，却显示已连接并写入对端状态（假连接 / 顶掉会话）。
+
+### 改动
+
+- `core-proto/HandshakeCrypto.kt`：新增 `HELLO_VERSION = 4`、`HelloClaims` / `ParsedHello`、`encodeHelloJson` / `parseHelloJson`（严格全字段；缺字段、类型不符、超长 Base64 返回 null，不再默认取值）；签名载荷改为覆盖全部字段（固定顺序 + 长度前缀 + 定长整数）；`verifyHelloSignature(claims, sig)` 校验版本与字段上限；`buildTranscript` / `deriveSession` 改为接收双方 `HelloClaims`，每端以 `SHA-256(完整签名字段)` 进入摘要，并校验本端声明的临时公钥与实际密钥一致。
+- `core-proto/Paths.kt`：新增 `HS_CONFIRM = "/hs/confirm"` 密钥确认帧路径。
+- `app/link/LinkHub.kt`：`buildHello` 构造 `HelloClaims` 并保存本端声明 `localHelloClaims`；`onPeerHello(raw)` 改为严格解析 + 版本/字段/验签 + 只读准入与 TOFU 预检（不再提前写信任列表、身份绑定或 peer 状态），调用 `establishCrypto(localClaims, peerClaims)` 后仅暂存 `pendingPeer`；新增 `onHandshakeConfirmed()`，在密钥确认通过后才落盘信任 / 首次 TOFU 绑定、设置 `peer*` 字段、角色撞车让位、媒体补推与 `requestSync()`；`setState` 遇到非 CONNECTED 清空握手暂存。
+- `app/link/LinkSession.kt`：socket 接入后先进入 `CONNECTING`（不再立刻 `CONNECTED`），握手期只允许发 `/hello`、`/hs/confirm`；`establishCrypto` 成功后加密发送 `/hs/confirm`（body = 对端 hello 里的 nonce）；收到通过 AEAD/HMAC 校验且回显本端 nonce 的 `/hs/confirm` 后才 `setState(CONNECTED)`、回调 `onHandshakeConfirmed` 并启动心跳看门狗；新增 `HANDSHAKE_CONFIRM_TIMEOUT_MS = 6000` 确认超时断开；`onPeerHello` 回调改传原始 JSON 文本。
+- `app/link/LinkService.kt`：接线 `onHandshakeConfirmed = { LinkHub.onHandshakeConfirmed() }`。
+- `README.md`：协议与安全章节（中英）更新为「V3 帧 + hello v4 握手」，写明全字段签名、`/hs/confirm` 密钥确认、与 RC3 及更早版本不互通；移除已修复的「握手窗口首帧电量上报会丢」已知限制。
+- 兼容性：hello v4 与 RC3 及更早版本（hello v3 / 旧签名载荷）不互通，双端需同版本。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :core-proto:test :app:testDebugUnitTest assembleDebug`：BUILD SUCCESSFUL；core-proto 84 例、app 117 例全过（`HandshakeCryptoTest` 19 例，含全字段篡改、JSON 往返、旧版缺字段拒绝、本端声明一致性等）。
+- 真机未测（当前无设备在线）：需双端装同一新包验证握手确认、重连、角色撞车、通知/音乐/剪贴板；新包与 RC3 旧包应互拒。

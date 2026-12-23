@@ -8,6 +8,15 @@ package com.duallink.proto
  */
 object Paths {
     const val HELLO = "/hello"
+    /**
+     * 握手密钥确认（2026-12-23，hello v4）。
+     *
+     * 双方派生会话密钥后各发一帧 AEAD 认证 + HMAC 的 `/hs/confirm`（body = 对端 hello 里的会话 nonce，即接收方自己的 nonce）；
+     * 只有收到并校验对端这一帧，传输层才进入 CONNECTED 并通知应用层落定对端状态。
+     * 用于挡住「重放旧 /hello 制造假连接 / 顶掉会话」：攻击者没有对端临时私钥，
+     * 算不出本会话密钥，伪造不出这帧。
+     */
+    const val HS_CONFIRM = "/hs/confirm"
     const val ROLE = "/role"
     const val PING = "/ping"
     const val PONG = "/pong"

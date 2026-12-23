@@ -30,15 +30,16 @@
 - 云端中转和账号体系不做。
 - 协议里留了 `/poke`（戳一下）的路径，还没实现。
 
-## 协议与安全（V3协议可以排除除首次配对外的所以安全风险）
+## 协议与安全（V3 帧 + hello v4 握手：除首次配对 TOFU 外，已补齐握手参数篡改与重放假连接）
 
-链路是经典蓝牙 RFCOMM 上的自定义帧：长度前缀 + path 路由，加新功能只加新 path。当前协议是 V3：
+链路是经典蓝牙 RFCOMM 上的自定义帧：长度前缀 + path 路由，加新功能只加新 path。帧格式为 V3，`/hello` 握手 2026-12-23 起升级为 v4：
 
 - 每台设备在 AndroidKeyStore 里有一把 P-256 身份密钥，私钥不出安全硬件。第一次连接按 TOFU 记住对方公钥，之后公钥对不上直接拒绝。
-- `/hello` 带身份签名，验签通过才放行。每次连接都会重新生成临时 ECDH 密钥，再用 HKDF-SHA256 派生该会话的 HMAC 密钥和 AES 密钥。
+- `/hello` 带身份签名，覆盖版本、deviceId、nonce、临时公钥、身份公钥、角色、镜像/音乐开关与方向、caps、时间戳等**全部字段**；验签通过才放行，且这些字段全部纳入握手摘要。每次连接都会重新生成临时 ECDH 密钥，再用 HKDF-SHA256 派生该会话的 HMAC 密钥和 AES 密钥。
+- 派生密钥后双端互发一帧 AEAD + HMAC 的 `/hs/confirm`（回显对方 nonce）；收到对端这帧才进入「已连接」并落定对端身份绑定与状态，重放旧 `/hello` 伪造不出这帧，会在 6 秒确认超时后断开。
 - 业务帧用 AES-256-GCM 加密，带帧尾 HMAC 和 seq / nonce 防重放，未加密或认证不过的帧直接断链。
 
-需要知道的边界：`/hello` 本身还是明文，链路上的旁观者能看到 deviceId、公钥和签名，看不到通知和音乐内容；首次配对仍然是 TOFU，没有扫码之类的带外核对；清数据、卸载重装或者刷机后会丢掉 Keystore 里的身份密钥，得在本机首页点「解除绑定」再重新配对。另外 V3 和 V2 不互通，两台手机必须装同一个版本的包。
+需要知道的边界：`/hello` 本身还是明文，链路上的旁观者能看到 deviceId、公钥、签名与握手配置，看不到通知和音乐内容；首次配对仍然是 TOFU，没有扫码之类的带外核对；清数据、卸载重装或者刷机后会丢掉 Keystore 里的身份密钥，得在本机首页点「解除绑定」再重新配对。hello v4 与 RC3 及更早版本不互通，两台手机必须装同一个新包。
 
 日志面板、logcat 和主页状态行只打 deviceId 前 6 位，蓝牙 MAC 只留前三段。
 
@@ -75,7 +76,6 @@ JDK 17 以上（Android Studio 自带的 JBR 就行），Gradle 9.6、AGP 9.5.3�
 ## 已知问题
 
 - 监听器「授权还在、系统没绑定」这种假在线，在 Flyme / OriginOS 上仍然要靠放行自启动和 60 秒后台重绑兜底，不保证每次都能自己恢复。
-- V3 握手窗口里的第一帧电量上报会丢，第一次打开主页可能显示「等待对端上报」，点一下「刷新对端」就回来了。
 - 分发包是 release 签名，只用于测试分发，没有上任何应用商店。
 
 许可证是 GPL-3.0，见 [LICENSE](LICENSE)。
@@ -116,13 +116,14 @@ Background killing is the usual pain on Chinese OEM ROMs. DualLink holds the lin
 
 ## Protocol and security
 
-The link is a custom framed protocol over Classic Bluetooth RFCOMM: length prefix plus path routing, so new features just add new paths. The current protocol is V3:
+The link is a custom framed protocol over Classic Bluetooth RFCOMM: length prefix plus path routing, so new features just add new paths. Frames stay on V3; the `/hello` handshake moved to v4 on 2026-12-23:
 
 - Each device keeps a P-256 identity key in AndroidKeyStore; the private key never leaves secure hardware. First connection is TOFU — the peer's public key is pinned to its deviceId, and a mismatch rejects the connection later.
-- `/hello` carries an identity signature and is only accepted after verification. Every connection generates fresh ephemeral ECDH keys and derives that session's HMAC key and AES key with HKDF-SHA256.
+- `/hello` carries an identity signature covering **every field** (version, deviceId, nonce, ephemeral key, identity key, role, mirror/media switches and directions, caps, timestamp); it is only accepted after verification, and all fields feed the handshake transcript. Every connection generates fresh ephemeral ECDH keys and derives that session's HMAC key and AES key with HKDF-SHA256.
+- After key derivation both sides send an AEAD + HMAC `/hs/confirm` frame (echoing the peer's nonce). A session only becomes "connected" and commits peer identity/state after receiving that frame; replayed old `/hello` messages cannot produce it and time out after 6 seconds.
 - Business frames are encrypted with AES-256-GCM, with a frame-tail HMAC and seq/nonce replay protection; unencrypted or unauthenticated frames drop the link.
 
-Boundaries worth knowing: `/hello` itself is still plaintext, so an observer on the link can see deviceId, public keys and the signature, but not notification or media content. First pairing is TOFU (no QR-code style out-of-band check). Clearing app data, reinstalling or flashing loses the Keystore identity key — tap "Unbind" on the home screen and pair again. V3 does not talk to V2, so both phones must run the same build.
+Boundaries worth knowing: `/hello` itself is still plaintext, so an observer on the link can see deviceId, public keys, the signature and handshake config, but not notification or media content. First pairing is TOFU (no QR-code style out-of-band check). Clearing app data, reinstalling or flashing loses the Keystore identity key — tap "Unbind" on the home screen and pair again. hello v4 does not talk to RC3 or earlier, so both phones must run the same new build.
 
 The log panel, logcat and home status lines only show the first 6 characters of deviceId, and Bluetooth MACs keep only the first three octets.
 
@@ -159,7 +160,6 @@ Output: `app/build/outputs/apk/debug/app-debug.apk`.
 ## Known issues
 
 - On Flyme / OriginOS, "permission granted but system not bound" still relies on allowing auto-start and the 60-second background rebind loop; recovery is not guaranteed.
-- The first battery report inside the V3 handshake window gets dropped, so the home screen may say "waiting for peer" once — tap "Refresh peer" and it comes back.
 - Packages are release-signed and only meant for testing; not on any app store.
 
 Licensed under GPL-3.0 — see [LICENSE](LICENSE).

@@ -45,8 +45,15 @@ object HandshakeCrypto {
     /** 会话密钥长度（HMAC 与 AEAD 各 32 字节）。 */
     const val KEY_SIZE: Int = 32
 
-    /** 身份签名算法。 */
+    /** 签名算法。 */
     const val SIGNATURE_ALGORITHM: String = "SHA256withECDSA"
+
+    /**
+     * `/hello` 握手协议版本（协议 V3 的帧格式不变；2026-12-23 起握手载荷升级为 v4）：
+     * - 签名覆盖 `/hello` 全部字段（不止 deviceId / nonce / eph）并纳入握手摘要，防参数篡改；
+     * - 双端在派生会话密钥后还要互发一帧 AEAD 认证确认（见 [com.duallink.proto.Paths.HS_CONFIRM]）。
+     */
+    const val HELLO_VERSION: Int = 4
 
     /** 公钥 DER 上限：P-256 SPKI 约 91 字节，超过这个量级必非法，防畸形输入。 */
     const val MAX_PUBLIC_KEY_DER: Int = 256
@@ -55,10 +62,41 @@ object HandshakeCrypto {
     const val MAX_SIGNATURE_DER: Int = 256
 
     private const val DOMAIN_TRANSCRIPT = "DualLink/V3/transcript"
-    private const val DOMAIN_HELLO = "DualLink/HELLO/v3"
+    private const val DOMAIN_HELLO = "DualLink/HELLO/v4"
     private const val DOMAIN_SESSION_KEYS = "DualLink/V3/session-keys"
 
     private val random = SecureRandom()
+
+    /**
+     * `/hello` 中所有需要签名 / 纳入握手摘要的字段（不含 `sig` 自身）。
+     *
+     * V4 起签名不再只覆盖 `(deviceId, nonce, eph)`：`role`、开关与方向、`caps`、`ts`
+     * 任一被改都会让验签失败（旧版这些字段在签名之外，可在握手瞬间被在途篡改）。
+     */
+    class HelloClaims(
+        val version: Int,
+        val deviceId: String,
+        val nonce: String,
+        val ephSpki: ByteArray,
+        val idPubSpki: ByteArray,
+        val role: String,
+        val enabled: Boolean,
+        val p2s: Boolean,
+        val s2p: Boolean,
+        val mEnabled: Boolean,
+        val mP2s: Boolean,
+        val mS2p: Boolean,
+        val caps: String,
+        val ts: Long,
+    )
+
+    /** 解析后的 `/hello`：claims 与签名分开存放，验签前不得信任任何 claim。 */
+    class ParsedHello(val claims: HelloClaims, val signature: ByteArray)
+
+    /** 单字段 Base64 上限：P-256 公钥约 124 字符、签名约 96 字符，512 足够且防超大输入。 */
+    private const val MAX_B64_CHARS = 512
+    private const val MAX_ROLE_CHARS = 32
+    private const val MAX_CAPS_CHARS = 128
 
     /** 会话密钥对：一把用于帧尾 HMAC，一把用于载荷 AES-GCM（互相独立，不共用）。 */
     class SessionKeys(
@@ -149,66 +187,140 @@ object HandshakeCrypto {
     // ---------------------------------------------------------------- 身份签名
 
     /**
-     * 本端 hello 的签名摘要：`"DualLink/HELLO/v3" || lp(deviceId) || lp(nonce) || lp(eph)`。
+     * 本端 hello 的签名摘要：`"DualLink/HELLO/v4" || version || lp(deviceId) || lp(nonce) ||
+     * lp(eph) || lp(idPub) || lp(role) || enabled || p2s || s2p || mEnabled || mP2s || mS2p ||
+     * lp(caps) || ts`。
      *
-     * 身份私钥对这段摘要签名，把「我是这个 deviceId」与「本轮临时公钥 / nonce」绑在一起，
-     * 中间人改任一项都会让签名失效。
+     * 固定顺序 + 长度前缀 / 定长整数，字段拼接不产生歧义；`sig` 自身不在摘要里。
      */
-    fun helloSignaturePayload(deviceId: String, nonce: String, ephSpki: ByteArray): ByteArray {
+    fun helloSignaturePayload(c: HelloClaims): ByteArray {
         val out = ByteArrayOutputStream()
         out.write(DOMAIN_HELLO.toByteArray(Charsets.UTF_8))
-        putLengthPrefixed(out, deviceId.toByteArray(Charsets.UTF_8))
-        putLengthPrefixed(out, nonce.toByteArray(Charsets.UTF_8))
-        putLengthPrefixed(out, ephSpki)
+        putInt(out, c.version)
+        putLengthPrefixed(out, c.deviceId.toByteArray(Charsets.UTF_8))
+        putLengthPrefixed(out, c.nonce.toByteArray(Charsets.UTF_8))
+        putLengthPrefixed(out, c.ephSpki)
+        putLengthPrefixed(out, c.idPubSpki)
+        putLengthPrefixed(out, c.role.toByteArray(Charsets.UTF_8))
+        putBoolean(out, c.enabled)
+        putBoolean(out, c.p2s)
+        putBoolean(out, c.s2p)
+        putBoolean(out, c.mEnabled)
+        putBoolean(out, c.mP2s)
+        putBoolean(out, c.mS2p)
+        putLengthPrefixed(out, c.caps.toByteArray(Charsets.UTF_8))
+        putLong(out, c.ts)
         return out.toByteArray()
     }
 
     /**
-     * 校验对端 hello 签名。任何解析 / 验签异常一律返回 false（不抛给调用方）。
-     *
-     * @param idPubSpki 对端 hello 的 `idPub`（已通过 TOFU 绑定校验）
+     * 校验对端 hello 签名。覆盖全部字段；任何解析 / 验签异常一律返回 false（不抛给调用方）。
      */
-    fun verifyHelloSignature(
-        idPubSpki: ByteArray,
-        deviceId: String,
-        nonce: String,
-        ephSpki: ByteArray,
-        signature: ByteArray,
-    ): Boolean {
+    fun verifyHelloSignature(claims: HelloClaims, signature: ByteArray): Boolean {
         if (signature.isEmpty() || signature.size > MAX_SIGNATURE_DER) return false
-        if (deviceId.isEmpty() || nonce.isEmpty()) return false
+        if (claims.version != HELLO_VERSION) return false
+        if (claims.deviceId.isEmpty() || claims.nonce.isEmpty()) return false
+        if (claims.role.length > MAX_ROLE_CHARS || claims.caps.length > MAX_CAPS_CHARS) return false
+        if (claims.ephSpki.isEmpty() || claims.idPubSpki.isEmpty()) return false
         return try {
-            val pub = parsePublicKey(idPubSpki)
+            val pub = parsePublicKey(claims.idPubSpki)
             val verifier = Signature.getInstance(SIGNATURE_ALGORITHM)
             verifier.initVerify(pub)
-            verifier.update(helloSignaturePayload(deviceId, nonce, ephSpki))
+            verifier.update(helloSignaturePayload(claims))
             verifier.verify(signature)
         } catch (_: Exception) {
             false
         }
     }
 
+    // ---------------------------------------------------------------- hello 编解码
+
+    /** 组 `/hello` JSON（字段与 [parseHelloJson] 一一对应）。 */
+    fun encodeHelloJson(claims: HelloClaims, signature: ByteArray): String {
+        val enc = Base64.getEncoder()
+        return JsonFlat.encode(
+            linkedMapOf(
+                "v" to claims.version,
+                "deviceId" to claims.deviceId,
+                "nonce" to claims.nonce,
+                "eph" to if (claims.ephSpki.isNotEmpty()) enc.encodeToString(claims.ephSpki) else "",
+                "idPub" to if (claims.idPubSpki.isNotEmpty()) enc.encodeToString(claims.idPubSpki) else "",
+                "sig" to if (signature.isNotEmpty()) enc.encodeToString(signature) else "",
+                "role" to claims.role,
+                "enabled" to claims.enabled,
+                "p2s" to claims.p2s,
+                "s2p" to claims.s2p,
+                "mEnabled" to claims.mEnabled,
+                "mP2s" to claims.mP2s,
+                "mS2p" to claims.mS2p,
+                "caps" to claims.caps,
+                "ts" to claims.ts,
+            )
+        )
+    }
+
+    /** 解析 `/hello` 原文；缺字段 / 类型不符 / Base64 非法一律返回 null（不抛异常）。 */
+    fun parseHelloJson(raw: String): ParsedHello? =
+        runCatching { parseHelloMap(JsonFlat.decode(raw)) }.getOrNull()
+
+    private fun parseHelloMap(map: Map<String, Any?>): ParsedHello? {
+        val version = (map["v"] as? Number)?.toInt() ?: return null
+        val deviceId = map["deviceId"] as? String ?: return null
+        val nonce = map["nonce"] as? String ?: return null
+        val eph = decodeB64Field(map["eph"]) ?: return null
+        val idPub = decodeB64Field(map["idPub"]) ?: return null
+        val sig = decodeB64Field(map["sig"]) ?: return null
+        val role = map["role"] as? String ?: return null
+        val enabled = map["enabled"] as? Boolean ?: return null
+        val p2s = map["p2s"] as? Boolean ?: return null
+        val s2p = map["s2p"] as? Boolean ?: return null
+        val mEnabled = map["mEnabled"] as? Boolean ?: return null
+        val mP2s = map["mP2s"] as? Boolean ?: return null
+        val mS2p = map["mS2p"] as? Boolean ?: return null
+        val caps = map["caps"] as? String ?: return null
+        val ts = (map["ts"] as? Number)?.toLong() ?: return null
+        val claims = HelloClaims(
+            version = version,
+            deviceId = deviceId,
+            nonce = nonce,
+            ephSpki = eph,
+            idPubSpki = idPub,
+            role = role,
+            enabled = enabled,
+            p2s = p2s,
+            s2p = s2p,
+            mEnabled = mEnabled,
+            mP2s = mP2s,
+            mS2p = mS2p,
+            caps = caps,
+            ts = ts,
+        )
+        return ParsedHello(claims, sig)
+    }
+
+    private fun decodeB64Field(value: Any?): ByteArray? {
+        val s = (value as? String)?.trim() ?: return null
+        if (s.length > MAX_B64_CHARS) return null
+        if (s.isEmpty()) return ByteArray(0)
+        return runCatching { Base64.getDecoder().decode(s) }.getOrNull()
+    }
+
     // ---------------------------------------------------------------- 会话密钥派生
 
     /**
-     * 构造对称的握手摘要：两端把 (deviceId, nonce, eph, idPub) 按 (deviceId, nonce, eph) 字典序排序后
-     * 依次写入，因此 A、B 两端算出的字节完全相同。
+     * 构造对称的握手摘要：两端把各自 `/hello` 的**全部签名字段**摘要（SHA-256）按
+     * (deviceId, nonce, eph) 字典序排序后写入，因此 A、B 两端算出的字节完全相同。
+     *
+     * V4 起任何握手指标（role / 开关方向 / caps / ts / 身份公钥）变化都会改变摘要，
+     * 进而改变会话密钥。
      */
-    fun buildTranscript(
-        idA: String, nonceA: String, ephA: ByteArray, idPubA: ByteArray,
-        idB: String, nonceB: String, ephB: ByteArray, idPubB: ByteArray,
-    ): ByteArray {
-        val a = Entry(idA, nonceA, ephA, idPubA)
-        val b = Entry(idB, nonceB, ephB, idPubB)
-        val ordered = if (compareEntries(a, b) <= 0) listOf(a, b) else listOf(b, a)
+    fun buildTranscript(a: HelloClaims, b: HelloClaims): ByteArray {
+        val da = MessageDigest.getInstance("SHA-256").digest(helloSignaturePayload(a))
+        val db = MessageDigest.getInstance("SHA-256").digest(helloSignaturePayload(b))
+        val ordered = if (compareClaims(a, b) <= 0) listOf(da, db) else listOf(db, da)
         val out = ByteArrayOutputStream()
         out.write(DOMAIN_TRANSCRIPT.toByteArray(Charsets.UTF_8))
-        for (e in ordered) {
-            putLengthPrefixed(out, e.id.toByteArray(Charsets.UTF_8))
-            putLengthPrefixed(out, e.nonce.toByteArray(Charsets.UTF_8))
-            putLengthPrefixed(out, e.eph)
-            putLengthPrefixed(out, e.idPub)
-        }
+        for (d in ordered) putLengthPrefixed(out, d)
         return out.toByteArray()
     }
 
@@ -236,23 +348,22 @@ object HandshakeCrypto {
     /**
      * 一步完成本端会话密钥推导：ECDH（本端临时私钥 × 对端临时公钥）+ 握手摘要 + HKDF。
      *
-     * 对端临时公钥非法时抛 [IllegalArgumentException]；调用方据此断开，不得降级。
+     * 两端必须传入自己的与对端的完整 [HelloClaims]；版本不符、本端声明的临时公钥与
+     * 实际密钥不一致、或对端临时公钥非法时抛 [IllegalArgumentException]，调用方据此断开。
      */
     fun deriveSession(
         local: EphemeralKeyPair,
-        localDeviceId: String,
-        localNonce: String,
-        localIdPubSpki: ByteArray,
-        peerDeviceId: String,
-        peerNonce: String,
-        peerEphSpki: ByteArray,
-        peerIdPubSpki: ByteArray,
+        localClaims: HelloClaims,
+        peerClaims: HelloClaims,
     ): SessionKeys {
-        val shared = sharedSecret(local, peerEphSpki)
-        val transcript = buildTranscript(
-            localDeviceId, localNonce, local.publicKeySpki, localIdPubSpki,
-            peerDeviceId, peerNonce, peerEphSpki, peerIdPubSpki,
-        )
+        require(localClaims.version == HELLO_VERSION && peerClaims.version == HELLO_VERSION) {
+            "握手版本不匹配：本端 v${localClaims.version} 对端 v${peerClaims.version}"
+        }
+        require(localClaims.ephSpki.contentEquals(local.publicKeySpki)) {
+            "本端握手声明的临时公钥与实际密钥不一致"
+        }
+        val shared = sharedSecret(local, peerClaims.ephSpki)
+        val transcript = buildTranscript(localClaims, peerClaims)
         return deriveSessionKeys(shared, transcript)
     }
 
@@ -301,14 +412,34 @@ object HandshakeCrypto {
         out.write(bytes)
     }
 
-    private class Entry(val id: String, val nonce: String, val eph: ByteArray, val idPub: ByteArray)
+    private fun putInt(out: ByteArrayOutputStream, v: Int) {
+        out.write((v ushr 24) and 0xFF)
+        out.write((v ushr 16) and 0xFF)
+        out.write((v ushr 8) and 0xFF)
+        out.write(v and 0xFF)
+    }
 
-    private fun compareEntries(a: Entry, b: Entry): Int {
-        var c = a.id.compareTo(b.id)
+    private fun putLong(out: ByteArrayOutputStream, v: Long) {
+        out.write(((v ushr 56) and 0xFF).toInt())
+        out.write(((v ushr 48) and 0xFF).toInt())
+        out.write(((v ushr 40) and 0xFF).toInt())
+        out.write(((v ushr 32) and 0xFF).toInt())
+        out.write(((v ushr 24) and 0xFF).toInt())
+        out.write(((v ushr 16) and 0xFF).toInt())
+        out.write(((v ushr 8) and 0xFF).toInt())
+        out.write((v and 0xFF).toInt())
+    }
+
+    private fun putBoolean(out: ByteArrayOutputStream, v: Boolean) {
+        out.write(if (v) 1 else 0)
+    }
+
+    private fun compareClaims(a: HelloClaims, b: HelloClaims): Int {
+        var c = a.deviceId.compareTo(b.deviceId)
         if (c != 0) return c
         c = a.nonce.compareTo(b.nonce)
         if (c != 0) return c
-        return compareBytes(a.eph, b.eph)
+        return compareBytes(a.ephSpki, b.ephSpki)
     }
 
     private fun compareBytes(a: ByteArray, b: ByteArray): Int {
