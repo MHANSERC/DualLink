@@ -10,7 +10,7 @@
 
 - **通知镜像**：另一台手机的通知弹到本机，带标题正文、来源 App 图标和聊天头像角标；这边划掉，那边也跟着消失。可以限制同步方向（主力→备用、备用→主力、双向或自定义），也可以只勾选几个应用同步（默认关，关着就是全部镜像）。
 - **音乐控制**：看到另一台在放什么，控制播放 / 暂停 / 上一首 / 下一首，拖滑块调音量或者 ±1 档微调。播放状态会以标准媒体通知的形式出现在澎湃 OS 超级岛 / ColorOS 流体云里，不走厂商私有接口。（别的rom的灵动岛我目前没什么办法）
-- **剪贴板同步**：在快捷设置磁贴、通知按钮或透明页里抓文本发过去，对端默认收到就写进剪贴板，也能在设置里改成先确认。
+- **剪贴板同步**：在快捷设置磁贴、通知按钮或透明页里抓文本发过去，对端默认收到就写进剪贴板，也能在设置里改成先确认。模块详情页有磁贴引导：Android 13+ 可一键添加到快捷设置，旧系统给手动步骤。
 - **模块**：底部「模块」页里集中管理，每个可以单独开关，设置有各自的一份。
   - 电量看板 / 低电量提醒：主页显示两台手机的电量和充电状态，低电量时提醒对端。
   - 防丢报警：蓝牙断开后先冷静几秒再报警，响铃、震动、通知可以选。
@@ -47,7 +47,7 @@
 两台手机都要求 Android 8.0 以上（minSdk 26，targetSdk 37），并且装同一个构建。现在是正式 release 签名，安装时需要允许未知来源。注意：v1.1-RC3 起换了签名密钥，之前 debug 签名的旧版不能直接覆盖，要先卸载旧版再装（会丢本机配置和绑定，需要重新配对）；从本版开始同签名可以直接覆盖升级。
 **其实app内做了引导**
 1. 两台手机装同一个 APK，首次启动按引导给蓝牙（附近设备）权限。
-2. 打开「通知使用权」和「允许发送通知」。
+2. 打开「通知使用权」和「允许发送通知」。如果点 DualLink 弹出「系统已拒绝向此应用授予权限」（或开关是灰色、提示受限设置，Android 13+ 直接装安装包常见），点引导里的「打开应用详情（右上角 ⋮）」→「允许受限的设置」，验证锁屏密码后回来重开；菜单里没有这一项时，先在列表里点一次 DualLink 让系统弹出拒绝提示，再进应用详情。
 3. 按「省电设置」卡片里对应 ROM 的步骤，放行后台和自启动。
 4. 一台点「监听」，另一台在已配对设备里选中它点「连接」。
 5. 随便发条通知看另一台有没有镜像；再把两台熄屏放一会儿各发一条，保活配没配好基本这一下就能看出来。
@@ -94,7 +94,7 @@ Still in RC. Grab the latest APK from [Releases](https://github.com/MHANSERC/Dua
 
 - **Notification mirroring**: notifications from the other phone show up here with title, text, source app icon and chat avatar badge. Dismissing one on this side removes it on the other. You can limit the direction (primary → backup, backup → primary, both ways, or custom), or pick only certain apps to mirror (off by default, meaning everything is mirrored).
 - **Music control**: see what the other phone is playing and control play / pause / previous / next, drag the volume slider or nudge volume by ±1 step. Playback status shows up in HyperOS Super Island / ColorOS Fluid Cloud through standard media notifications — no vendor-private APIs.
-- **Clipboard sync**: send text captured from a Quick Settings tile, a notification button or a transparent activity; the receiver writes it straight to its clipboard by default, and you can switch that to confirm-first in settings.
+- **Clipboard sync**: send text captured from a Quick Settings tile, a notification button or a transparent activity; the receiver writes it straight to its clipboard by default, and you can switch that to confirm-first in settings. The module page has a tile guide: on Android 13+ it adds the tile in one tap, older versions get the manual steps.
 - **Modules**: managed under the bottom "Modules" tab, each with its own toggle and settings.
   - Battery dashboard / low-battery alert: shows both phones' battery level and charging state on the home screen, pings the other phone when yours is low.
   - Lost-phone alarm: after a Bluetooth disconnect it waits a short cool-down, then rings / vibrates / posts a notification — you pick which.
@@ -131,7 +131,7 @@ The log panel, logcat and home status lines only show the first 6 characters of 
 Both phones need Android 8.0+ (minSdk 26, targetSdk 37) and the same build. Packages are release-signed now, so allow unknown sources. Note: v1.1-RC3 switched to a new signing key, so older debug-signed builds cannot be updated in place — uninstall the old one first (local settings and pairing will be lost, re-pair after installing); from this build on, same-key in-place updates keep your settings.
 
 1. Install the same APK on both phones; on first launch follow the wizard for Bluetooth (nearby devices) permission.
-2. Grant "Notification access" and "Allow notifications".
+2. Grant "Notification access" and "Allow notifications". If tapping DualLink shows "System denied permission to this app" (or the toggle is greyed out as a restricted setting — common on Android 13+ when sideloaded), use "Open app details (top-right ⋮)" in the wizard → "Allow restricted settings", confirm your screen lock, then turn the toggle back on; if the menu has no such item, tap DualLink once in the list first to trigger the denial prompt, then open app details.
 3. Follow the "Battery settings" card for your ROM to allow background activity and auto-start.
 4. Tap "Listen" on one phone, then select it under paired devices and tap "Connect" on the other.
 5. Send a test notification and check that it mirrors; then turn both screens off for a while and send another — that usually tells you whether keep-alive is set up properly.

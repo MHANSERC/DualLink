@@ -10,6 +10,7 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
@@ -452,6 +453,16 @@ fun OnboardingScreen(firstRun: Boolean, onDone: () -> Unit) {
                         notifOpenError = "无法打开通知使用权页面：${it.message}"
                         LinkHub.log(notifOpenError)
                     }
+                },
+                onOpenAppDetails = {
+                    runCatching {
+                        ctx.startActivity(
+                            Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:${ctx.packageName}"),
+                            )
+                        )
+                    }.onFailure { LinkHub.log("无法打开应用详情页：${it.message}") }
                 },
                 onRequestPostNotif = {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -991,6 +1002,7 @@ private fun NotificationStep(
     postNotifOk: Boolean,
     openError: String,
     onOpenAccessSettings: () -> Unit,
+    onOpenAppDetails: () -> Unit,
     onRequestPostNotif: () -> Unit,
 ) {
     Column(
@@ -1035,6 +1047,41 @@ private fun NotificationStep(
                     Icon(Icons.Filled.Notifications, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(Spacing.iconText))
                     Text("开启通知使用权")
+                }
+
+                // Android 13+ 侧载安装包：开关会是灰的（受限设置），必须先到应用详情右上角菜单放行。
+                // 系统要求先在受限页面点一次开关触发提示，应用详情的 ⋮ 里才会出现「允许受限的设置」。
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .padding(Spacing.inner),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.inner),
+                ) {
+                    Text(
+                        "点 DualLink 弹出「系统已拒绝向此应用授予权限」？",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        "这是 Android 13 及以上对直接装安装包（非应用商店）的限制，有的系统则表现为开关变灰、提示「受限设置」。解法：点下面按钮打开「应用详情」→ 右上角 ⋮ →「允许受限的设置」（部分系统写作「允许受限设置」）→ 验证锁屏密码，再回来重新点「开启通知使用权」打开开关。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        "菜单里没有这一项？先在列表里点一次 DualLink 让系统弹出拒绝提示，再进应用详情。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedButton(
+                        onClick = onOpenAppDetails,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(Spacing.iconText))
+                        Text("打开应用详情（右上角 ⋮）")
+                    }
                 }
             }
             if (openError.isNotEmpty()) {
@@ -1316,6 +1363,7 @@ private fun NotificationStepPreview() {
                 postNotifOk = false,
                 openError = "",
                 onOpenAccessSettings = {},
+                onOpenAppDetails = {},
                 onRequestPostNotif = {},
             )
         }

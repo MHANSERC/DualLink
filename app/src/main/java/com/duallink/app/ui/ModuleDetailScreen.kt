@@ -45,6 +45,7 @@ import com.duallink.app.module.ModuleSettingType
 import com.duallink.app.module.ModuleSettings
 import com.duallink.app.module.ModuleSource
 import com.duallink.app.module.render.ModuleDeclarativeRenderer
+import com.duallink.app.module.builtin.ClipModule
 import com.duallink.app.module.builtin.FindModule
 import com.duallink.app.prefs.Prefs.moduleCapabilities
 import com.duallink.app.ui.theme.DualLinkTheme
@@ -286,6 +287,11 @@ private fun ModuleDetailContent(
         // 只对内置找手机模块出现，其它模块（含预览用假模块）完全不受影响。
         if (module.id == FindModule.MODULE_ID) {
             FindActionCard(enabled = enabled)
+        }
+
+        // 剪贴板同步：磁贴是主入口但系统不会主动摆到面板上，详情页给一键添加（Android 13+）与手动步骤。
+        if (module.id == ClipModule.MODULE_ID) {
+            ClipGuideCard()
         }
 
         Card(Modifier.fillMaxWidth()) {
