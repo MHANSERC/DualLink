@@ -40,6 +40,15 @@ object ModuleRegistry {
      * #17：第一个真实内置模块 [BatteryModule]（电量看板）已追加，
      * 它同时验证了「真实业务帧走 /m/」与「历史内置路径由模块接管」两条路。
      */
+    /**
+     * 全新安装时默认停用的内置模块（2026-12-24）。
+     *
+     * 防丢报警会在链路意外断开时自动响铃/震动，新装用户还没配对或没理解用途时容易打扰；
+     * 默认停用，需要时在「模块」页手动开启。已有旧配置的升级用户由
+     * [com.duallink.app.prefs.Prefs.applyModuleDefaultsOnce] 保留原先选择，不会被改。
+     */
+    val FRESH_INSTALL_DISABLED_MODULES: Set<String> = setOf(LostModule.MODULE_ID)
+
     private val BUILTIN_FACTORIES: List<() -> DualLinkModule> = listOf(
         { BatteryModule },
         // #18：剪贴板同步（P2）收进模块体系。带上 legacyPaths 认领 `/clip/text`，

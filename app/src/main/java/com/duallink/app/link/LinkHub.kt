@@ -20,6 +20,7 @@ import com.duallink.app.module.ModuleRegistry
 import com.duallink.app.notif.NotifListenerService
 import com.duallink.app.notif.NotifRenderer
 import com.duallink.app.prefs.Prefs
+import com.duallink.app.prefs.Prefs.applyModuleDefaultsOnce
 import com.duallink.app.prefs.Prefs.DIRECTION_SOURCE_LOCAL
 import com.duallink.app.prefs.Prefs.DIRECTION_SOURCE_PEER
 import com.duallink.app.prefs.Prefs.mediaDirectionSource
@@ -186,6 +187,8 @@ object LinkHub {
 
     fun init(ctx: Context) {
         appCtx = ctx.applicationContext
+        // 模块默认开关迁移必须最先跑：此时全新安装的 prefs 还是空的，能区分旧版升级。
+        ctx.applicationContext.applyModuleDefaultsOnce(ModuleRegistry.FRESH_INSTALL_DISABLED_MODULES)
         NotifRenderer.ensureChannel(ctx.applicationContext)
         if (deviceId.isEmpty()) deviceId = hashDeviceId(ctx.applicationContext)
         // 媒体状态变了就往对端推（§5.8）。MediaBridge 只负责「读到状态」，推不推由这里判断。
