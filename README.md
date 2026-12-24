@@ -13,7 +13,7 @@
 - **剪贴板同步**：在快捷设置磁贴、通知按钮或透明页里抓文本发过去，对端默认收到就写进剪贴板，也能在设置里改成先确认。模块详情页有磁贴引导：Android 13+ 可一键添加到快捷设置，旧系统给手动步骤。
 - **模块**：底部「模块」页里集中管理，每个可以单独开关，设置有各自的一份。
   - 电量看板 / 低电量提醒：主页显示两台手机的电量和充电状态，低电量时提醒对端。
-  - 防丢报警：蓝牙断开后先冷静几秒再报警，响铃、震动、通知可以选。
+  - 防丢报警：蓝牙断开后先冷静几秒再报警，响铃、震动、通知可以选。**全新安装默认关闭**，需要时到「模块 → 防丢报警」打开（旧版升级保留你原来的开关）。
   - 靠近自动静音：两台连上时，本机对要镜像的通知不响也不震，交给对端提醒。默认关闭。
   - 找手机：点一下让对端按闹钟通道响铃、循环震动并弹一个带「停止响铃」的通知，静音也能听到，最长响 120 秒。
   - 美术皮肤：一套可以整个关掉的视觉效果，状态圆点 / 主按钮发光、充电时边线律动之类。
@@ -98,7 +98,7 @@ Still in RC. Grab the latest APK from [Releases](https://github.com/MHANSERC/Dua
 - **Clipboard sync**: send text captured from a Quick Settings tile, a notification button or a transparent activity; the receiver writes it straight to its clipboard by default, and you can switch that to confirm-first in settings. The module page has a tile guide: on Android 13+ it adds the tile in one tap, older versions get the manual steps.
 - **Modules**: managed under the bottom "Modules" tab, each with its own toggle and settings.
   - Battery dashboard / low-battery alert: shows both phones' battery level and charging state on the home screen, pings the other phone when yours is low.
-  - Lost-phone alarm: after a Bluetooth disconnect it waits a short cool-down, then rings / vibrates / posts a notification — you pick which.
+  - Lost-phone alarm: after a Bluetooth disconnect it waits a short cool-down, then rings / vibrates / posts a notification — you pick which. **Off by default on a fresh install** — enable it in Modules → Lost-phone alarm (upgrades keep your existing switch).
   - Auto-mute when near: while both phones are connected, notifications that would be mirrored stay silent and still on this phone, leaving the alerting to the other phone. Off by default.
   - Find phone: one tap makes the other phone ring on the alarm stream, vibrate continuously and post a notification with a "Stop ringing" button; it is audible even when silenced, and stops after at most 120 seconds.
   - Art skin: an optional visual skin — glowing status dot / primary buttons, a soft edge animation while charging, and so on.

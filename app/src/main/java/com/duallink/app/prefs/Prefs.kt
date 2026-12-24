@@ -344,6 +344,7 @@ object Prefs {
     // 启用状态存「停用集合」而不是「启用集合」：新模块默认就是开的，用户不动就无需写盘。
     private const val K_MODULE_DISABLED = "module_disabled"
     private const val K_MODULE_GRANTS = "module_grants"
+    private const val K_MODULE_DEFAULTS_V1 = "module_defaults_v1"
 
     /** 授权键内部用的分隔符（模块 id 分隔能力名），用不可见控制字符避免和 id 撞。 */
     private const val MODULE_GRANT_SEP = "\u0001"
@@ -365,6 +366,37 @@ object Prefs {
         val next = if (enabled) cur - id else cur + id
         if (next != cur) disabledModuleIds = next
     }
+
+    /**
+     * 一次性应用「全新安装默认停用」模块清单（2026-12-24，防丢报警）。
+     *
+     * 为什么需要迁移：启用状态以「停用集合」存盘（缺省=启用），无法区分「用户显式开启」与
+     * 「从未动过」。直接改缺省会把老用户手动开着的模块悄悄关掉，所以：
+     * - 本机已有旧配置（旧版升级）→ 不改动任何模块开关，只写迁移标记，保留用户现状；
+     * - 迁移前 prefs 完全为空（全新安装）→ 把 freshInstallDisabled 写入停用集合。
+     */
+    fun Context.applyModuleDefaultsOnce(freshInstallDisabled: Set<String>) {
+        val p = sp(this)
+        if (p.getBoolean(K_MODULE_DEFAULTS_V1, false)) return
+        val existing = p.getStringSet(K_MODULE_DISABLED, null)?.toSet() ?: emptySet()
+        val next = resolveInitialDisabledModules(
+            existingDisabled = existing,
+            hadExistingPrefs = p.all.isNotEmpty(),
+            freshInstallDisabled = freshInstallDisabled,
+        )
+        p.edit()
+            .putStringSet(K_MODULE_DISABLED, next)
+            .putBoolean(K_MODULE_DEFAULTS_V1, true)
+            .apply()
+    }
+
+    /** 纯函数便于单测：旧安装保留原停用集合，全新安装叠加默认停用清单。 */
+    internal fun resolveInitialDisabledModules(
+        existingDisabled: Set<String>,
+        hadExistingPrefs: Boolean,
+        freshInstallDisabled: Set<String>,
+    ): Set<String> =
+        if (hadExistingPrefs) existingDisabled.toSet() else existingDisabled + freshInstallDisabled
 
     /**
      * 模块已获授权的能力集合，键形如 `moduleId\u0001capability`。

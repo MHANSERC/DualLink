@@ -2444,3 +2444,22 @@ Android 13 及以上，直接装安装包（侧载）的应用开启「通知使
   - hello v5 首次连接成功：两端「会话密钥已建立…hello v5」→「握手校验通过，等待对端加密确认…」→ `[CONNECTED]` →「🤝 握手完成」，电量双向首帧正常（约 100–160ms 完成）。
   - 蓝牙恢复立即重连：关闭 `9e1d07a6` 蓝牙后处于 `RECONNECTING（4s 后重连 第 3 次）`，重新打开时收到「蓝牙/链路状态恢复，立即重连」→ 3ms 后即发起连接（不再等 4s 退避），随后 v5 握手、CONNECTED、电量双向与通知对账补发正常。
   - 断链日志：`写失败：eo1 was cancelled` 已消失，只留 D 级「写循环结束（链路已断开）」，W 级仅剩蓝牙关闭期间预期的「本轮连接失败：IOException: null」。
+
+## 未发布（防丢报警模块全新安装默认关闭，2026-12-24）
+
+### 需求
+
+防丢报警会在链路意外断开时自动响铃/震动/通知，新装用户还没配好或没理解用途时容易被吓到；希望全新安装默认关闭，需要时自己去模块页开启。
+
+### 改动
+
+- `module/ModuleRegistry.kt`：新增 `FRESH_INSTALL_DISABLED_MODULES = setOf(LostModule.MODULE_ID)`（全新安装默认停用的模块清单）。
+- `prefs/Prefs.kt`：模块启用状态仍以「停用集合」存盘；新增一次性迁移 `applyModuleDefaultsOnce` + 纯函数 `resolveInitialDisabledModules`——迁移前 prefs 为空（全新安装）才把默认停用清单写入停用集合；已有旧配置（旧版升级）不改任何模块开关，只打标记 `module_defaults_v1`，保留用户原来的启用/停用选择（包括旧用户已启用的防丢报警）。
+- `link/LinkHub.kt`：`init()` 最前面执行该迁移（此时全新安装的 prefs 还没有任何键，能区分升级）。
+- `README.md`：中英模块说明标注「全新安装默认关闭，旧版升级保留原开关」。
+- 新增单测 `ModuleDefaultsTest` 3 例：全新安装写入停用集合、旧版升级保留用户原状态、旧版已停用保持不变。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest assembleDebug`：BUILD SUCCESSFUL（app 120 例全过）。
+- 真机未测：全新安装（清应用数据后重装）应在「模块」页看到防丢报警为关；旧配置覆盖安装应保持原开关。
