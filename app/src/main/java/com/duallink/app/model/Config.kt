@@ -116,6 +116,59 @@ fun mayControlPeer(
 }
 
 /**
+ * 本机控制对端音乐被拦下的原因。
+ *
+ * 为什么要把「原因」单独建模：卡片禁用、状态展示、本地媒体镜像三处必须用同一套判据，
+ * 否则会出现「按钮不让点，但界面还显示对端正在播放 / 本机媒体通知还挂在播放态」。
+ */
+enum class MediaControlBlock {
+    /** 三闸全开：本机可以控制对端音乐。 */
+    ALLOWED,
+
+    /** 本机音乐控制总开关关闭。 */
+    LOCAL_DISABLED,
+
+    /** 本机总开关开了，但当前控制方向没给本机 → 对端的控制权。 */
+    DIRECTION_DENIED,
+
+    /** 方向允许，但对端音乐控制总开关关闭（对端会拒收指令，也不该再展示它的播放态）。 */
+    PEER_DISABLED,
+}
+
+/**
+ * 计算本机控制对端音乐的状态。
+ *
+ * 三个输入都是「当前有效配置」：本机开关、本机角色/方向；[peerEnabled] 是对端在握手或
+ * `/media/dir` 里声明的总开关（对端己方意愿，不能被本机改写）。顺序固定：
+ * 先看本机开关，再看方向，最后看对端开关，保证界面提示的原因与用户先要解决的问题一致。
+ */
+fun mediaControlBlock(
+    role: Role,
+    enabled: Boolean,
+    primaryControlsSecondary: Boolean,
+    secondaryControlsPrimary: Boolean,
+    peerEnabled: Boolean,
+): MediaControlBlock {
+    if (!enabled) return MediaControlBlock.LOCAL_DISABLED
+    if (!mayControlPeer(role, enabled, primaryControlsSecondary, secondaryControlsPrimary)) {
+        return MediaControlBlock.DIRECTION_DENIED
+    }
+    if (!peerEnabled) return MediaControlBlock.PEER_DISABLED
+    return MediaControlBlock.ALLOWED
+}
+
+/** 本机此刻是否真的可以控制对端音乐（按钮可用 / 可展示对端状态 / 可挂本地媒体镜像的统一判据）。 */
+fun canControlPeerMedia(
+    role: Role,
+    enabled: Boolean,
+    primaryControlsSecondary: Boolean,
+    secondaryControlsPrimary: Boolean,
+    peerEnabled: Boolean,
+): Boolean = mediaControlBlock(
+    role, enabled, primaryControlsSecondary, secondaryControlsPrimary, peerEnabled
+) == MediaControlBlock.ALLOWED
+
+/**
  * 对端是否被允许控制本机的播放。
  *
  * 决定两件事，而且必须是同一个判据，否则会出现「对端以为能控、本机拒收」：

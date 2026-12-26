@@ -13,6 +13,8 @@ AIGC:
 
 本文件记录每个可分发构建的对外可见变化。历史条目禁止删除。
 
+> 口径提示（2026-12-25）：下方部分 `## 未发布（...）` 的标题是写作当时状态，对应改动随后均已覆盖到 `v1.1-RC3`；实际发布归属对照见文末「口径勘误与发布归属」（只追加，不删改历史条目）。
+
 ## v1.1-beta1（versionCode 2）— 兼容性适配版
 
 本版只做兼容性与可诊断性，不新增业务功能。
@@ -2463,3 +2465,76 @@ Android 13 及以上，直接装安装包（侧载）的应用开启「通知使
 
 - `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest assembleDebug`：BUILD SUCCESSFUL（app 120 例全过）。
 - 真机未测：全新安装（清应用数据后重装）应在「模块」页看到防丢报警为关；旧配置覆盖安装应保持原开关。
+
+## 未发布（音乐控制：不允许控制对端时不再锁在播放状态，2026-12-26）
+
+### 问题
+
+本机实际不允许控制对端音乐时（本机总开关关闭 / 当前控制方向不允许 / 对端关闭音乐控制），卡片仍把对端最后上报的状态渲染成「对端正在播放」+ 暂停键，且 `/media/state` 到达后无条件挂进 `MediaMirror`，本机媒体会话 / 媒体通知一直锁在「对端正在播放」；权限被收回（关开关、改方向、对端关闭、角色变化）后也没有人清掉旧的 `peerMedia` 与镜像。
+
+### 改动
+
+- `model/Config.kt`：新增 `MediaControlBlock`（`ALLOWED` / `LOCAL_DISABLED` / `DIRECTION_DENIED` / `PEER_DISABLED`）与 `mediaControlBlock` / `canControlPeerMedia`，把「本机此刻能不能控制对端音乐」收敛成一个判据，界面禁用、状态展示、媒体镜像三处共用。
+- `link/LinkHub.kt`：`routeMediaState` 只在判据放行时才记录对端状态并调用 `MediaMirror.sync`，否则丢弃并清除；新增 `refreshMediaAccess()`（允许则补推本机状态，不允许则清空 `peerMedia` 与 `MediaMirror.clear`），在本机开关 / 方向变动（`pushMediaDirectionConfig`）、对端 `/media/dir`（含本机关闭的 K-04 分支）、握手落定与角色撞车让位、切换角色后触发；`peerMedia` 随断链一并清空。
+- `media/MediaMirror.kt`：`syncOnMain` 的 `MediaSession.isActive` 改为跟随 `state.playing`（原来无条件置 `true`，与注释相反；对端暂停后镜像会话仍占着本机媒体焦点与音量键）。
+- `prefs/Prefs.kt`：`mediaPreset` setter 对 `CUSTOM` 只存预设名，不再用 `CUSTOM.toMediaSwitches()` 的兜底值覆盖已存的 `p2s` / `s2p`（原来在「双向」下单独关掉某个方向会落到 `CUSTOM` 并被写回 `false,true`，「不允许控制对端」设了又弹回来）。
+- `MainActivity.kt`：音乐卡片按 `mediaControlBlock` 显示被拦下的原因（已关闭 / 对端未开启 / 当前方向不允许），不可控时不再用 `playing` 渲染暂停键、音量提示改为不可调；修正底部结论文案两个分支写反的问题（原来允许时显示「本机可以被对端控制播放」、不允许时显示「本机可以控制对端播放」）；切换角色后调用 `refreshMediaAccess()`。
+- 新增 `MediaControlGateTest` 7 例：各闸单独拦住、原因优先级、双方向关闭、16 种布尔组合穷举。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :core-proto:test assembleDebug`：BUILD SUCCESSFUL；app 127 例全过（含新增 `MediaControlGateTest` 7 例）。
+- 真机未测（当前无设备在线）：需双机确认不允许控制对端时卡片显示原因且无暂停键 / 无本地媒体通知、本机媒体键与音量不被镜像会话占用、重新允许后恢复正常。
+- 补充（2026-12-26）：双机真机已实测通过——不可控端切到允许方向后镜像恢复（`DualLinkMirror` active / `PLAYING`、`media_mirror` 通知出现），切回禁用方向或关闭音乐控制总开关后通知从活动列表消失、会话变为 `active=false` / `NONE`、卡片显示被拦原因且无暂停键；切歌不再镜像；可控端镜像正常，两端无崩溃。
+
+## 未发布（设置：新增「后台隐藏」，可在最近任务隐藏卡片，2026-12-26）
+
+### 改动
+
+- `prefs/Prefs.kt`：新增 `hideFromRecents`（默认关，单端偏好不同步对端）。
+- 新增 `ui/RecentsHide.kt`：通过 `ActivityManager.appTasks` 找到当前任务并调用 `setExcludeFromRecents(hidden)`，只隐藏「最近任务」卡片，不结束任务、不杀进程、不影响前台服务与蓝牙链路。
+- `MainActivity.kt`：设置页新增「后台隐藏」卡片（标题 / 副标题「在「最近任务」隐藏卡片」/ 状态标签 已隐藏·显示中）。打开开关先弹确认框（标题「后台隐藏」，提示隐藏卡片可能导致部分设备无法给任务卡片加锁后台，建议先加锁后再隐藏），点「继续」才真正隐藏并落盘，点「取消」保持显示；关闭立即恢复显示。冷启动 `onCreate` 按持久化偏好重新应用任务属性。
+- `CHANGES`：追加本条。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :core-proto:test assembleDebug`：BUILD SUCCESSFUL（app 127 例全过）。
+- 真机（Xiaomi 17 Max / HyperOS，release 包覆盖安装）：设置页可见「后台隐藏」卡片与「显示中」标签；拨开关弹出确认框（标题「后台隐藏」、副标题「在「最近任务」隐藏卡片」、加锁后台提示、取消 / 继续）；点「取消」保持显示中；点「继续」日志「已开启后台隐藏」、标签变「已隐藏」、最近任务列表不再出现 DualLink 卡片且进程与 `LinkService` 前台服务照常存活；force-stop 冷启动后偏好保留并自动重新隐藏，最近任务仍无卡片；关闭后日志「已关闭后台隐藏」、标签回「显示中」、最近任务卡片恢复（原有加锁状态保留）。
+
+## 口径勘误与发布归属（2026-12-25，只追加不删改历史条目）
+
+本文件按「历史条目禁止删除」记录各次构建的变化，导致下方多条 `## 未发布（...）` 与其实际发布状态脱节：这些改动写 CHANGES 时尚未发版，但随后均已合并 `main` 并覆盖更新到 tag `v1.1-RC3`（当前指向 `142c0bd`，GitHub Release 494431269，安装包 `DualLink_1.1-RC3.apk`，sha256 `1f08ec02350d609c29d7ee17d87cdc1c0788727bea298b7875ef323bf9f51b51`）。以本勘误表为准，原「未发布」标题保留作历史痕迹：
+
+| 原条目 | 实际提交 | 并入 main / RC3 的合并提交 | 归属发布 |
+| --- | --- | --- | --- |
+| 剪贴板：模块详情页新增快捷设置磁贴引导（2026-12-23） | `44d7743` | `dcf6b94` | v1.1-RC3 |
+| 首次引导：通知使用权「受限设置」提示（2026-12-23） | `44d7743` | `dcf6b94` | v1.1-RC3 |
+| 简单适配红魔 / 努比亚（RedMagic OS / MyOS）（2026-12-23） | `4f65dca` | `3567d85` | v1.1-RC3 |
+| 协议握手加固：hello v4 全字段签名 + `/hs/confirm` 密钥确认（2026-12-23） | `09ef954` | `25b4672` | v1.1-RC3（随后被 hello v5 取代） |
+| hello v5 明文元数据收敛 + 蓝牙恢复立即重连 + 断链写失败告警清理（2026-12-23） | `e1ad5a2` | `109b078` | v1.1-RC3 |
+| 防丢报警模块全新安装默认关闭（2026-12-24） | `959a810` | `142c0bd` | v1.1-RC3 |
+
+另外，`## v1.1-RC3（versionCode 13，2026-12-23）` 一节写于 RC3 首次发布时（`a746a60` / `21067f6`），其中「未改协议版本（仍为 V3，可与 v1.1-RC / RC2 互通）」仅对该初始构建成立：随后 hello v4、v5 依次覆盖 RC3，最终 RC3（`142c0bd`）为 **V3 帧 + hello v5 握手**，与 v1.1-RC / RC2 及早期 RC3 构建均不互通，双端须同版；签名证书由 debug `b1cc4d00…d942` 换成 release `c5c18b1e…dcac`，旧 debug 包不能直接覆盖安装，需先卸载。
+
+各条目的真机验证状态（含未点测项）以《DualLink-待办清单-2026-12-10.md》为准，对外发布说明以 `归档/release-draft/rc3-body.md` 及 GitHub Release 494431269 为准。
+
+## v1.1-RC4（versionCode 14，2026-12-26）
+
+小更新：在 v1.1-RC3 基础上修一处音乐控制权限问题，并在设置页新增「后台隐藏」。协议不变（V3 帧 + hello v5），签名不变，可从 v1.1-RC3 直接覆盖升级，与 v1.1-RC3 互通。
+
+### 相对 v1.1-RC3 的变化
+
+- **音乐控制：不允许控制对端时不再锁在播放状态**：本机总开关关闭 / 当前方向不允许 / 对端未开启时，不再把对端上报的状态镜像到本机媒体会话与通知，卡片改为显示被拦原因、无暂停键、音量不可调；关闭开关、改方向、对端关闭、切换角色、断链时统一清理旧状态与镜像；修正底部结论文案写反、`CUSTOM` 预设覆盖方向开关、镜像会话 `isActive` 恒为 true 三处附带问题；新增 `MediaControlGateTest` 7 例。
+- **设置：后台隐藏**：设置页新增「后台隐藏」开关（默认关，仅本机），开启前弹确认，确认后把 DualLink 从系统「最近任务」隐藏；不结束任务、不杀进程，前台服务与蓝牙链路不受影响；冷启动按偏好自动重新应用，关闭即恢复显示。
+- `README.md` 当前版本同步为 `1.1-RC4`（versionCode 14）。
+- 更细的改动说明与验证记录见上文两条 `## 未发布（…，2026-12-26）`。
+
+### 版本
+
+- `versionCode 13 → 14`，`versionName "1.1-RC3" → "1.1-RC4"`。
+- 签名证书不变（release，SHA-256 `c5c18b1e…dcac`），可直接覆盖 v1.1-RC3；协议仍为 V3 帧 + hello v5。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :core-proto:test assembleRelease`：BUILD SUCCESSFUL（app 127 例全过）。
+- 双机真机（Xiaomi 17 Max / HyperOS ↔ Redmi Note 12 Turbo / ColorOS，release 包覆盖安装）：音乐控制在重新允许 / 收回方向 / 关闭总开关 / 切歌场景均符合预期，两端无崩溃；后台隐藏的确认弹窗、开关、冷启动保持与关闭恢复在 Xiaomi 17 Max 上通过。

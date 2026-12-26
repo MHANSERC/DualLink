@@ -142,7 +142,9 @@ object MediaMirror {
         s.setPlaybackState(buildPlaybackState(state))
         // 只有真的在放才置 active：active 的会话会被系统的媒体推荐/音量键路由接管，
         // 长期挂着一个暂停态的 active 会话，会让本机自己的播放器抢不到音量键。
-        s.isActive = true
+        // （此前这里无条件置 true，对端暂停后本机媒体焦点仍被镜像会话占着，表现就是
+        // 「本机锁在音乐播放状态」；与上面注释的意图不一致，这里修正为跟随播放态。）
+        s.isActive = state.playing
 
         notify(ctx, state)
     }
