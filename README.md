@@ -4,7 +4,7 @@
 
 两台安卓手机之间拉一条经典蓝牙（RFCOMM）长时间静默连接，用来把通知镜像到另一台、在另一台控制音乐。没有服务器、没有账号、不用连同一个局域网，App 不申请 `INTERNET` 权限，数据只在这两台手机之间走。
 
-现在还是 RC，最新安装包放在 [Releases](https://github.com/MHANSERC/DualLink/releases)，当前版本 `1.1-RC2`（versionCode 12），每一版的改动记在 [CHANGES.md](CHANGES.md)。
+现在还是 RC，最新安装包放在 [Releases](https://github.com/MHANSERC/DualLink/releases)，当前版本 `1.1-RC4`（versionCode 14），每一版的改动记在 [CHANGES.md](CHANGES.md)。
 
 ## 能做什么
 
@@ -89,7 +89,7 @@ JDK 17 以上（Android Studio 自带的 JBR 就行），Gradle 9.6、AGP 9.5.3�
 
 Two Android phones keep a long-lived Classic Bluetooth (RFCOMM) link between them: one mirrors its notifications to the other, and you can control music playback on the other phone from either side. No server, no account, no shared Wi-Fi, no `INTERNET` permission — traffic only goes directly between the two devices.
 
-Still in RC. Grab the latest APK from [Releases](https://github.com/MHANSERC/DualLink/releases); the current build is `1.1-RC2` (versionCode 12), and per-release notes live in [CHANGES.md](CHANGES.md).
+Still in RC. Grab the latest APK from [Releases](https://github.com/MHANSERC/DualLink/releases); the current build is `1.1-RC4` (versionCode 14), and per-release notes live in [CHANGES.md](CHANGES.md).
 
 ## What it does
 

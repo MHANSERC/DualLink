@@ -2517,3 +2517,24 @@ Android 13 及以上，直接装安装包（侧载）的应用开启「通知使
 另外，`## v1.1-RC3（versionCode 13，2026-12-23）` 一节写于 RC3 首次发布时（`a746a60` / `21067f6`），其中「未改协议版本（仍为 V3，可与 v1.1-RC / RC2 互通）」仅对该初始构建成立：随后 hello v4、v5 依次覆盖 RC3，最终 RC3（`142c0bd`）为 **V3 帧 + hello v5 握手**，与 v1.1-RC / RC2 及早期 RC3 构建均不互通，双端须同版；签名证书由 debug `b1cc4d00…d942` 换成 release `c5c18b1e…dcac`，旧 debug 包不能直接覆盖安装，需先卸载。
 
 各条目的真机验证状态（含未点测项）以《DualLink-待办清单-2026-12-10.md》为准，对外发布说明以 `归档/release-draft/rc3-body.md` 及 GitHub Release 494431269 为准。
+
+## v1.1-RC4（versionCode 14，2026-12-26）
+
+小更新：在 v1.1-RC3 基础上修一处音乐控制权限问题，并在设置页新增「后台隐藏」。协议不变（V3 帧 + hello v5），签名不变，可从 v1.1-RC3 直接覆盖升级，与 v1.1-RC3 互通。
+
+### 相对 v1.1-RC3 的变化
+
+- **音乐控制：不允许控制对端时不再锁在播放状态**：本机总开关关闭 / 当前方向不允许 / 对端未开启时，不再把对端上报的状态镜像到本机媒体会话与通知，卡片改为显示被拦原因、无暂停键、音量不可调；关闭开关、改方向、对端关闭、切换角色、断链时统一清理旧状态与镜像；修正底部结论文案写反、`CUSTOM` 预设覆盖方向开关、镜像会话 `isActive` 恒为 true 三处附带问题；新增 `MediaControlGateTest` 7 例。
+- **设置：后台隐藏**：设置页新增「后台隐藏」开关（默认关，仅本机），开启前弹确认，确认后把 DualLink 从系统「最近任务」隐藏；不结束任务、不杀进程，前台服务与蓝牙链路不受影响；冷启动按偏好自动重新应用，关闭即恢复显示。
+- `README.md` 当前版本同步为 `1.1-RC4`（versionCode 14）。
+- 更细的改动说明与验证记录见上文两条 `## 未发布（…，2026-12-26）`。
+
+### 版本
+
+- `versionCode 13 → 14`，`versionName "1.1-RC3" → "1.1-RC4"`。
+- 签名证书不变（release，SHA-256 `c5c18b1e…dcac`），可直接覆盖 v1.1-RC3；协议仍为 V3 帧 + hello v5。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :core-proto:test assembleRelease`：BUILD SUCCESSFUL（app 127 例全过）。
+- 双机真机（Xiaomi 17 Max / HyperOS ↔ Redmi Note 12 Turbo / ColorOS，release 包覆盖安装）：音乐控制在重新允许 / 收回方向 / 关闭总开关 / 切歌场景均符合预期，两端无崩溃；后台隐藏的确认弹窗、开关、冷启动保持与关闭恢复在 Xiaomi 17 Max 上通过。
