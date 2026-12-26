@@ -13,7 +13,7 @@ AIGC:
 
 本文件记录每个可分发构建的对外可见变化。历史条目禁止删除。
 
-> 口径提示（2026-12-25）：下方部分 `## 未发布（...）` 的标题是写作当时状态，对应改动随后均已覆盖到 `v1.1-RC3`；实际发布归属对照见文末「口径勘误与发布归属」（只追加，不删改历史条目）。
+> 口径提示（2026-12-25，2026-12-26 补充）：下方部分 `## 未发布（...）` 的标题是写作当时状态——2026-12-25 及之前的条目随后均已覆盖到 `v1.1-RC3`；2026-12-26 的音乐控制、后台隐藏两条已随 `v1.1-RC4` 发布，README 声明一条在 tag 之后推送 `main`、不进 APK；实际发布归属对照见文末「口径勘误与发布归属」及其 2026-12-26 补充（只追加，不删改历史条目）。
 
 ## v1.1-beta1（versionCode 2）— 兼容性适配版
 
@@ -2551,3 +2551,179 @@ Android 13 及以上，直接装安装包（侧载）的应用开启「通知使
 - 未改动 `LICENSE`（仍为 GPL-3.0 原文），未改代码；仅文档声明，无需重新构建/发布。
 - 该声明不具备技术拦截能力：GitHub 公开仓库仍可被任何人访问，Anthropic 爬虫遵守的是各站点自身 `robots.txt`，仓库内放置的 robots.txt 对 github.com 不生效。
 - 更正（2026-12-26）：声明标题与措辞收窄为只针对 Anthropic / Claude（中文「关于 Claude 的声明」、英文「Notice regarding Claude」），并注明不涉及其他 AI 工具或模型；`LICENSE` 未动。
+
+### 补充（2026-12-26）：v1.1-RC4 与其后的 README 文档提交
+
+- `## 未发布（音乐控制：不允许控制对端时不再锁在播放状态，2026-12-26）`、`## 未发布（设置：新增「后台隐藏」，可在最近任务隐藏卡片，2026-12-26）` 两条的实际归属：dev 提交 `3edd39a`（音乐控制权限闸补全 + 设置页新增后台隐藏）→ `a9d53b3`（release: v1.1-RC4，versionCode 14）→ 合并 `main` `251a192`，即 tag `v1.1-RC4` / GitHub Release 498147827（`DualLink_1.1-RC4.apk`，1,776,071 B，sha256 `df70d452c137f3b237fcc4eefb45a03a51e68c625a27d3dfa4967ad4ebe96a5d`，附件 id 945056719）；签名证书 `c5c18b1e…dcac` 不变，可直接覆盖 v1.1-RC3，协议仍为 V3 帧 + hello v5，与 v1.1-RC3 互通。
+- `## 未发布（README：新增 AI 使用声明（作者意愿，非许可条款），2026-12-26）` 的标题同样只代表写作当时状态：该文档改动经 `8191dc1`（dev，首次新增声明）→ `4c4c9c8`（收窄为只针对 Anthropic / Claude）→ `70d745e`（合并 `main`）→ `f34e1b7`（`main` 网页端补中文呼吁）→ `0c58504`（英文段同步呼吁）推送至 `origin/main` 与 `origin/dev`。属纯文档提交，位于 tag `v1.1-RC4`（`251a192`）之后，未打入 RC4 安装包，无需重新构建/发布；`LICENSE` 未改动（仍为 GPL-3.0 原文）。
+- 截至 2026-12-26，`dev` / `main` / `origin/dev` / `origin/main` 均在 `0c58504`，工作树干净。
+
+## 未发布（主页新增「历史消息」卡片与二级页：按会话查看镜像历史，2026-12-26）
+
+### 改动
+
+- 主页新增「历史消息」卡片（`ui/HomeLayout.kt` 新增 `HomeCard.HISTORY`，id `history`，默认排在最后；可在「设置 → 主页编辑」调整顺序，旧版配置缺少该 id 时由 `HomeLayout.normalize` 自动补在末尾、原相对顺序不变）：显示会话数、消息总数、最近一条预览（来源应用 · 会话标题 + 正文前两行），「查看历史消息」按钮打开二级页。卡片读 `NotifRenderer.historyVersion`（Compose 可观察状态）即时刷新，不新增轮询。
+- 新增「历史消息」二级页 `ui/NotifHistoryScreen.kt`：复用与「消息同步应用」相同的决定容器变换（`ExpandablePage` 从卡片位置长到整屏、返回缩回卡片，系统返回手势先收起二级页；`ExpandableBackdrop` 同步压暗）。按会话列出镜像到本机的通知历史（最近活跃的会话在前；每行显示会话标题、来源应用、条数、最近时间、最新一条预览）；点会话手风琴展开/收起、按时间从旧到新逐条查看（时间 + 正文），较长正文（>48 字或多行）可再点一下展开全文/收起；每次只展开一个会话。只读、不提供删除；空状态与页头写明历史只保存在本机内存，重启应用或进程被回收后会清空。
+- `notif/NotifHistory.kt`：新增 `SessionMeta` / `Session` / `metaFromKey` / `sessionsOf` 纯逻辑——会话快照整理、空会话过滤、元信息缺失逐级兜底（应用名 → 包名，标题 → 包名 → 「未命名会话」）、按最近消息时间倒序（同时间条数多者在前，再按会话键保证稳定）、返回列表副本；不从会话键拆标题（对端通知 id 本身可能含竖线，如 QQ 的 `0|com.tencent.mobileqq|100|null|10234`）。
+- `notif/NotifRenderer.kt`：新增会话展示元信息（应用名 / 归一化标题，随会话 LRU 淘汰一并清理）、`sessions()` 快照读取与 Compose 可观察的 `historyVersion`（每记录一帧历史自增，供主页卡片与二级页即时刷新）；每条会话最多 60 条、最多 128 个会话、内存存储等既有规则不变。
+- 资源：新增 `res/drawable/ic_history.xml`（「历史消息」卡片标题图标，源码注释说明为自绘）。
+- 测试：`NotifHistoryTest` 新增 8 例（会话快照时间倒序与空会话过滤、元信息缺失 / 字段为空逐级兜底、包名与标题皆空退回「未命名会话」、通知 id 含竖线时不误拆标题且标题由元信息原样提供、同时间条数多者在前再按键稳定排序、快照副本与内部列表隔离、空历史）；`HomeLayoutTest` 更新为 6 张卡并新增「旧版配置无历史消息卡自动补末尾」「新卡上移」「末张拖到最前」等边界断言。
+
+### 说明
+
+- 未改动协议、未新增依赖、未改 `AndroidManifest.xml` 与任何只读文件，无新增权限；历史仍只在本机内存（与镜像通知点开后进入的会话历史页同一份数据），不使用磁盘持久化。
+- 验证：`JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :core-proto:test assembleDebug` BUILD SUCCESSFUL（app 136 例、core-proto 88 例全过）。
+- 尚未真机点测（adb 当前无设备在线）：主页卡片预览与点开动画、二级页手风琴展开 / 长文展开、新通知到达时页面实时刷新待真机确认。
+
+## 未发布（监听器手动重绑失败后新增直达通知权限开关的入口，2026-12-26）
+
+### 改动
+
+- `MainActivity.kt`：通知监听告警里的手动「重新绑定」流程增加失败态 `rebindFailed` —— 等完既有观察窗（2.2s + 6s）仍无实例时置位，并在告警里追加两个直达按钮：
+  - 「打开通知权限开关（关闭再打开）」：新增 `openNotifListenerDetail(ctx)`。Android 11+ 优先发 `Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS` 并携带本机监听器 `ComponentName`（ColorOS 17 实测落到「设备和应用通知 → DualLink」页，首屏开关即「授予通知权限」）；个别 ROM 不认详情页时退回 `Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS` 列表页。打不开不崩，原因写日志。
+  - 「去放行自启动 / 后台运行」：复用既有 `RomGuide.openBestSettings`，显示条件改为 `guardFailures >= 3 || rebindFailed`，失败原因写日志。
+- 失败文案改为「仍未连上，请点下方按钮打开通知权限开关，关闭再打开一次」；新增 `LaunchedEffect(listenerAlive, freshness, notifAccess)`：监听器恢复在线或权限被收回时清空 `rebindMsg` 与 `rebindFailed`，避免下次掉线时显示过期结论和无关按钮；再次点「重新绑定」时先复位失败态。
+
+### 说明
+
+- 仅界面与系统设置跳转，不改监听器绑定/重绑逻辑、协议与权限声明；按钮沿用告警的 errorContainer 配色。
+- 验证：`JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :app:assembleRelease` BUILD SUCCESSFUL（app 136 例全过）；release 包覆盖安装两台真机（versionCode 14）。
+- ColorOS 端真机核实（`2edfbb59` / PJZ110 / ColorOS 17）：`am force-stop` 后重启可复现 `NotifListenerService` 的 ServiceRecord `app=null` 假在线，主页正常显示「通知监听未生效，消息无法镜像」与「重新绑定」；点「重新绑定」后约 3s 系统完成绑定、告警自动退场。另用 adb 实测 `ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS` + 组件名在本机解析到 `com.android.settings/.Settings$NotificationAccessDetailsActivity`，页面显示 DualLink 的「授予通知权限」开关。
+- 失败态两个新按钮未在真机实际点过：本次复测时手动重绑直接成功，未进入失败分支（失败分支待系统持续拒绝绑定时再确认）。
+
+## 未发布（历史消息保留来源应用图标，会话点击改为复用通知点击的历史页，2026-12-26）
+
+### 改动
+
+- 来源图标与会话头像角标保留（与镜像通知的 largeIcon 同一套 `NotifIcon.largeIcon` 合成与缓存）：
+  - `notif/NotifHistory.kt`：`SessionMeta` 新增 `appIcon` / `avatar`（Base64 PNG，缺省空串）；`Session` 快照带出同名字段，`sessionsOf` 透传元信息、缺失时为空串。
+  - `notif/NotifRenderer.kt`：记录历史时一并保存每会话的 `appIcon` / `avatar`（后续帧未携带时沿用上次非空值）；新增 `metaOf(session)` 供会话历史页取图标元信息；会话被 LRU 淘汰时元信息一并清理。
+  - `ui/NotifHistoryScreen.kt`：主页「历史消息」卡片最近一条预览、二级页每个会话行都显示来源应用图标（本机装了来源应用优先用本机图标，没装用载荷带来的来源图标兜底；本机「显示聊天头像角标」开关关闭时只留来源图标，与通知一致）。
+  - `notif/MirrorHistoryActivity.kt`：顶部新增「来源图标 + 标题 / 来源说明」头部布局（原来只有纯文字标题）；补齐状态栏 inset（`setOnApplyWindowInsetsListener`），避免图标与标题钻到状态栏下面。
+- 会话点击直接复用点通知的入口：
+  - `notif/NotifRenderer.kt`：抽出 `historyIntent(ctx, session, title, app)`（原 `detailIntent` 改用它），通知点击与历史消息页会话点击共用同一 Intent（相同 extras、`FLAG_ACTIVITY_NEW_TASK` + 独立 taskAffinity）。
+  - `ui/NotifHistoryScreen.kt`：移除二级页内联手风琴展开 / 长文展开（本文件 17:00 左右的「手风琴」实现被本条替代），会话卡片改为可点击行（右侧箭头提示），点击即打开对应会话的 `MirrorHistoryActivity`——与点镜像通知打开的是同一个页面、同样的返回行为；页内统计、空状态、实时刷新保留。
+- 测试：`NotifHistoryTest` 新增「会话快照带出来源图标与会话头像，缺失时为空串」1 例（app 137 例全过）。
+
+### 说明
+
+- 无协议 / 依赖 / 权限 / 清单改动；图标原始 Base64 串随会话元信息存内存，仍受 128 会话 LRU 与 60 条/会话上限约束，进程结束即清。
+- 验证：`JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :app:assembleRelease` BUILD SUCCESSFUL（app 137 例全过）；release 包重装两台真机（versionCode 14）。
+- 真机核实（Xiaomi 17 Max / HyperOS，收到 ColorOS 端镜像来的真实 QQ 通知；截图 `.shots/history-list-real.png`、`.shots/history-detail-real.png`）：主页「历史消息」卡片显示 QQ 图标 + 头像角标 + 最新一条；二级页会话行显示 QQ 图标 + 头像角标；点会话打开与点通知相同的 `MirrorHistoryActivity`（独立任务 t9003，标题左侧带来源图标、状态栏不遮挡、时间 + 正文逐条）；未读消息到达时列表实时刷新；返回回到历史消息页正常。
+
+## 未发布（主页「历史消息」卡片去掉消息预览，2026-12-26）
+
+### 改动
+
+- `ui/NotifHistoryScreen.kt`：主页「历史消息」卡片移除「最近：应用 · 会话 + 最新一条正文」预览块（连同其中的来源图标）；有历史时只显示「共 N 个会话 · M 条消息」与「查看历史消息」按钮，无历史仍显示「还没有历史镜像消息」。二级页会话行、来源图标与点击进入会话历史页（复用点通知效果）均不变。
+
+### 说明
+
+- 原因：主页是最常被截图分享的界面，预览会把聊天标题与正文带到主页；消息内容与来源图标留在点进去后的二级页 / 会话历史页展示（见前一条 17:21 的未发布记录）。
+- 验证：`JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :app:assembleRelease` BUILD SUCCESSFUL（app 137 例全过）；release 包覆盖安装两台真机（versionCode 14）；Xiaomi 真机链接恢复并收到 1 条真实镜像通知后截图确认卡片只显示「共 1 个会话 · 1 条消息」+ 按钮，无任何预览文本（截图 `.shots/history-home-nopreview.png`）。
+
+## 未发布（修复同一 QQ 群聊被拆成多条会话：会话键去掉不可靠的通知 id，2026-12-26）
+
+### 根因
+
+- ColorOS 17 上 QQ 群聊每条消息单独发一条通知：`sbn.key` 里的通知 id 每条都不同（如 `1799383665`、`1799383667`…，真机 `dumpsys notification` 同时可见 30 条同标题不同 id 的 QQ 通知）、标题相同（`烛枫公会| 活跃用户总群 `，尾部带空格）、`groupKey` 相同。旧会话键 `pkg|id|归一化标题` 把通知 id 放进键里，每条消息各起一个会话——历史页出现同标题多条「QQ · 1 条」，同一群被拆成 7 个会话。
+- 2026-12-22 的串台问题（同一通知槽位被复用给不同联系人）靠「键里带标题」已经解决，并不依赖 id；id 对会话归属反而不可靠。
+
+### 改动
+
+- `notif/NotifHistory.kt`：`sessionKey` 改为 `pkg|归一化标题`（标题为空时仍退回 `pkg|id`）；更新顶部说明、方法注释与 `metaFromKey` 注释（会话键格式变化）。代价写入注释：同一应用下两个恰好同名的会话会共用一段历史（通知 id 不可靠后没有额外信息可区分）。
+- `notif/NotifRenderer.kt`：同步 `keyOf` 注释（逻辑未改，直接复用 `NotifHistory.sessionKey`）；`notif/MirrorHistoryActivity.kt` 同步 `EXTRA_SESSION` 注释。
+- `NotifHistoryTest`：把「同名不同通知 id 不能并进同一个会话」改为「同名不同通知 id 仍并进同一会话」（含 QQ 群标题带竖线 / 尾部空格 / 未读角标、3 个不同 id 全部相等）；保留「同一 id 换联系人分桶」「不同应用同名不合并」「空标题退回 pkg|id」等断言。
+- 其它历史合并、图标、复用通知点击页逻辑不变；会话键只存在内存，改键不涉及磁盘迁移。
+
+### 说明
+
+- 验证：`JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :app:assembleRelease` BUILD SUCCESSFUL（app 137 例全过）；release 包重装两台真机（versionCode 14）。真机现象证据来自重装前接收端历史页截图（`.shots` 之外，用户提供）：同标题 7 条会话；以及发送端 `dumpsys notification --noredact` 实时抓到的同标题不同 id 的 QQ 通知。
+- 重装会清空内存历史；修复后的真实 QQ 群消息合并效果待下一批群消息到达后复看（群聊当时停止发言，未在本次窗口内等到新帧）。
+
+## 未发布（新增独立模块「验证码复制」：镜像通知识别验证码、通知快捷复制、可自动写入剪贴板，2026-12-26）
+
+### 新增模块
+
+- 新增内置模块「验证码复制」（`module/builtin/OtpModule.kt`，`MODULE_ID = "builtin_otp"`，version 1.0.0），已在 `ModuleRegistry` 注册，模块页自动出现详情与设置页；独立于「剪贴板同步」模块（不发任何帧、停用互不影响），不读短信、不申请新权限、不改协议。
+- 模块设置（声明式渲染，默认值均开）：
+  - 「验证码自动写入剪贴板」（`auto_copy`，默认开）：镜像通知里识别到验证码时自动复制到本机剪贴板；关闭后只在通知上保留「复制验证码」按钮，点一下才复制。
+  - 「复制成功后撤掉镜像通知」（`dismiss_after_copy`，默认开）：手动点按钮或自动复制成功后立即撤掉那条镜像通知（历史消息仍保留原文）；关闭后通知继续留在通知栏。
+
+### 识别与复制
+
+- `notif/OtpCode.kt`：纯文本识别（无 Android 依赖）。必须同时命中关键词（验证码 / 校验码 / 动态码 / 确认码 / OTP / verification code 等中英文写法）与 4~8 位数字（前后不贴字母数字，不截取手机号/订单号等长数字子串）；只扫描标题 + 最新一条正文；数字与关键词相对位置不限、间隔上限 24 字符，取最近候选（同距离 6 位优先于 4 位）；排除日期时间（`2026-12-26`、`12:30`）、金额（`¥1000`、`1000元`）、脱敏号码（`138****1234`）与「尾号1234」这类账号尾号。没有关键词的纯数字不识别（宁可漏、不乱复制）。
+- `notif/NotifRenderer.kt`：`post()` 里调用 `OtpCopier.isAvailable` + `OtpCode.detect`；命中时给镜像通知加一个 `Notification.Action`「复制验证码 123456」（icon `ic_content_copy`，PendingIntent 指向透明写入页，requestCode 由通知 id 派生、`FLAG_UPDATE_CURRENT` 更新验证码）；`nm.notify` 之后再按开关尝试自动复制。新增 `dismissNow(ctx, notifId)`：立即撤通知并清理待撤任务（不走 800ms 防闪断延迟），只撤通知不清历史；原 `cancelNow` 改为复用它。
+- `otp/OtpCopier.kt`：`autoCopyIfEnabled` 先走 `ClipSync.writeObserved(..., sensitive = true)` 直接写 + 变更回调/回读校验；未确认则拉起透明页 `otp/OtpCopyActivity` 抢焦点补写（3s 看门狗，超时只补日志，通知上的按钮始终保留）；同一条通知 + 同一个验证码只自动复制一次。复制成功后按 `dismiss_after_copy` 决定是否 `NotifRenderer.dismissNow`。日志只记验证码位数与结果，不记内容。
+- `otp/OtpCopyActivity.kt`：透明写入页（沿用 `ClipApplyActivity` 的透明、不吃触摸、零动画、独立 taskAffinity/noHistory/excludeFromRecents、回读重试与 1.6s 硬超时）；用户点按钮（`user_tap=true`）成功/失败弹 Toast「已复制验证码」/「复制失败，请重试」，后台自动补写保持安静；结束 `finishAndRemoveTask()`。
+- `clip/ClipSync.kt`：`WriteResult`、`writeObserved`、`writeAndVerify` 改为 `internal` 并新增 `sensitive: Boolean = false` 参数；新增 `clipData(text, sensitive)`：`sensitive=true` 时给 `ClipDescription.extras` 写 `EXTRA_IS_SENSITIVE = true`（Android 13+ 系统剪贴板浮层不预览、输入法不收进剪贴板历史）。现有剪贴板同步调用保持默认 `false`，行为不变。
+- `AndroidManifest.xml`：新增 `.otp.OtpCopyActivity`（`exported=false`、`noHistory`、`excludeFromRecents`、独立 `taskAffinity`、系统半透明主题）；不涉及第三方 SDK 的 permission / provider / service。
+- 文档：`README.md` 中英文模块列表新增「验证码复制」条目，并把「没做的」里的「验证码或短信读取」改为「短信或系统敏感通知读取」（本模块只处理已镜像到本机的通知文本，源设备 Android 15+ 被系统遮盖的敏感通知仍然镜像不过来）。
+
+### 说明
+
+- 未改动协议、依赖、`libs.versions.toml`、根构建脚本、Gradle/JDK 配置与任何只读文件；未改「剪贴板同步」模块的任何设置与帧路由。
+- 验证：`JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :core-proto:test :app:assembleDebug` BUILD SUCCESSFUL；新增 `OtpCodeTest` 20 例（中英文关键词、数字前后位置、4~8 位、前导 0、距离/位数优先、无关键词纯数字、手机号、脱敏号码、日期时间、金额、账号尾号、超长数字串、空输入）与 `OtpModuleTest` 4 例（模块标识、两项默认值、设置声明、说明页分节），app 161 例全过。
+- 尚未真机点测：通知动作按钮展示与点击复制、后台自动写入 / 透明页补写、两个开关在 HyperOS 与 ColorOS 上的表现待双机实测确认。
+
+## 未发布（验证码复制：修复自动复制在受限 ROM 上无感失败，副标题直显验证码，重复同码消息重新复制，2026-12-26）
+
+### 问题与原因
+
+- 实测反馈「两张图的验证码都没识别到」。查 ColorOS 17（`2edfbb59`）日志：两条镜像通知（QQ、短信）都识别出了 6 位验证码，也挂了「复制验证码」动作，但自动复制失败且没有任何可见反馈，折叠的通知卡又看不到动作按钮，体感就是「压根没识别」：
+  - ColorOS 未授权「显示在其他应用上层」时，后台 `setPrimaryClip` 被 AppOps 静默拦掉（`clipboardAccessAllowed: op=30 result=false callingPackage=com.duallink.app`），回读也是空；
+  - 随后的透明页补写被后台启动限制（BAL）拦下且 `startActivity` 不抛异常，只能等 3s 看门狗写一行日志收场。
+- 另一台（HyperOS）复测：同一会话连续发两条同验证码消息，第二条被 `lastAutoKey = notifId|code` 判成重复帧跳过自动复制（新消息时间戳变了，但键里没有 ts）。
+
+### 改动
+
+- `otp/OtpCopier.kt`：
+  - 去重键改为 `notifId|ts|code`（`autoCopyIfEnabled` 新增 `ts` 参数），同一条通知的重复更新仍跳过，新消息同码会重新复制。
+  - 自动复制未确认 → 拉透明页（看门狗 3s→2s）→ 透明页失败/超时/拉起异常时，降级发一条兜底提示通知「已识别验证码：123456 / 点此复制到剪贴板」（独立渠道 `duallink_otp`，HIGH 但静音不震动，锁屏 PRIVATE；点一下走透明页用户手势写入并 Toast，成功后撤掉提示并按开关撤镜像通知）。
+  - 兜底提示带引导动作：未授权「显示在其他应用上层」时显示「开启后台自动复制」直达系统页；小米系已授权时显示「允许后台弹出界面」（复用 `OverlayAccess`）。
+  - `onMirrorRemoved` 在镜像通知被撤掉时清掉对应兜底提示，避免留旧码；新增日志「已识别验证码并弹出点击复制提示」。
+- `notif/NotifRenderer.kt`：
+  - 识别到验证码时通知副标题直接带上验证码：`来自 短信 · 验证码 322261`（多条时 `… · 验证码 322261 · 共 N 条`），折叠态也能确认识别成功。
+  - `dismissNow` 撤镜像通知时通知 `OtpCopier.onMirrorRemoved`；自动复制调用带上 `p.ts`。
+- `module/builtin/OtpModule.kt`：设置摘要与说明页补上副标题显码、点击复制兜底提示、授权「显示在其他应用上层」后自动复制可后台直接生效等说明。
+- `OtpCodeTest` 新增 2 例（短信「…雨课堂验证码是：322261，请不要透露给他人…」与 QQ「该喝喝【XX】您的验证码为123456，5分钟内有效」），确认识别口径本身覆盖这两种真实文案。
+
+### 说明
+
+- 识别逻辑本身未改（日志显示两条均识别为 6 位）；修复的是受限 ROM 上「识别到了但没有任何可见结果」的体验与重复同码去重。
+- 验证：`JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :core-proto:test :app:assembleDebug` BUILD SUCCESSFUL（app 163 例全过）。
+- 真机复测：release 包重新安装到两台设备，待用户确认副标题显码、ColorOS 兜底点击复制提示、授权后自动复制与重复同码消息的表现。
+
+## 未发布（验证码复制：敏感剪贴板标记改为模块开关、默认关闭，2026-12-26）
+
+### 改动
+
+- `module/builtin/OtpModule.kt`：新增设置项「验证码剪贴板标记为敏感内容」（`sensitive_clip`，SWITCH，默认 `false`）+ 读取方法 `sensitiveClipEnabled`。默认关闭时与「剪贴板同步」写入的普通文本行为一致：会出现在键盘上方剪贴板候选条（点选即可粘贴），也可能被输入法收进剪贴板历史；打开后才给 `ClipData` 打 `EXTRA_IS_SENSITIVE`（Android 13+ 候选条/系统剪贴板预览不显示、输入法不入历史）。说明页与设置摘要同步更新。
+- `otp/OtpCopier.kt`：自动复制（`writeObserved`）与透明页写入（`writeAndVerify`）不再写死 `sensitive = true`，改为读 `OtpModule.sensitiveClipEnabled(ctx)`。
+- `OtpModuleTest`：默认值断言补上「敏感标记默认关」，设置声明断言改为三项开关。
+- `OtpCopier.kt` 写回 `sensitive` 参数本身未变（`ClipSync.clipData` 仍是原来的通用能力），剪贴板同步模块行为不变。
+
+### 说明
+
+- 原因：上一版验证码写入固定带敏感标记，Android 13+ 输入法/系统会忽略敏感剪贴板，导致键盘上方候选条不显示，表现为「悄悄写入」；用户要求默认不标记并做成开关。
+- 验证：`JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :core-proto:test :app:assembleDebug` BUILD SUCCESSFUL（app 163 例全过）；release 包重装两台设备（versionCode 仍 14）。
+
+## 未发布（「显示在其他应用上层」补进首次引导 + 设置页常驻入口，2026-12-26）
+
+### 改动
+
+- 首次引导（`ui/OnboardingScreen.kt`）：
+  - `OnboardingStep` 在「通知使用权」与「电池与后台」之间新增可选的「后台可见」（`OVERLAY`），共 6 步；`OnboardingStatus` 新增 `overlayGranted`，判据 `OverlayAccess.isGranted`。
+  - 新增 `OverlayStep` 步骤组件：说明 ColorOS 17 等系统后台拦截剪贴板写入（未授权只能弹提示等用户点一下、授权后后台自动写入直接生效），状态标签「已授权/未授权」，未授权给「去开启『显示在其他应用上层』」按钮（`OverlayAccess.openSettings`）；小米系（`OverlayAccess.isMiuiFamily`）额外提示并在同一页给出「打开小米权限编辑页（后台弹出界面）」按钮；页尾注明可选、随时可在设置页补开。
+  - 点「去开启」后置 `overlayPendingReturn`，从系统设置返回 `ON_RESUME` 刷新 `overlayOk`，`OnboardingFlow.shouldAutoAdvance` 扩展到 `NOTIFICATION` 与 `OVERLAY` 两步：授权成功自动进入下一步；返回/下一步/上一步时同步复位标记。
+  - 「后台可见」与配对一样是可选步骤：`initialStep`（重入引导起点）不把它当判据，未授权不阻塞引导完成。
+  - 新增 `OverlayStepPreview`（浅色/深色）；版本说明与注释同步为 6 步。
+- 设置页常驻入口（`MainActivity.kt`）：
+  - 新增「显示在其他应用上层」卡片（副标题「后台自动写入剪贴板（剪贴板同步 / 验证码复制）」）：右侧状态标签「已授权/未授权」，未授权时给「去开启『显示在其他应用上层』」按钮（`OverlayAccess.openSettings`，失败 Toast + 日志）；小米系额外显示「打开小米权限编辑页（后台弹出界面）」按钮。`overlayOk` 状态随主页轮询（约 1.2s）刷新，从系统设置返回即可见；设置页预览补参数。
+- 文档：无协议 / 依赖 / 只读文件改动；`OtpModule` 说明页上一轮已说明该权限作用，本次未再改。
+
+### 说明
+
+- 这是可选权限：未授权时验证码复制仍可通过通知动作 / 兜底提示点击复制，「剪贴板同步」仍走原来的三段兜底；授权后 ColorOS 等系统后台自动写入与透明页补写可直接通过。
+- 验证：`JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :core-proto:test :app:assembleDebug` BUILD SUCCESSFUL；`OnboardingFlowTest` 更新为 6 步顺序/步号/进度，新增「后台可见判据」「返回自动前进_后台可见」「起始步骤_后台可见可选」3 例，app 166 例全过。
+- release 包重装两台真机，待用户验证首次引导第 5 步展示与跳转、设置页卡片状态刷新与入口。

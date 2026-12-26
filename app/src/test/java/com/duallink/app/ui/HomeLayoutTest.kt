@@ -13,6 +13,9 @@ import org.junit.Test
  * 2. 用户已保存的相对顺序不因为个别脏段或缺失卡片而丢；
  * 3. 上移 / 下移只在合法范围内生效，越界原样返回、不抛异常；
  * 4. 移动后卡片集合不变、不修改入参。
+ *
+ * 2026-12-26 新增「历史消息」卡（[HomeCard.HISTORY]）：默认补在末尾；旧配置里没有它的 id 时
+ * 由 [HomeLayout.normalize] 自动补上，已有卡片的相对顺序不变。
  */
 class HomeLayoutTest {
 
@@ -25,6 +28,7 @@ class HomeLayoutTest {
                 HomeCard.ROLE,
                 HomeCard.MIRROR,
                 HomeCard.MEDIA,
+                HomeCard.HISTORY,
             ),
             HomeLayout.defaultOrder,
         )
@@ -46,11 +50,25 @@ class HomeLayoutTest {
             HomeCard.MIRROR,
             HomeCard.CONNECT,
             HomeCard.MEDIA,
+            HomeCard.HISTORY,
             HomeCard.ROLE,
             HomeCard.BATTERY,
         )
         val raw = saved.joinToString(",") { it.id }
         assertEquals(saved, HomeLayout.normalize(raw))
+    }
+
+    @Test
+    fun 旧版配置无历史消息卡_自动补在末尾且原顺序不变() {
+        val oldSaved = listOf(
+            HomeCard.MIRROR,
+            HomeCard.CONNECT,
+            HomeCard.MEDIA,
+            HomeCard.ROLE,
+            HomeCard.BATTERY,
+        )
+        val raw = oldSaved.joinToString(",") { it.id }
+        assertEquals(oldSaved + HomeCard.HISTORY, HomeLayout.normalize(raw))
     }
 
     @Test
@@ -64,6 +82,7 @@ class HomeLayoutTest {
                 HomeCard.BATTERY,
                 HomeCard.ROLE,
                 HomeCard.MIRROR,
+                HomeCard.HISTORY,
             ),
             HomeLayout.normalize(raw),
         )
@@ -79,6 +98,7 @@ class HomeLayoutTest {
                 HomeCard.BATTERY,
                 HomeCard.MIRROR,
                 HomeCard.MEDIA,
+                HomeCard.HISTORY,
             ),
             HomeLayout.normalize(raw),
         )
@@ -94,6 +114,7 @@ class HomeLayoutTest {
                 HomeCard.CONNECT,
                 HomeCard.ROLE,
                 HomeCard.MIRROR,
+                HomeCard.HISTORY,
             ),
             HomeLayout.normalize(raw),
         )
@@ -109,6 +130,7 @@ class HomeLayoutTest {
                 HomeCard.BATTERY,
                 HomeCard.CONNECT,
                 HomeCard.MIRROR,
+                HomeCard.HISTORY,
             ),
             HomeLayout.normalize(raw),
         )
@@ -125,6 +147,7 @@ class HomeLayoutTest {
                 HomeCard.CONNECT,
                 HomeCard.MIRROR,
                 HomeCard.MEDIA,
+                HomeCard.HISTORY,
             ),
             up,
         )
@@ -136,8 +159,21 @@ class HomeLayoutTest {
                 HomeCard.ROLE,
                 HomeCard.MIRROR,
                 HomeCard.MEDIA,
+                HomeCard.HISTORY,
             ),
             down,
+        )
+        // 新卡也能被上移：垫底的历史消息卡上移一格到音乐控制之前
+        assertEquals(
+            listOf(
+                HomeCard.BATTERY,
+                HomeCard.CONNECT,
+                HomeCard.ROLE,
+                HomeCard.MIRROR,
+                HomeCard.HISTORY,
+                HomeCard.MEDIA,
+            ),
+            HomeLayout.move(order, 5, -1),
         )
         // 入参不能被就地修改
         assertEquals(HomeLayout.defaultOrder, order)
@@ -173,7 +209,7 @@ class HomeLayoutTest {
     @Test
     fun 绝对落点_向上拖到任意行都能落下() {
         val order = HomeLayout.defaultOrder
-        // 末行「音乐控制」上移到第 2 槽（2026-12-17 真机拖不动的场景）
+        // 索引 4 的「音乐控制」上移到第 2 槽
         assertEquals(
             listOf(
                 HomeCard.BATTERY,
@@ -181,6 +217,7 @@ class HomeLayoutTest {
                 HomeCard.CONNECT,
                 HomeCard.ROLE,
                 HomeCard.MIRROR,
+                HomeCard.HISTORY,
             ),
             HomeLayout.moveTo(order, 4, 1),
         )
@@ -192,6 +229,7 @@ class HomeLayoutTest {
                 HomeCard.MIRROR,
                 HomeCard.ROLE,
                 HomeCard.MEDIA,
+                HomeCard.HISTORY,
             ),
             HomeLayout.moveTo(order, 3, 2),
         )
@@ -203,8 +241,21 @@ class HomeLayoutTest {
                 HomeCard.MIRROR,
                 HomeCard.BATTERY,
                 HomeCard.MEDIA,
+                HomeCard.HISTORY,
             ),
             HomeLayout.moveTo(order, 0, 3),
+        )
+        // 末张「历史消息」直接拖到最前
+        assertEquals(
+            listOf(
+                HomeCard.HISTORY,
+                HomeCard.BATTERY,
+                HomeCard.CONNECT,
+                HomeCard.ROLE,
+                HomeCard.MIRROR,
+                HomeCard.MEDIA,
+            ),
+            HomeLayout.moveTo(order, 5, 0),
         )
         assertEquals(order, HomeLayout.defaultOrder)
     }
@@ -214,8 +265,9 @@ class HomeLayoutTest {
         val order = HomeLayout.defaultOrder
         assertEquals(order, HomeLayout.moveTo(order, 2, 2))
         assertEquals(order, HomeLayout.moveTo(order, -1, 2))
-        assertEquals(order, HomeLayout.moveTo(order, 2, 5))
-        assertEquals(order, HomeLayout.moveTo(order, 5, 0))
+        // 6 张卡时下标 0..5 都合法，越界从 6 起
+        assertEquals(order, HomeLayout.moveTo(order, 2, 6))
+        assertEquals(order, HomeLayout.moveTo(order, 6, 0))
         assertEquals(emptyList<HomeCard>(), HomeLayout.moveTo(emptyList(), 0, 0))
         // 反向理解成位移时会变成另一结果，钉住「moveTo 是落点不是位移」
         assertEquals(
@@ -226,12 +278,14 @@ class HomeLayoutTest {
 
     @Test
     fun 落位动画反推旧位置_向下向上与原地() {
-        // 向下：0 → 2，新序 [1,2,0,3,4]
-        assertEquals(listOf(1, 2, 0, 3, 4), (0..4).map { HomeLayout.previousIndex(it, 0, 2) })
-        // 向上：4 → 1，新序 [0,4,1,2,3]
-        assertEquals(listOf(0, 4, 1, 2, 3), (0..4).map { HomeLayout.previousIndex(it, 4, 1) })
+        // 向下：0 → 2，新序 [1,2,0,3,4,5]
+        assertEquals(listOf(1, 2, 0, 3, 4, 5), (0..5).map { HomeLayout.previousIndex(it, 0, 2) })
+        // 向上：4 → 1，新序 [0,4,1,2,3,5]
+        assertEquals(listOf(0, 4, 1, 2, 3, 5), (0..5).map { HomeLayout.previousIndex(it, 4, 1) })
+        // 向上相邻：3 → 1，新序 [0,3,1,2,4,5]
+        assertEquals(listOf(0, 3, 1, 2, 4, 5), (0..5).map { HomeLayout.previousIndex(it, 3, 1) })
         // 原地：from == to 不换位
-        assertEquals(listOf(0, 1, 2, 3, 4), (0..4).map { HomeLayout.previousIndex(it, 2, 2) })
+        assertEquals(listOf(0, 1, 2, 3, 4, 5), (0..5).map { HomeLayout.previousIndex(it, 2, 2) })
     }
 
     @Test

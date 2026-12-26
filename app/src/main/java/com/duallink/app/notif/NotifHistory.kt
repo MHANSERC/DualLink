@@ -11,10 +11,14 @@ import com.duallink.proto.NotifPayload
  * 同时 InboxStyle 每次更新携带整段快照时，原实现只跟「最后一条」比较，会把旧行重复追加。
  *
  * 这里把两件事收成纯函数：
- * 1. [sessionKey]：在 pkg + id 之外再拼上「归一化标题」（去掉 QQ 等标题尾部的
- *    「(N条新消息)」未读角标），同 id 换联系人时自然分桶；
+ * 1. [sessionKey]：按「来源包名 + 归一化标题」（去掉 QQ 等标题尾部的「(N条新消息)」未读角标、
+ *    去掉首尾空白）定位会话；同一通知槽位切联系人时标题变了自然分桶，同一会话换通知 id 也仍归同一会话；
  * 2. [merge]：整段快照按「已有历史尾部 == 新快照前缀」求重叠，只追加新增行，
  *    单条更新仍按原逻辑（同文只更新时间戳），不重复堆积。
+ *
+ * 2026-12-26 真机修复「同一群聊被拆成多条会话」：ColorOS 17 上 QQ 每个群消息都单独发一条
+ * 通知、通知 id 每条都不同（`sbn.key` 的 id 段随机递增，标题相同），按 `pkg|id|标题` 分桶会把
+ * 同一个群拆成一堆单条会话。会话身份改为只看「应用 + 标题」，不再把不可靠的通知 id 放进键。
  */
 object NotifHistory {
 
@@ -47,15 +51,20 @@ object NotifHistory {
     }
 
     /**
-     * 会话标识：`pkg|id|归一化标题`。
+     * 会话标识：`pkg|归一化标题`（标题为空时退回 `pkg|id`）。
      *
-     * 为什么不只用 pkg|id：同一条通知槽位被应用切给另一个联系人时，消息会串进上一个会话；
-     * 为什么还要保留 id：两个不同联系人同名（不同 id）时不能并到同一个历史桶。
-     * 标题为空（极少数无标题通知）时退回 `pkg|id`。
+     * 为什么不把通知 id 放进会话键：
+     * - 2026-12-22 的问题（同一通知槽位被应用切给另一个联系人，消息串进旧会话）由「带上标题」
+     *   就能解决，同 id 换标题自然分到不同键，不依赖 id；
+     * - 2026-12-26 真机（ColorOS 17 + QQ 群聊）同一个群被拆成多条会话：QQ 每条群消息都单独发一条
+     *   通知，`sbn.key` 里的通知 id 每条都不同、标题相同——把 id 放进键必然「一条消息一个会话」。
+     *   会话身份只能是「应用 + 会话标题」，同标题的消息才应并进同一段历史。
+     * 代价：同一应用下两个恰好同名的会话会共用一段历史（通知 id 不可靠后没有额外信息可区分）。
+     * 标题为空（极少数无标题通知）仍退回 `pkg|id`，避免把所有无标题通知并成一锅。
      */
     fun sessionKey(p: NotifPayload): String {
         val name = normalizeTitle(p.title)
-        return if (name.isEmpty()) "${p.pkg}|${p.id}" else "${p.pkg}|${p.id}|$name"
+        return if (name.isEmpty()) "${p.pkg}|${p.id}" else "${p.pkg}|$name"
     }
 
     /**
@@ -154,4 +163,88 @@ object NotifHistory {
         while (list.size > MAX_STORE) list.removeAt(0)
         return list.toList()
     }
+
+    // ------------------------------------------------------------ 历史消息页（会话列表）
+
+    /**
+     * 会话展示元信息：来源应用包名 + 应用显示名 + 会话标题（标题已归一化）+ 图标原始串。
+     *
+     * 为什么不直接从会话键拆：会话键里的标题是归一化后的标题，应用显示名（QQ / 微信）不在键里；
+     * 收端在记录历史时顺手存一份，列表页就不必再猜应用名。
+     *
+     * [appIcon] / [avatar] 与 [NotifPayload.appIcon] / [NotifPayload.avatar] 同义（Base64 PNG）：
+     * 像通知卡的 largeIcon 一样保留来源图标（本机装了该应用时优先用本机图标，没装时用这里的来源图标兜底），
+     * 有会话头像时再叠角标；`NotifIcon.largeIcon` 负责合成与缓存。
+     */
+    data class SessionMeta(
+        val pkg: String,
+        val app: String,
+        val title: String,
+        val appIcon: String = "",
+        val avatar: String = "",
+    )
+
+    /**
+     * 历史消息页的一行：一个会话（来源应用 + 标题 + 图标）与它按时间升序排列的全部消息。
+     * [lastTs] 用于列表排序（最近活跃的会话排在最前）。
+     */
+    data class Session(
+        val key: String,
+        val pkg: String,
+        val app: String,
+        val title: String,
+        val entries: List<Entry>,
+        val appIcon: String = "",
+        val avatar: String = "",
+    ) {
+        val lastTs: Long get() = entries.lastOrNull()?.ts ?: 0L
+    }
+
+    /**
+     * 从会话键兜底还原展示信息：只会认出第一部分（包名）。
+     *
+     * 会话键是 `pkg|归一化标题`（无标题通知是 `pkg|通知id`），标题本身可能含竖线（如 QQ 群名
+     * 「烛枫公会| 活跃用户总群」）、通知 id 也可能含竖线，不能按竖线切出标题；
+     * 应用名与标题统一由 [NotifRenderer] 记录历史时写入的元信息提供，这里只给没有元信息时的最低兜底。
+     */
+    fun metaFromKey(key: String): SessionMeta {
+        val pkg = key.substringBefore('|').trim()
+        return SessionMeta(pkg = pkg, app = pkg, title = "")
+    }
+
+    /**
+     * 把「会话键 → 条目列表」和「会话键 → 元信息」整理成历史消息页的列表快照：
+     * - 空条目会话不展示（不可能有内容可看）；
+     * - 元信息缺失 / 应用名为空 / 标题为空逐级兜底（应用名 → 包名，标题 → 包名 → 「未命名会话」）；
+     * - 按最近一条消息时间倒序（最新会话在前）；同时间按条数多者在前，再按会话键保证稳定；
+     * - 返回全新列表与条目副本，调用方随便改都行。
+     */
+    fun sessionsOf(
+        history: Map<String, List<Entry>>,
+        metas: Map<String, SessionMeta> = emptyMap(),
+    ): List<Session> =
+        history.mapNotNull { (key, entries) ->
+            if (entries.isEmpty()) return@mapNotNull null
+            val fallback = metaFromKey(key)
+            val meta = metas[key]
+            val pkg = meta?.pkg?.takeIf { it.isNotBlank() } ?: fallback.pkg
+            val app = meta?.app?.takeIf { it.isNotBlank() } ?: pkg
+            val title = meta?.title?.takeIf { it.isNotBlank() }
+                ?: fallback.title.takeIf { it.isNotBlank() }
+                ?: pkg.takeIf { it.isNotBlank() }
+                ?: "未命名会话"
+            Session(
+                key = key,
+                pkg = pkg,
+                app = app,
+                title = title,
+                entries = entries.toList(),
+                appIcon = meta?.appIcon.orEmpty(),
+                avatar = meta?.avatar.orEmpty(),
+            )
+        }.sortedWith(
+            compareByDescending<Session> { it.lastTs }
+                .thenByDescending { it.entries.size }
+                .thenBy { it.key }
+        )
 }

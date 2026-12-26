@@ -13,10 +13,12 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.AbsListView
 import android.widget.BaseAdapter
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toast
+import com.duallink.app.prefs.Prefs.notifAvatarBadge
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -40,6 +42,7 @@ class MirrorHistoryActivity : Activity() {
     private var titleText: String = ""
     private var appText: String = ""
 
+    private lateinit var iconView: ImageView
     private lateinit var titleView: TextView
     private lateinit var metaView: TextView
     private lateinit var emptyView: TextView
@@ -77,20 +80,47 @@ class MirrorHistoryActivity : Activity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(bgColor)
-            setPadding(0, dp(18), 0, 0)
+            setPadding(0, dp(14), 0, 0)
+            // 顶部让开状态栏：本页是独立任务里的全屏页，不处理 inset 的话图标和标题会钻到状态栏下面
+            setOnApplyWindowInsetsListener { v, insets ->
+                val top = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                    insets.getInsets(android.view.WindowInsets.Type.statusBars()).top
+                } else {
+                    @Suppress("DEPRECATION")
+                    insets.systemWindowInsetTop
+                }
+                v.setPadding(0, top + dp(14), 0, 0)
+                insets
+            }
         }
 
+        // 顶部与通知卡一致：左侧来源应用图标（+ 会话头像角标），右侧标题与来源说明
+        iconView = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            visibility = View.GONE
+        }
         titleView = TextView(this).apply {
             setTextColor(mainTextColor)
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 18f)
             setTypeface(typeface, Typeface.BOLD)
             maxLines = 2
-            setPadding(dp(20), 0, dp(20), 0)
         }
         metaView = TextView(this).apply {
             setTextColor(hintTextColor)
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(dp(20), dp(6), dp(20), dp(12))
+            setPadding(0, dp(4), 0, 0)
+        }
+        val headerTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(titleView)
+            addView(metaView)
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), dp(4), dp(20), dp(12))
+            addView(iconView, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(12) })
+            addView(headerTexts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         }
         emptyView = TextView(this).apply {
             setTextColor(hintTextColor)
@@ -106,8 +136,7 @@ class MirrorHistoryActivity : Activity() {
             clipToPadding = false
         }
 
-        root.addView(titleView)
-        root.addView(metaView)
+        root.addView(header)
         root.addView(emptyView)
         root.addView(
             listView,
@@ -117,6 +146,7 @@ class MirrorHistoryActivity : Activity() {
             ),
         )
         setContentView(root)
+        root.requestApplyInsets()
     }
 
     private fun bind(src: Intent) {
@@ -125,6 +155,26 @@ class MirrorHistoryActivity : Activity() {
         appText = src.getStringExtra(EXTRA_APP) ?: "对端"
 
         entries = if (session.isEmpty()) emptyList() else NotifRenderer.entriesOf(session)
+
+        // 来源应用图标：与镜像通知 largeIcon 同一套合成（本机装了来源应用优先用本机图标，
+        // 没装用载荷带来的来源图标；会话头像角标受本机「显示聊天头像角标」开关控制）。
+        // 进程被回收后历史已清空、没有会话元信息，此时隐藏图标即可。
+        val meta = if (session.isEmpty()) null else NotifRenderer.metaOf(session)
+        val icon = meta?.let {
+            NotifIcon.largeIcon(
+                this,
+                it.pkg,
+                if (notifAvatarBadge) it.avatar else "",
+                it.appIcon,
+            )
+        }
+        if (icon != null) {
+            iconView.setImageBitmap(icon)
+            iconView.visibility = View.VISIBLE
+        } else {
+            iconView.setImageDrawable(null)
+            iconView.visibility = View.GONE
+        }
 
         titleView.text = titleText
         metaView.text = if (entries.isEmpty()) {
@@ -200,7 +250,7 @@ class MirrorHistoryActivity : Activity() {
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
     companion object {
-        /** 会话标识：[NotifRenderer.keyOf] 的产物（对端包名|对端通知 id|归一化会话标题）。 */
+        /** 会话标识：[NotifRenderer.keyOf] 的产物（对端包名|归一化会话标题；无标题时退回 包名|通知 id）。 */
         const val EXTRA_SESSION = "session"
 
         /** 通知标题（含「N条新消息」这类角标），直接当页面标题。 */

@@ -6,6 +6,7 @@ import android.bluetooth.BluetoothManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.app.Activity
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -172,6 +173,7 @@ import com.duallink.app.prefs.Prefs.hideFromRecents
 import com.duallink.app.prefs.Prefs.primaryControlsSecondary
 import com.duallink.app.prefs.Prefs.primaryToSecondary
 import com.duallink.app.prefs.Prefs.role
+import com.duallink.app.rom.OverlayAccess
 import com.duallink.app.rom.RomGuide
 import com.duallink.app.prefs.Prefs.autoConnect
 import com.duallink.app.prefs.Prefs.lastPeerMac
@@ -191,6 +193,8 @@ import com.duallink.app.ui.HomeLayout
 import com.duallink.app.ui.HomeOrderEditorCard
 import com.duallink.app.ui.ModuleDetailScreen
 import com.duallink.app.ui.ModuleListScreen
+import com.duallink.app.ui.NotifHistoryCard
+import com.duallink.app.ui.NotifHistoryScreen
 import com.duallink.app.ui.NotifWhitelistScreen
 import com.duallink.app.ui.components.ConnectionActionRow
 import com.duallink.app.ui.components.LinkStatusPill
@@ -317,9 +321,14 @@ class MainActivity : ComponentActivity() {
                     var guideOpen by remember { mutableStateOf(false) }
                     var guideClosing by remember { mutableStateOf(false) }
                     var guideOrigin by remember { mutableStateOf<Rect?>(null) }
+                    // 历史消息二级页：主页「历史消息」卡片点开后盖在主页上，同样从卡片长到整屏、缩回卡片
+                    var historyOpen by remember { mutableStateOf(false) }
+                    var historyClosing by remember { mutableStateOf(false) }
+                    var historyOrigin by remember { mutableStateOf<Rect?>(null) }
                     // 系统返回手势：二级页里先把二级页收起来，而不是直接退出应用
                     BackHandler(enabled = whitelistOpen && !whitelistClosing) { whitelistClosing = true }
                     BackHandler(enabled = guideOpen && !guideClosing) { guideClosing = true }
+                    BackHandler(enabled = historyOpen && !historyClosing) { historyClosing = true }
                     // transitionSpec 不是 @Composable 作用域，spec 先在组合里取出来
                     val screenEffects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
                     AnimatedContent(
@@ -363,9 +372,19 @@ class MainActivity : ComponentActivity() {
                                         guideClosing = false
                                     }
                                 )
-                                // 两个二级页不会同时开着，取进度大的那个给下层页做模糊压暗
+                                val historyProgress = rememberExpandProgress(
+                                    target = if (historyOpen && !historyClosing) 1f else 0f,
+                                    onSettled = {
+                                        historyOpen = false
+                                        historyClosing = false
+                                        historyOrigin = null
+                                    }
+                                )
+                                // 三个二级页不会同时开着，取进度大的那个给下层页做模糊压暗
                                 val backdropProgress = remember {
-                                    derivedStateOf { maxOf(whitelistProgress.value, guideProgress.value) }
+                                    derivedStateOf {
+                                        maxOf(whitelistProgress.value, guideProgress.value, historyProgress.value)
+                                    }
                                 }
                                 ExpandBackdrop(progress = backdropProgress) {
                                     MirrorScreen(
@@ -378,6 +397,11 @@ class MainActivity : ComponentActivity() {
                                             whitelistOrigin = origin
                                             whitelistClosing = false
                                             whitelistOpen = true
+                                        },
+                                        onOpenHistory = { origin ->
+                                            historyOrigin = origin
+                                            historyClosing = false
+                                            historyOpen = true
                                         }
                                     )
                                 }
@@ -391,6 +415,11 @@ class MainActivity : ComponentActivity() {
                                         // 重入引导：不显示「稍后设置」，右上角给关闭按钮；
                                         // 起始步骤落在第一个未完成的权限/设置上（见 OnboardingFlow.initialStep）
                                         OnboardingScreen(firstRun = false, onDone = { guideClosing = true })
+                                    }
+                                }
+                                if (historyOpen) {
+                                    ExpandablePage(origin = historyOrigin, progress = historyProgress) {
+                                        NotifHistoryScreen(onBack = { historyClosing = true })
                                     }
                                 }
                             }
@@ -411,7 +440,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun MirrorScreen(
     onOpenPermissionGuide: (Rect) -> Unit = {},
-    onOpenWhitelist: (Rect) -> Unit = {}
+    onOpenWhitelist: (Rect) -> Unit = {},
+    onOpenHistory: (Rect) -> Unit = {}
 ) {
     val ctx = LocalContext.current
     val main = remember { Handler(Looper.getMainLooper()) }
@@ -452,6 +482,8 @@ fun MirrorScreen(
     var listenerAlive by remember { mutableStateOf(NotifListenerService.hasInstance()) }
     var rebindMsg by remember { mutableStateOf("") }
     var rebindSeq by remember { mutableStateOf(0) }
+    // 手动「重新绑定」等完整观察窗仍未连上：在告警里给出直达系统开关的入口
+    var rebindFailed by remember { mutableStateOf(false) }
     // v1.1-beta8（阶段一第 3 项）：守护模块的后台自愈计数。
     // 卡片要能如实回答「自动重试过几次、现在是不是还在被拦」，否则用户只看到一句
     // 「授权已给但没绑定」，除了干等没有别的判断依据。
@@ -483,6 +515,7 @@ fun MirrorScreen(
     }
     LaunchedEffect(rebindSeq) {
         if (rebindSeq == 0) return@LaunchedEffect
+        rebindFailed = false
         delay(2200)
         if (NotifListenerService.hasInstance()) {
             rebindMsg = "已重新绑定，监听器在线"
@@ -491,15 +524,29 @@ fun MirrorScreen(
         // 实测系统 bind 完成有约 10s 延迟，先给「等待中」，6s 后再下结论，避免误报失败。
         rebindMsg = "已发出重绑请求，等待系统响应…"
         delay(6000)
-        rebindMsg = if (NotifListenerService.hasInstance()) {
-            "已重新绑定，监听器在线"
+        if (NotifListenerService.hasInstance()) {
+            rebindMsg = "已重新绑定，监听器在线"
         } else {
-            "仍未连上，请在系统设置中关闭再开启通知使用权，或允许自启动"
+            rebindMsg = "仍未连上，请点下方按钮打开通知权限开关，关闭再打开一次"
+            rebindFailed = true
+        }
+    }
+    // 监听器恢复在线（或权限被收回）后清掉上次重绑结论：否则下次再掉线时会显示过期的「仍未连上」，
+    // 还会继续挂着已经无关的直达按钮
+    LaunchedEffect(listenerAlive, freshness, notifAccess) {
+        val warning = notifAccess && (!listenerAlive ||
+            freshness == NotifGuard.Freshness.DEAD ||
+            freshness == NotifGuard.Freshness.NO_INSTANCE)
+        if (!warning) {
+            rebindMsg = ""
+            rebindFailed = false
         }
     }
     var peerLine by remember { mutableStateOf("") }
     var rtt by remember { mutableStateOf(-1L) }
     var batteryOk by remember { mutableStateOf(RomGuide.isBatteryOptimizationIgnored(ctx)) }
+    // 「显示在其他应用上层」授权状态：设置页常驻入口用；跟轮询一起刷新，从系统设置返回即可见
+    var overlayOk by remember { mutableStateOf(OverlayAccess.isGranted(ctx)) }
     // #17 电量看板卡片的显隐：跟模块设置走，用户在「模块」→「电量看板」里关掉后主页同步退场
     var batteryCardOn by remember { mutableStateOf(batteryCardEnabled(ctx)) }
     // 主页卡片顺序（「设置 → 主页编辑」）：本机偏好、即时生效；读盘在首次组合时做一次，
@@ -553,6 +600,7 @@ fun MirrorScreen(
             rtt = LinkHub.lastRttMs
             peerLine = peerLineOf()
             batteryOk = RomGuide.isBatteryOptimizationIgnored(ctx)
+            overlayOk = OverlayAccess.isGranted(ctx)
             // 卡片开关可能刚在模块详情页被改过，每轮跟着设置同步一次（读的是 Prefs 门面，开销可忽略）
             batteryCardOn = batteryCardEnabled(ctx)
             peerMediaState = LinkHub.peerMedia
@@ -1070,11 +1118,25 @@ fun MirrorScreen(
                                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.onErrorContainer),
                                 ) { Text("重新绑定") }
                             }
-                            // 连续失败 3 次以上：自动重试已经属于碰运气，说明这台 ROM 的策略窗口
-                            // 对后台 bind 是硬拦，给一条确定的系统侧出路，别让用户死等。
-                            if (guardFailures >= 3) {
+                            // 手动「重新绑定」等完整观察窗仍失败：直接把系统开关页摆出来，不让用户自己翻设置。
+                            // Android 11+ 优先直达本应用的「通知使用权」详情页（ColorOS 17 实测落在
+                            // 「设备和应用通知 → DualLink」页，开关「授予通知权限」就在首屏）；打不开退回列表页。
+                            if (rebindFailed) {
                                 OutlinedButton(
-                                    onClick = { RomGuide.openBestSettings(ctx, guide) },
+                                    onClick = { openNotifListenerDetail(ctx)?.let { LinkHub.log(it) } },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        contentColor = MaterialTheme.colorScheme.onErrorContainer
+                                    ),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.onErrorContainer),
+                                ) { Text("打开通知权限开关（关闭再打开）") }
+                            }
+                            // 连续失败 3 次以上或手动重绑失败：自动重试已经属于碰运气，说明这台 ROM 的策略窗口
+                            // 对后台 bind 是硬拦，给一条确定的系统侧出路，别让用户死等。
+                            if (guardFailures >= 3 || rebindFailed) {
+                                OutlinedButton(
+                                    onClick = { RomGuide.openBestSettings(ctx, guide)?.let { LinkHub.log(it) } },
+                                    modifier = Modifier.fillMaxWidth(),
                                     colors = ButtonDefaults.outlinedButtonColors(
                                         contentColor = MaterialTheme.colorScheme.onErrorContainer
                                     ),
@@ -1425,6 +1487,11 @@ fun MirrorScreen(
         }
 
         }
+        // 历史消息：卡片本身读 NotifRenderer 的会话快照并用 historyVersion 感知新消息，
+        // 折叠在这层 lambda 里，新通知到达只重组这张卡，不牵动整页。
+        val historyHomeCard: @Composable () -> Unit = {
+            NotifHistoryCard(onOpen = onOpenHistory)
+        }
         // 按「设置 → 主页编辑」保存的顺序发射卡片；key 用卡片 id，调序时各卡片状态跟着卡片走。
         homeOrder.forEach { card ->
             item(key = "home-card-${card.id}") {
@@ -1434,6 +1501,7 @@ fun MirrorScreen(
                     HomeCard.ROLE -> roleHomeCard()
                     HomeCard.MIRROR -> mirrorHomeCard()
                     HomeCard.MEDIA -> mediaHomeCard()
+                    HomeCard.HISTORY -> historyHomeCard()
                 }
             }
         }
@@ -1469,6 +1537,7 @@ fun MirrorScreen(
         ) {
             SettingsPane(
                 batteryOk = batteryOk,
+                overlayOk = overlayOk,
                 guide = guide,
                 homeOrder = homeOrder,
                 onHomeOrderChange = { next ->
@@ -2112,6 +2181,28 @@ private fun LogPane(
 }
 
 /**
+ * 打开本应用的通知使用权设置。
+ *
+ * 优先走 Android 11+ 的通知使用权详情页并带上本机监听器组件名：ColorOS 17 实测落到
+ * 「设备和应用通知 → DualLink」页（开关「授予通知权限」就在首屏），少翻一层列表；
+ * 个别 ROM 不认详情页时退回标准的通知使用权列表页。打不开不崩，返回原因供日志记录。
+ */
+private fun openNotifListenerDetail(ctx: Context): String? {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        val detail = Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).apply {
+            putExtra(
+                Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
+                ComponentName(ctx, NotifListenerService::class.java).flattenToString(),
+            )
+        }
+        if (runCatching { ctx.startActivity(detail) }.isSuccess) return null
+    }
+    return runCatching {
+        ctx.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+    }.exceptionOrNull()?.let { "无法打开通知使用权页面：${it.message}" }
+}
+
+/**
  * 项目仓库地址（源码与更新说明的固定入口，设置页「项目地址」卡片直接展示）。
  * 只读展示 / 外部浏览器打开，不涉及网络权限（App 本身不声明 INTERNET）。
  */
@@ -2148,6 +2239,7 @@ private fun copyProjectUrl(ctx: Context) {
 @Composable
 private fun SettingsPane(
     batteryOk: Boolean,
+    overlayOk: Boolean,
     guide: RomGuide.Guide,
     homeOrder: List<HomeCard>,
     onHomeOrderChange: (List<HomeCard>) -> Unit,
@@ -2345,6 +2437,73 @@ private fun SettingsPane(
             }
         }
         item {
+            // ---------------- 显示在其他应用上层（后台自动写剪贴板）----------------
+            // ColorOS 17 等系统把后台写剪贴板做成 AppOps 前台门：未授权时「剪贴板同步」与
+            // 「验证码复制」的后台自动写入/透明页补写都会被拦，只能弹通知等用户点一下；
+            // 这里给一个常驻入口，随时查看授权状态并直达系统设置页（可选权限，不授权也能用）。
+            Spacer(Modifier.height(Spacing.gap))
+            SectionCard(
+                title = "显示在其他应用上层",
+                subtitle = "后台自动写入剪贴板（剪贴板同步 / 验证码复制）",
+                icon = painterResource(R.drawable.ic_content_copy),
+                trailing = {
+                    StatusTag(
+                        text = if (overlayOk) "已授权" else "未授权",
+                        tone = if (overlayOk) TagTone.POSITIVE else TagTone.WARNING,
+                    )
+                },
+            ) {
+                Text(
+                    "部分系统（ColorOS 17 等）会在后台拦截剪贴板写入：未授权时，收到对端剪贴板或镜像验证码只能弹通知等你点一下才写进去；授权后后台自动写入与回读校验才能直接生效。这是可选权限，不授权也能正常使用。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (overlayOk) {
+                    Text(
+                        "已授权，后台自动写入可直接生效。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                } else {
+                    Button(
+                        onClick = {
+                            if (!OverlayAccess.openSettings(ctx)) {
+                                LinkHub.log("无法打开「显示在其他应用上层」设置页")
+                                Toast.makeText(
+                                    ctx.applicationContext,
+                                    "打不开系统设置页，请手动前往：应用信息 → 显示在其他应用上层",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("去开启「显示在其他应用上层」")
+                    }
+                }
+                if (OverlayAccess.isMiuiFamily()) {
+                    Text(
+                        "小米 / Redmi / POCO 还需要在同一权限页把「后台弹出界面」设为允许，后台拉起透明页补写才不会被拦。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            runCatching { ctx.startActivity(OverlayAccess.backgroundStartIntent(ctx)) }
+                                .onFailure { LinkHub.log("无法打开小米权限编辑页：${it.message}") }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("打开小米权限编辑页（后台弹出界面）")
+                    }
+                }
+            }
+        }
+        item {
             // ---------------- 主页编辑 ----------------
             // 只存本机偏好、不同步对端；改动立即回调给 MirrorScreen 落盘并让主页按新顺序重组
             Spacer(Modifier.height(Spacing.gap))
@@ -2514,6 +2673,7 @@ private fun SettingsPanePreview() {
     DualLinkTheme(dynamicColor = false) {
         SettingsPane(
             batteryOk = true,
+            overlayOk = false,
             guide = RomGuide.Guide(
                 rom = RomGuide.Rom.HYPER_OS,
                 steps = listOf("示例省电步骤一", "示例省电步骤二"),

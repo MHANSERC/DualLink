@@ -225,6 +225,18 @@
             android:taskAffinity="com.duallink.app.clipapply"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
+        <!-- 「验证码复制」模块的透明写入页（2026-12-26）：用户点镜像通知上的「复制验证码」按钮，
+             或后台自动复制被系统 AppOps 拦下时拉起，抢焦点后把验证码写进本机剪贴板并回读校验，
+             写完立刻 finishAndRemoveTask。亲和性单独起一个（不能与两个剪贴板透明页共用，避免互相顶掉）；
+             exported=false：只允许本 App 自己的通知动作 / 内部拉起。 -->
+        <activity
+            android:name=".otp.OtpCopyActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:taskAffinity="com.duallink.app.otpcopy"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <!-- 镜像通知点开后的「会话历史」页：逐条列出该会话累积的消息（长按复制单条）。
              系统通知卡最多铺五六行，用户要「点开后一条一条往下看」，只能自己开一页。
              亲和性独立 + 不进最近任务：看完按返回就回到点通知前的应用（不跳来源 App，

@@ -65,6 +65,7 @@ enum class HomeCard(val id: String, val label: String, val summary: String) {
     ROLE("role", "本机角色", "主力机 / 备用机切换"),
     MIRROR("mirror", "通知镜像", "镜像开关、方向与消息同步应用"),
     MEDIA("media", "音乐控制", "对端播放控制、音量与控制方向"),
+    HISTORY("history", "历史消息", "查看镜像到本机的通知历史（点开按会话查看）"),
 }
 
 /**
@@ -76,7 +77,7 @@ enum class HomeCard(val id: String, val label: String, val summary: String) {
  */
 object HomeLayout {
 
-    /** 默认顺序：与「主页编辑」上线前的主页一致（电量看板 → 连接 → 本机角色 → 通知镜像 → 音乐控制）。 */
+    /** 默认顺序：电量看板 → 连接 → 本机角色 → 通知镜像 → 音乐控制 → 历史消息（新卡按声明顺序补在末尾）。 */
     val defaultOrder: List<HomeCard> = HomeCard.entries.toList()
 
     /**

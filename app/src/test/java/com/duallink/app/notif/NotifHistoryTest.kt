@@ -78,10 +78,30 @@ class NotifHistoryTest {
     }
 
     @Test
-    fun 同名不同通知id不能并进同一个会话() {
-        val a = NotifHistory.sessionKey(payload(id = "0|com.tencent.mobileqq|100|null|10234", title = "张三"))
-        val b = NotifHistory.sessionKey(payload(id = "0|com.tencent.mobileqq|101|null|10234", title = "张三"))
-        assertNotEquals(a, b)
+    fun 同名不同通知id仍并进同一会话_QQ每条群消息都是独立通知id() {
+        // 2026-12-26 真机（ColorOS 17 + QQ 群聊）：每条群消息单独发一条通知、通知 id 每条都不同、
+        // 标题相同（还带尾部空格 / 未读角标）——必须归到同一个会话，不能一条消息一个会话
+        val a = NotifHistory.sessionKey(
+            payload(
+                id = "0|com.tencent.mobileqq|1799383665|null|10373",
+                title = "烛枫公会| 活跃用户总群 ",
+            )
+        )
+        val b = NotifHistory.sessionKey(
+            payload(
+                id = "0|com.tencent.mobileqq|1799383667|null|10373",
+                title = "烛枫公会| 活跃用户总群",
+            )
+        )
+        val c = NotifHistory.sessionKey(
+            payload(
+                id = "0|com.tencent.mobileqq|1799385575|null|10373",
+                title = "烛枫公会| 活跃用户总群(3条新消息)",
+            )
+        )
+        assertEquals(a, b)
+        assertEquals(a, c)
+        assertTrue(a.contains("烛枫公会| 活跃用户总群"))
     }
 
     @Test
@@ -176,5 +196,160 @@ class NotifHistoryTest {
         val first = NotifHistory.merge(emptyList(), listOf("m1"), 100L)
         val same = NotifHistory.merge(first, emptyList(), 200L)
         assertEquals(first, same)
+    }
+
+    // ------------------------------------------------------------ 历史消息页会话快照（2026-12-26）
+
+    @Test
+    fun 会话快照_按最近消息时间倒序_空会话不展示() {
+        val history = mapOf(
+            "com.a|1|旧会话" to listOf(NotifHistory.Entry("旧", 100L)),
+            "com.b|2|新会话" to listOf(
+                NotifHistory.Entry("新1", 200L),
+                NotifHistory.Entry("新2", 300L),
+            ),
+            "com.c|3|空会话" to emptyList(),
+        )
+        val metas = mapOf(
+            "com.a|1|旧会话" to NotifHistory.SessionMeta("com.a", "应用A", "旧会话"),
+            "com.b|2|新会话" to NotifHistory.SessionMeta("com.b", "应用B", "新会话"),
+        )
+        val out = NotifHistory.sessionsOf(history, metas)
+        assertEquals(listOf("com.b|2|新会话", "com.a|1|旧会话"), out.map { it.key })
+        assertEquals(listOf("应用B", "应用A"), out.map { it.app })
+        assertEquals(listOf("com.b", "com.a"), out.map { it.pkg })
+        assertEquals(listOf("新1", "新2"), out[0].entries.map { it.text })
+        assertEquals(300L, out[0].lastTs)
+        assertEquals(100L, out[1].lastTs)
+    }
+
+    @Test
+    fun 元信息缺失时从会话键兜底到包名() {
+        val history = mapOf(
+            "com.tencent.mobileqq|0|张三" to listOf(NotifHistory.Entry("在吗", 100L)),
+            "com.tencent.mm|1" to listOf(NotifHistory.Entry("没有标题", 90L)),
+        )
+        val out = NotifHistory.sessionsOf(history)
+        // 会话键里的标题不可靠解析（通知 id 本身带竖线），没有元信息时应用名与标题都退回包名
+        assertEquals("com.tencent.mobileqq", out[0].pkg)
+        assertEquals("com.tencent.mobileqq", out[0].app)
+        assertEquals("com.tencent.mobileqq", out[0].title)
+        assertEquals("com.tencent.mm", out[1].pkg)
+        assertEquals("com.tencent.mm", out[1].app)
+        assertEquals("com.tencent.mm", out[1].title)
+    }
+
+    @Test
+    fun 元信息字段为空时逐级兜底到包名() {
+        val history = mapOf(
+            "com.x|1|标题" to listOf(NotifHistory.Entry("a", 100L)),
+            "com.y|2" to listOf(NotifHistory.Entry("b", 90L)),
+        )
+        val metas = mapOf(
+            // 包名 / 应用名 / 标题全空：都从会话键的包名兜底
+            "com.x|1|标题" to NotifHistory.SessionMeta("", "", ""),
+            // 标题为空：标题退回包名
+            "com.y|2" to NotifHistory.SessionMeta("com.y", "", ""),
+        )
+        val out = NotifHistory.sessionsOf(history, metas)
+        assertEquals("com.x", out[0].pkg)
+        assertEquals("com.x", out[0].app)
+        assertEquals("com.x", out[0].title)
+        assertEquals("com.y", out[1].pkg)
+        assertEquals("com.y", out[1].app)
+        assertEquals("com.y", out[1].title)
+    }
+
+    @Test
+    fun 包名与标题都取不到时标题退回未命名会话() {
+        val out = NotifHistory.sessionsOf(mapOf("" to listOf(NotifHistory.Entry("孤立消息", 1L))))
+        assertEquals(1, out.size)
+        assertEquals("", out[0].pkg)
+        assertEquals("未命名会话", out[0].title)
+        assertEquals(listOf("孤立消息"), out[0].entries.map { it.text })
+    }
+
+    @Test
+    fun 通知id自带竖线时仍只从会话键取包名_标题由元信息原样提供() {
+        // 默认 payload 的 id 本身就是 QQ 那种带竖线的 "0|com.tencent.mobileqq|100|null|10234"
+        val key = NotifHistory.sessionKey(payload(pkg = "com.tencent.mobileqq", title = "A|B"))
+        val meta = NotifHistory.metaFromKey(key)
+        assertEquals("com.tencent.mobileqq", meta.pkg)
+        assertEquals("com.tencent.mobileqq", meta.app)
+        // 不能按竖线切标题：通知 id 里的竖线会把标题带偏，这里宁可为空
+        assertEquals("", meta.title)
+
+        // 标题（含竖线）由记录历史时的元信息提供，不截断
+        val out = NotifHistory.sessionsOf(
+            mapOf(key to listOf(NotifHistory.Entry("hi", 1L))),
+            mapOf(key to NotifHistory.SessionMeta("com.tencent.mobileqq", "QQ", "A|B")),
+        )
+        assertEquals("A|B", out[0].title)
+        assertEquals("QQ", out[0].app)
+    }
+
+    @Test
+    fun 同时间按条数多者在前_再按会话键稳定排序() {
+        val sameTs = 500L
+        val history = mapOf(
+            "com.c|1|三条" to listOf(
+                NotifHistory.Entry("a", sameTs - 2),
+                NotifHistory.Entry("b", sameTs - 1),
+                NotifHistory.Entry("c", sameTs),
+            ),
+            "com.b|2|一条" to listOf(NotifHistory.Entry("x", sameTs)),
+            "com.a|3|一条" to listOf(NotifHistory.Entry("y", sameTs)),
+        )
+        val out = NotifHistory.sessionsOf(history)
+        assertEquals(
+            listOf("com.c|1|三条", "com.a|3|一条", "com.b|2|一条"),
+            out.map { it.key },
+        )
+    }
+
+    @Test
+    fun 会话快照返回副本_与内部列表不共享() {
+        val live = mutableListOf(NotifHistory.Entry("旧消息", 100L))
+        val history = mapOf("com.a|1|张三" to live)
+        val out = NotifHistory.sessionsOf(history)
+        // 之后内部历史继续追加/替换，已取出的快照不变
+        live.add(NotifHistory.Entry("新消息", 200L))
+        assertEquals(listOf("旧消息"), out[0].entries.map { it.text })
+    }
+
+    @Test
+    fun 会话快照带出来源图标与会话头像_缺失时为空串() {
+        val history = mapOf(
+            "com.tencent.mobileqq|0|张三" to listOf(NotifHistory.Entry("在吗", 100L)),
+            "com.tencent.mm|1|项目群" to listOf(NotifHistory.Entry("收到", 90L)),
+        )
+        val metas = mapOf(
+            "com.tencent.mobileqq|0|张三" to NotifHistory.SessionMeta(
+                pkg = "com.tencent.mobileqq",
+                app = "QQ",
+                title = "张三",
+                appIcon = "ICON_B64",
+                avatar = "AVATAR_B64",
+            ),
+            // 元信息里没带图标：快照字段为空串，UI 走 NotifIcon 的本机图标 / 自身图标兜底
+            "com.tencent.mm|1|项目群" to NotifHistory.SessionMeta(
+                pkg = "com.tencent.mm",
+                app = "微信",
+                title = "项目群",
+            ),
+        )
+        val out = NotifHistory.sessionsOf(history, metas)
+        assertEquals("ICON_B64", out[0].appIcon)
+        assertEquals("AVATAR_B64", out[0].avatar)
+        assertEquals("", out[1].appIcon)
+        assertEquals("", out[1].avatar)
+    }
+
+    @Test
+    fun 空历史返回空列表() {
+        assertTrue(NotifHistory.sessionsOf(emptyMap()).isEmpty())
+        assertTrue(
+            NotifHistory.sessionsOf(mapOf("com.a|1|张三" to emptyList())).isEmpty()
+        )
     }
 }
