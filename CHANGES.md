@@ -2538,3 +2538,16 @@ Android 13 及以上，直接装安装包（侧载）的应用开启「通知使
 
 - `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :core-proto:test assembleRelease`：BUILD SUCCESSFUL（app 127 例全过）。
 - 双机真机（Xiaomi 17 Max / HyperOS ↔ Redmi Note 12 Turbo / ColorOS，release 包覆盖安装）：音乐控制在重新允许 / 收回方向 / 关闭总开关 / 切歌场景均符合预期，两端无崩溃；后台隐藏的确认弹窗、开关、冷启动保持与关闭恢复在 Xiaomi 17 Max 上通过。
+
+## 未发布（README：新增 AI 使用声明（作者意愿，非许可条款），2026-12-26）
+
+### 改动
+
+- `README.md`（中英双语）在许可证说明后新增「AI 使用声明」：作者不希望 Anthropic 及其关联方、员工或代理，以及 Claude、Claude Code、ClaudeBot 等 Anthropic 旗下模型与自动化系统查看、读取、修改、编辑、训练、微调、蒸馏或评估本仓库的代码与文档，也不希望他人将本项目代码交给这些模型处理。
+- 同段明确标注：**仅为作者个人意愿，不构成许可证附加条件，不改变 `LICENSE` 的 GPL-3.0 授权**（GPL-3.0 不允许附加使用限制；若需法律约束力须改用 source-available 许可，如 MITNC 类协议）。
+
+### 说明
+
+- 未改动 `LICENSE`（仍为 GPL-3.0 原文），未改代码；仅文档声明，无需重新构建/发布。
+- 该声明不具备技术拦截能力：GitHub 公开仓库仍可被任何人访问，Anthropic 爬虫遵守的是各站点自身 `robots.txt`，仓库内放置的 robots.txt 对 github.com 不生效。
+- 更正（2026-12-26）：声明标题与措辞收窄为只针对 Anthropic / Claude（中文「关于 Claude 的声明」、英文「Notice regarding Claude」），并注明不涉及其他 AI 工具或模型；`LICENSE` 未动。
