@@ -2466,6 +2466,41 @@ Android 13 及以上，直接装安装包（侧载）的应用开启「通知使
 - `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest assembleDebug`：BUILD SUCCESSFUL（app 120 例全过）。
 - 真机未测：全新安装（清应用数据后重装）应在「模块」页看到防丢报警为关；旧配置覆盖安装应保持原开关。
 
+## 未发布（音乐控制：不允许控制对端时不再锁在播放状态，2026-12-26）
+
+### 问题
+
+本机实际不允许控制对端音乐时（本机总开关关闭 / 当前控制方向不允许 / 对端关闭音乐控制），卡片仍把对端最后上报的状态渲染成「对端正在播放」+ 暂停键，且 `/media/state` 到达后无条件挂进 `MediaMirror`，本机媒体会话 / 媒体通知一直锁在「对端正在播放」；权限被收回（关开关、改方向、对端关闭、角色变化）后也没有人清掉旧的 `peerMedia` 与镜像。
+
+### 改动
+
+- `model/Config.kt`：新增 `MediaControlBlock`（`ALLOWED` / `LOCAL_DISABLED` / `DIRECTION_DENIED` / `PEER_DISABLED`）与 `mediaControlBlock` / `canControlPeerMedia`，把「本机此刻能不能控制对端音乐」收敛成一个判据，界面禁用、状态展示、媒体镜像三处共用。
+- `link/LinkHub.kt`：`routeMediaState` 只在判据放行时才记录对端状态并调用 `MediaMirror.sync`，否则丢弃并清除；新增 `refreshMediaAccess()`（允许则补推本机状态，不允许则清空 `peerMedia` 与 `MediaMirror.clear`），在本机开关 / 方向变动（`pushMediaDirectionConfig`）、对端 `/media/dir`（含本机关闭的 K-04 分支）、握手落定与角色撞车让位、切换角色后触发；`peerMedia` 随断链一并清空。
+- `media/MediaMirror.kt`：`syncOnMain` 的 `MediaSession.isActive` 改为跟随 `state.playing`（原来无条件置 `true`，与注释相反；对端暂停后镜像会话仍占着本机媒体焦点与音量键）。
+- `prefs/Prefs.kt`：`mediaPreset` setter 对 `CUSTOM` 只存预设名，不再用 `CUSTOM.toMediaSwitches()` 的兜底值覆盖已存的 `p2s` / `s2p`（原来在「双向」下单独关掉某个方向会落到 `CUSTOM` 并被写回 `false,true`，「不允许控制对端」设了又弹回来）。
+- `MainActivity.kt`：音乐卡片按 `mediaControlBlock` 显示被拦下的原因（已关闭 / 对端未开启 / 当前方向不允许），不可控时不再用 `playing` 渲染暂停键、音量提示改为不可调；修正底部结论文案两个分支写反的问题（原来允许时显示「本机可以被对端控制播放」、不允许时显示「本机可以控制对端播放」）；切换角色后调用 `refreshMediaAccess()`。
+- 新增 `MediaControlGateTest` 7 例：各闸单独拦住、原因优先级、双方向关闭、16 种布尔组合穷举。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :core-proto:test assembleDebug`：BUILD SUCCESSFUL；app 127 例全过（含新增 `MediaControlGateTest` 7 例）。
+- 真机未测（当前无设备在线）：需双机确认不允许控制对端时卡片显示原因且无暂停键 / 无本地媒体通知、本机媒体键与音量不被镜像会话占用、重新允许后恢复正常。
+- 补充（2026-12-26）：双机真机已实测通过——不可控端切到允许方向后镜像恢复（`DualLinkMirror` active / `PLAYING`、`media_mirror` 通知出现），切回禁用方向或关闭音乐控制总开关后通知从活动列表消失、会话变为 `active=false` / `NONE`、卡片显示被拦原因且无暂停键；切歌不再镜像；可控端镜像正常，两端无崩溃。
+
+## 未发布（设置：新增「后台隐藏」，可在最近任务隐藏卡片，2026-12-26）
+
+### 改动
+
+- `prefs/Prefs.kt`：新增 `hideFromRecents`（默认关，单端偏好不同步对端）。
+- 新增 `ui/RecentsHide.kt`：通过 `ActivityManager.appTasks` 找到当前任务并调用 `setExcludeFromRecents(hidden)`，只隐藏「最近任务」卡片，不结束任务、不杀进程、不影响前台服务与蓝牙链路。
+- `MainActivity.kt`：设置页新增「后台隐藏」卡片（标题 / 副标题「在「最近任务」隐藏卡片」/ 状态标签 已隐藏·显示中）。打开开关先弹确认框（标题「后台隐藏」，提示隐藏卡片可能导致部分设备无法给任务卡片加锁后台，建议先加锁后再隐藏），点「继续」才真正隐藏并落盘，点「取消」保持显示；关闭立即恢复显示。冷启动 `onCreate` 按持久化偏好重新应用任务属性。
+- `CHANGES`：追加本条。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :core-proto:test assembleDebug`：BUILD SUCCESSFUL（app 127 例全过）。
+- 真机（Xiaomi 17 Max / HyperOS，release 包覆盖安装）：设置页可见「后台隐藏」卡片与「显示中」标签；拨开关弹出确认框（标题「后台隐藏」、副标题「在「最近任务」隐藏卡片」、加锁后台提示、取消 / 继续）；点「取消」保持显示中；点「继续」日志「已开启后台隐藏」、标签变「已隐藏」、最近任务列表不再出现 DualLink 卡片且进程与 `LinkService` 前台服务照常存活；force-stop 冷启动后偏好保留并自动重新隐藏，最近任务仍无卡片；关闭后日志「已关闭后台隐藏」、标签回「显示中」、最近任务卡片恢复（原有加锁状态保留）。
+
 ## 口径勘误与发布归属（2026-12-25，只追加不删改历史条目）
 
 本文件按「历史条目禁止删除」记录各次构建的变化，导致下方多条 `## 未发布（...）` 与其实际发布状态脱节：这些改动写 CHANGES 时尚未发版，但随后均已合并 `main` 并覆盖更新到 tag `v1.1-RC3`（当前指向 `142c0bd`，GitHub Release 494431269，安装包 `DualLink_1.1-RC3.apk`，sha256 `1f08ec02350d609c29d7ee17d87cdc1c0788727bea298b7875ef323bf9f51b51`）。以本勘误表为准，原「未发布」标题保留作历史痕迹：

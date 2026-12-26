@@ -8,6 +8,7 @@ import android.util.Log
 import com.duallink.app.media.MediaBridge
 import com.duallink.app.media.MediaMirror
 import com.duallink.app.model.Role
+import com.duallink.app.model.canControlPeerMedia
 import com.duallink.app.model.mayControlPeer
 import com.duallink.app.model.mediaSwitchesToPreset
 import com.duallink.app.model.peerMayControlMe
@@ -224,7 +225,9 @@ object LinkHub {
         }
         // 断链后撤掉媒体镜像（v1.1-beta9）：否则岛上会一直挂着一份「对端还在播」的冻结状态，
         // 用户点按也发不出去（sendMediaCmd 在非 CONNECTED 时直接返回 false）。
+        // 同时清掉缓存的（对端）播放状态：下次连上要等对端重新上报，不能拿断链前的旧状态顶数。
         if (s != LinkState.CONNECTED && prev == LinkState.CONNECTED) {
+            peerMedia = MediaState()
             appCtx?.let { MediaMirror.clear(it) }
         }
         // 模块化 P-0/#17：链路状态变化要能被模块感知（例如电量看板连上后主动上报一次），
@@ -546,10 +549,15 @@ object LinkHub {
                 ctx.role = mine
                 log("⚠️ 两端角色撞车（都是${occupied.label}）——本机让位改为${mine.label}，并同步给对端")
                 pushDirectionConfig(ctx)
+                // 角色变了，本机能不能控对端音乐也可能变：按新角色重新对账媒体权限
+                refreshMediaAccess()
             } else {
                 log("⚠️ 两端角色相同（都是${ctx.role.label}）—— 等对端让位后再同步方向")
             }
         }
+        // 握手完成时对端音乐控制总开关才落定（以及角色撞车让位可能改了本机角色），
+        // 这里按最新配置对账一次本机媒体镜像权限，避免沿用握手前的旧判断。
+        reconcileMediaAccess()
         // 两端规则不一致会出现「A 以为在镜像、B 静默丢弃」，必须显式报出来
         if (peerEnabled != ctx.mirrorEnabled) {
             log("⚠️ 镜像开关两端不一致：本机=${ctx.mirrorEnabled} 对端=$peerEnabled")
@@ -715,6 +723,16 @@ object LinkHub {
             log("媒体状态解析失败：${it.message}")
             return
         }
+        // 权限闸：本机当前不允许控制对端音乐时，既不能把对端状态当成「可控制的播放态」展示，
+        // 更不能挂进本机媒体会话（否则本机控制中心/状态栏/锁屏会锁在「对端正在播放」，
+        // 连本机自己的播放器都被抢走媒体焦点）。旧状态残留也要顺手清掉。
+        if (!canControlPeerMediaNow()) {
+            val hadStale = peerMedia.hasSession || peerMedia.playing || peerMedia.vol >= 0
+            peerMedia = MediaState()
+            appCtx?.let { MediaMirror.clear(it) }
+            if (hadStale) log("本机未获准控制对端音乐，已丢弃对端播放状态并清除本地媒体镜像")
+            return
+        }
         peerMedia = s
         // 镜像到本机媒体会话：能上岛的系统（澎湃 OS）自己会把这条媒体通知渲染成超级岛，
         // ColorOS 则落到控制中心/锁屏的媒体卡片。能不能上岛由系统决定，这里只把状态摆正。
@@ -754,6 +772,8 @@ object LinkHub {
             peerMediaP2s = p
             peerMediaS2p = s
             log("音乐控制已关闭，忽略对端方向同步（K-04）")
+            // 本机开关关着，对端状态与本地镜像都不能留
+            reconcileMediaAccess()
             return
         }
         peerMediaEnabled = e
@@ -765,8 +785,8 @@ object LinkHub {
         // 来源标记：界面要标「由对端同步」。
         ctx.mediaDirectionSource = DIRECTION_SOURCE_PEER
         log("已采纳对端的音乐控制方向（来源=对端）：主力控备用=$p 备用控主力=$s")
-        // 方向可能刚变，立刻补推一次本机状态
-        refreshMediaState()
+        // 方向或对端开关可能刚变：允许则补推一次本机状态，不允许则撤掉镜像与旧状态
+        refreshMediaAccess()
     }
 
     /** 原 when 分支 [Paths.SYNC_REQ]；提前 return 只结束本帧处理，语义与原分支一致。 */
@@ -1198,6 +1218,50 @@ object LinkHub {
     }
 
     /**
+     * 此刻是否允许本机控制对端音乐：已连接 + 本机开关 + 控制方向 + 对端总开关。
+     *
+     * 和 UI 按钮的 enabled 判据、[MediaMirror] 的挂载判据必须完全一致，
+     * 否则会出现「按钮已禁用，但卡片还显示对端正在播放 / 本机媒体通知还挂着」。
+     */
+    private fun canControlPeerMediaNow(): Boolean {
+        val ctx = appCtx ?: return false
+        if (state != LinkState.CONNECTED) return false
+        return canControlPeerMedia(
+            ctx.role, ctx.mediaEnabled,
+            ctx.primaryControlsSecondary, ctx.secondaryControlsPrimary,
+            peerMediaEnabled
+        )
+    }
+
+    /**
+     * 权限被收回时清掉缓存的对端播放状态与本地媒体镜像；仍允许时不做任何事。
+     *
+     * 调用时机：开关/方向变化、对端 `/media/dir` 改了开关或方向、握手落定对端开关、
+     * 角色变化（让位/用户切换）——这些时刻已有的 [peerMedia] 可能瞬间变成过期数据，
+     * 而 [MediaMirror] 一旦挂上就会让本机系统媒体会话锁在「对端正在播放」。
+     */
+    private fun reconcileMediaAccess() {
+        val ctx = appCtx ?: return
+        if (canControlPeerMediaNow()) return
+        val hadStale = peerMedia.hasSession || peerMedia.playing || peerMedia.vol >= 0
+        peerMedia = MediaState()
+        MediaMirror.clear(ctx)
+        if (hadStale) log("本机未获准控制对端音乐，已清除对端播放状态与本地媒体镜像")
+    }
+
+    /**
+     * 音乐控制权限/配置变化后的统一对账入口（角色、本机开关、方向、对端开关）。
+     *
+     * 先按最新权限撤掉不该留的对端状态/镜像；再照旧补推一次本机状态（这些时刻状态本身没变，
+     * [MediaBridge] 去重会吞掉推送，而对端此刻最需要知道本机在放什么）。[onLocalMediaChanged]
+     * 内部自带 peerMayControlMe 闸门，不会越权外推。
+     */
+    fun refreshMediaAccess() {
+        reconcileMediaAccess()
+        refreshMediaState()
+    }
+
+    /**
      * 本机去控制对端的播放（UI 上的 ⏮ ⏯ ⏭），或调对端音量
      * （[MediaAction.SET_VOLUME] + 百分比，[MediaAction.VOL_UP] / [MediaAction.VOL_DOWN] + 档数）。
      *
@@ -1260,8 +1324,8 @@ object LinkHub {
         )
         session?.sendText(Paths.MEDIA_DIR, body)
         log("推送音乐控制配置：$body")
-        // 配置一变，本机是否该往外推状态也跟着变，立刻补一次
-        refreshMediaState()
+        // 配置一变（总开关 / 方向）：允许控制则补推本机状态，不允许则撤掉对端状态与本机镜像
+        refreshMediaAccess()
     }
 
     // ---------------------------------------------------------------- 监听器自愈

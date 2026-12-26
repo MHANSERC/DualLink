@@ -5,6 +5,7 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -83,6 +84,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -142,10 +144,11 @@ import com.duallink.app.link.LinkState
 import com.duallink.app.m0.hasBtPermissions
 import com.duallink.app.m0.requiredBtPermissions
 import com.duallink.app.m0.safeName
+import com.duallink.app.model.MediaControlBlock
 import com.duallink.app.model.MediaPreset
 import com.duallink.app.model.MirrorPreset
 import com.duallink.app.model.Role
-import com.duallink.app.model.mayControlPeer
+import com.duallink.app.model.mediaControlBlock
 import com.duallink.app.model.mediaSwitchesToPreset
 import com.duallink.app.model.switchesToPreset
 import com.duallink.app.prefs.Prefs
@@ -165,6 +168,7 @@ import com.duallink.app.prefs.Prefs.peerNames
 import com.duallink.app.prefs.Prefs.notifWhitelist
 import com.duallink.app.prefs.Prefs.notifWhitelistEnabled
 import com.duallink.app.prefs.Prefs.launcherIconLight
+import com.duallink.app.prefs.Prefs.hideFromRecents
 import com.duallink.app.prefs.Prefs.primaryControlsSecondary
 import com.duallink.app.prefs.Prefs.primaryToSecondary
 import com.duallink.app.prefs.Prefs.role
@@ -196,6 +200,7 @@ import com.duallink.app.ui.components.SegmentedChoiceRow
 import com.duallink.app.ui.components.StatusTag
 import com.duallink.app.ui.components.TagTone
 import com.duallink.app.ui.OnboardingScreen
+import com.duallink.app.ui.RecentsHide
 import com.duallink.app.ui.theme.ArtState
 import com.duallink.app.ui.theme.DualLinkTheme
 import com.duallink.app.ui.theme.EnergyMark
@@ -256,6 +261,10 @@ class MainActivity : ComponentActivity() {
         LinkHub.init(this)
         // 桌面图标底色：把系统里的 alias 状态与本地偏好对齐（恢复备份 / 覆盖安装后也能自愈）
         LauncherIcon.syncFromPrefs(this)
+        // 后台隐藏：任务属性不跨进程保留，每次冷启动按持久化偏好重新落一次
+        if (this.hideFromRecents && !RecentsHide.setHidden(this, true)) {
+            LinkHub.log("⚠️ 后台隐藏恢复失败（系统未接受任务属性）")
+        }
         // 美术模块的开关在盘上（模块注册表 + Prefs），这里读一次变成可观察状态，
         // 之后用户在模块页拨开关会经 ArtModule 回调实时推过来。必须排在 LinkHub.init 之后：
         // 注册表里的内置模块是那时才登记的。
@@ -983,6 +992,8 @@ fun MirrorScreen(
                             preset = switchesToPreset(p2s, s2p)
                             ctx.mirrorPreset = preset
                             LinkHub.pushDirectionConfig(ctx)
+                            // 角色变了会改变「本机能不能控对端音乐」，重新对账媒体权限与本地镜像
+                            LinkHub.refreshMediaAccess()
                         }
                     }
                 )
@@ -1204,6 +1215,14 @@ fun MirrorScreen(
         val mediaHomeCard: @Composable () -> Unit = {
         // ---------------- 音乐播放控制（方案 §5.8）----------------
         // 和上面的通知镜像**完全独立**：另一套开关、另一套方向、另一套持久化键。
+        // 本机是否允许控制对端音乐统一用 mediaControlBlock 判定：不可控时卡片不再把对端
+        // 播放状态渲染成「正在播放 + 暂停键」，而是显示被拦下的原因（避免看起来被锁在播放态）。
+        val mediaBlock = if (linkState == LinkState.CONNECTED) {
+            mediaControlBlock(myRole, mediaOn, mP2s, mS2p, peerMediaOn)
+        } else {
+            null
+        }
+        val mediaAllowed = mediaBlock == MediaControlBlock.ALLOWED
         Spacer(Modifier.height(Spacing.gap))
         SectionCard(
             title = "音乐控制",
@@ -1221,20 +1240,33 @@ fun MirrorScreen(
         ) {
 
                 Text(
-                    // 未连接时不报具体播放状态，避免把上次缓存的旧状态当成现状。
-                    if (linkState == LinkState.CONNECTED) mediaStatusLabel(peerMediaState) else "对端播放控制",
+                    // 未连接时不报具体播放状态；连上但不允许控制对端音乐时，只报被拦下的原因，
+                    // 不把对端最后上报的「正在播放」当成当前可操作状态展示。
+                    when {
+                        mediaBlock == null -> "对端播放控制"
+                        mediaAllowed -> mediaStatusLabel(peerMediaState)
+                        mediaBlock == MediaControlBlock.LOCAL_DISABLED -> "音乐控制已关闭"
+                        mediaBlock == MediaControlBlock.PEER_DISABLED -> "对端未开启音乐控制"
+                        else -> "当前方向不允许本机控制对端"
+                    },
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    if (linkState == LinkState.CONNECTED) mediaLine(peerMediaState) else "未连接",
+                    when {
+                        mediaBlock == null -> "未连接"
+                        mediaAllowed -> mediaLine(peerMediaState)
+                        mediaBlock == MediaControlBlock.LOCAL_DISABLED -> "开启总开关后才能控制对端播放"
+                        mediaBlock == MediaControlBlock.PEER_DISABLED -> "需对端打开「音乐控制」后才能查看与操作"
+                        else -> "可调整控制方向或本机角色后再试"
+                    },
                     style = MaterialTheme.typography.bodyMedium
                 )
 
                 MediaTransportRow(
-                    playing = peerMediaState.playing,
-                    enabled = linkState == LinkState.CONNECTED &&
-                        mayControlPeer(myRole, mediaOn, mP2s, mS2p) && peerMediaOn,
+                    // 不允许控制时播放键不能停在「暂停」图标上（否则看起来一直处在播放态）
+                    playing = mediaAllowed && peerMediaState.playing,
+                    enabled = mediaAllowed,
                     onPrev = { LinkHub.sendMediaCmd(ctx, MediaAction.PREV) },
                     onToggle = { LinkHub.sendMediaCmd(ctx, MediaAction.TOGGLE) },
                     onNext = { LinkHub.sendMediaCmd(ctx, MediaAction.NEXT) }
@@ -1243,12 +1275,14 @@ fun MirrorScreen(
                 // 音量：调的是**对端手机的媒体音量**（系统音频流），不是播放器内部的音量条。
                 // 只在拖动结束时发命令 —— 拖动中每帧都发会把链路打满，而系统音量档位本来就很粗，
                 // 中间态没有意义。没有活动播放会话也能调（先把对端音量摆好再放歌是常见操作）。
-                val canSetVolume = linkState == LinkState.CONNECTED &&
-                    mayControlPeer(myRole, mediaOn, mP2s, mS2p) && peerMediaOn
+                val canSetVolume = mediaAllowed
                 Text(
                     // 百分比跟随草稿值：拖动滑块时实时变化；对端尚未上报时保持原提示
-                    if (peerMediaState.vol < 0) "对端音量（对端尚未上报）"
-                    else "对端音量 ${volDraft.toInt()}%",
+                    when {
+                        mediaBlock != null && !mediaAllowed -> "对端音量（未允许控制时不可调）"
+                        peerMediaState.vol < 0 -> "对端音量（对端尚未上报）"
+                        else -> "对端音量 ${volDraft.toInt()}%"
+                    },
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1348,10 +1382,15 @@ fun MirrorScreen(
                 }
 
                 Text(
+                    // 旧实现两个分支的文案写反了：允许控制时显示「本机可以被对端控制播放」，
+                    // 不允许时反而显示「本机可以控制对端播放」。现在统一按 mediaBlock 给出真实结论。
                     when {
                         !mediaOn -> "已关闭：两端都不能互相控制播放"
-                        mayControlPeer(myRole, mediaOn, mP2s, mS2p) -> "本机可以被对端控制播放"
-                        else -> "本机可以控制对端播放"
+                        mediaBlock == null -> "连接后可控制对端播放"
+                        mediaAllowed -> "本机可以控制对端播放"
+                        mediaBlock == MediaControlBlock.PEER_DISABLED ->
+                            "对端未开启音乐控制，本机暂时不能控制对端播放"
+                        else -> "本机不能控制对端播放（当前控制方向不允许）"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary
@@ -2137,6 +2176,46 @@ private fun SettingsPane(
             }
         }
     }
+    // 后台隐藏：在「最近任务」隐藏卡片。开启前先弹确认（部分 ROM 要先给任务卡加锁后台），
+    // 确认后才真正改任务属性并落盘；关闭立即生效。
+    var hideRecents by remember { mutableStateOf(ctx.hideFromRecents) }
+    var hideConfirmOpen by remember { mutableStateOf(false) }
+    val applyHideRecents: (Boolean) -> Unit = { hidden ->
+        val activity = ctx as? Activity
+        val ok = activity != null && RecentsHide.setHidden(activity, hidden)
+        if (ok) {
+            ctx.hideFromRecents = hidden
+            hideRecents = hidden
+            LinkHub.log(
+                if (hidden) "🙈 已开启后台隐藏：最近任务不再显示 DualLink 卡片"
+                else "👁 已关闭后台隐藏：最近任务恢复显示 DualLink 卡片"
+            )
+        } else {
+            LinkHub.log("⚠️ 后台隐藏设置失败（系统未接受任务属性）")
+            Toast.makeText(ctx.applicationContext, "设置失败，请稍后再试", Toast.LENGTH_SHORT).show()
+        }
+    }
+    if (hideConfirmOpen) {
+        AlertDialog(
+            onDismissRequest = { hideConfirmOpen = false },
+            title = { Text("后台隐藏") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(Spacing.gap)) {
+                    Text("在「最近任务」隐藏卡片")
+                    Text("隐藏卡片后可能导致部分设备无法给任务卡片加锁后台，建议先加锁后再隐藏，若已加锁或没有锁后台机制请继续")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    hideConfirmOpen = false
+                    applyHideRecents(true)
+                }) { Text("继续") }
+            },
+            dismissButton = {
+                TextButton(onClick = { hideConfirmOpen = false }) { Text("取消") }
+            },
+        )
+    }
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -2238,6 +2317,30 @@ private fun SettingsPane(
                             modifier = Modifier.weight(1f)
                         ) { Text("白色底") }
                     }
+                }
+            }
+        }
+        item {
+            // ---------------- 后台隐藏（最近任务隐藏卡片）----------------
+            Spacer(Modifier.height(Spacing.gap))
+            SectionCard(
+                title = "后台隐藏",
+                subtitle = "在「最近任务」隐藏卡片",
+                icon = rememberVectorPainter(Icons.Filled.Lock),
+                trailing = {
+                    StatusTag(
+                        text = if (hideRecents) "已隐藏" else "显示中",
+                        tone = if (hideRecents) TagTone.NEUTRAL else TagTone.POSITIVE,
+                    )
+                },
+            ) {
+                Text(
+                    "只隐藏「最近任务」里的卡片，不影响前台服务、通知镜像与蓝牙连接。隐藏后可能无法给任务卡片加锁后台，若需要锁后台请先加锁再开启。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                SwitchRow("在「最近任务」隐藏卡片", hideRecents) { want ->
+                    if (want) hideConfirmOpen = true else applyHideRecents(false)
                 }
             }
         }

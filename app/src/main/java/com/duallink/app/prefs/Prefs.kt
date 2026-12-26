@@ -152,12 +152,14 @@ object Prefs {
             )
         }.getOrDefault(MediaPreset.SECONDARY_CONTROLS_PRIMARY)
         set(v) {
-            val (p2s, s2p) = v.toMediaSwitches()
-            sp(this).edit()
-                .putString(K_MEDIA_PRESET, v.name)
-                .putBoolean(K_MEDIA_P2S, p2s)
-                .putBoolean(K_MEDIA_S2P, s2p)
-                .apply()
+            val ed = sp(this).edit().putString(K_MEDIA_PRESET, v.name)
+            // CUSTOM 没有固定方向组合，toMediaSwitches() 的兜底值（false,true）不能拿去覆盖
+            // 用户刚手动改好的两个方向开关；只有预设型（主力控备用 / 备用控主力 / 双向）才派生。
+            if (v != MediaPreset.CUSTOM) {
+                val (p2s, s2p) = v.toMediaSwitches()
+                ed.putBoolean(K_MEDIA_P2S, p2s).putBoolean(K_MEDIA_S2P, s2p)
+            }
+            ed.apply()
         }
 
     /** 主力机是否被允许控制备用机的播放。 */
@@ -304,6 +306,14 @@ object Prefs {
     var Context.launcherIconLight: Boolean
         get() = sp(this).getBoolean(K_LAUNCHER_ICON_LIGHT, false)
         set(v) = sp(this).edit().putBoolean(K_LAUNCHER_ICON_LIGHT, v).apply()
+
+    // 后台隐藏（2026-12-26）：在系统「最近任务」里隐藏 DualLink 卡片。
+    // 只影响本机任务列表展示，进程、前台服务、通知与链路都不受影响；默认关。
+    private const val K_HIDE_FROM_RECENTS = "hide_from_recents"
+
+    var Context.hideFromRecents: Boolean
+        get() = sp(this).getBoolean(K_HIDE_FROM_RECENTS, false)
+        set(v) = sp(this).edit().putBoolean(K_HIDE_FROM_RECENTS, v).apply()
 
     // ---- 消息同步白名单（v1.1-beta5）----
 
