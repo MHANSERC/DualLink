@@ -2550,3 +2550,4 @@ Android 13 及以上，直接装安装包（侧载）的应用开启「通知使
 
 - 未改动 `LICENSE`（仍为 GPL-3.0 原文），未改代码；仅文档声明，无需重新构建/发布。
 - 该声明不具备技术拦截能力：GitHub 公开仓库仍可被任何人访问，Anthropic 爬虫遵守的是各站点自身 `robots.txt`，仓库内放置的 robots.txt 对 github.com 不生效。
+- 更正（2026-12-26）：声明标题与措辞收窄为只针对 Anthropic / Claude（中文「关于 Claude 的声明」、英文「Notice regarding Claude」），并注明不涉及其他 AI 工具或模型；`LICENSE` 未动。
