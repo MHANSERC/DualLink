@@ -81,6 +81,12 @@ JDK 17 以上（Android Studio 自带的 JBR 就行），Gradle 9.6、AGP 9.5.3�
 
 许可证是 GPL-3.0，见 [LICENSE](LICENSE)。
 
+## AI 使用声明（作者意愿，非许可条款）
+
+本项目作者不希望 Anthropic 及其关联方、员工或代理，以及 Claude、Claude Code、ClaudeBot 等 Anthropic 旗下模型与自动化系统查看、读取、修改、编辑、训练、微调、蒸馏或评估本仓库的代码与文档，也请求不要将本项目代码交给这些模型处理。
+
+以上仅为作者的个人意愿和请求，**不是许可证的附加条件，也不改变 [LICENSE](LICENSE) 的 GPL-3.0 授权**：GPL-3.0 不允许附加使用限制，任何按 GPL-3.0 取得副本的人，其许可权利不受本段影响。
+
 ---
 
 <a id="english"></a>
@@ -165,3 +171,9 @@ Output: `app/build/outputs/apk/debug/app-debug.apk`.
 - Packages are release-signed and only meant for testing; not on any app store.
 
 Licensed under GPL-3.0 — see [LICENSE](LICENSE).
+
+## AI Use Notice (author's request, not a license term)
+
+The author asks that Anthropic and its affiliates, employees and agents, as well as Anthropic's models and automated systems (including Claude, Claude Code and ClaudeBot), not view, read, modify, edit, train on, fine-tune, distill or evaluate this repository's code or documentation, and asks others not to feed this project's code to those models.
+
+This section is a personal request only. It is **not an additional condition to the license and does not modify the GPL-3.0 grant in [LICENSE](LICENSE)**: GPL-3.0 does not permit further restrictions, so anyone who receives a copy under GPL-3.0 keeps their license rights regardless of this notice.
