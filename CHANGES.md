@@ -2935,3 +2935,10 @@ Android 13 及以上，直接装安装包（侧载）的应用开启「通知使
 - `MainActivity.kt`：`bondedDevices()` 对 `adapter.bondedDevices` 加 `filterNot { isBtAudioClass(it) }`（新增 `isBtAudioClass`：`BluetoothClass.majorDeviceClass == 0x400`，与 `AudioBridge.bondedAudioDevices` 同判据；读不到 class 按非音频处理）；空列表提示与「连接」日志文案同步改为「暂无可用作对端的已配对设备（耳机 / 音响不在列表中），请先在系统蓝牙里配对另一台手机」。
 - 未改：`AudioBridge.bondedAudioDevices`（耳机流转列表）、`OnboardingScreen.bondedDevices`（引导页配对列表仍为全量，待用户确认是否同步过滤）。
 - 构建 `:app:testDebugUnitTest assembleDebug assembleRelease` BUILD SUCCESSFUL；release 1,858,779 B、sha256 `b68ca7d2ae525515047d3c6000cad146d371da055c8ecdd70a7f0f52b3b7ae1c`（versionCode 15 同签名），已 `install -r -d` 覆盖 2edfbb59。真机 UI 由用户自测。
+
+
+### 补充（2026-12-27 23:40）：通知监听掉线告警移出「通知镜像」卡片，固定置顶
+
+- 按用户要求「监听掉线警告不要在通知镜像里了，直接强制置顶」：
+  - `MainActivity.kt`：把「通知监听未生效，消息无法镜像」整块告警（errorContainer Surface + 重新绑定 / 打开通知权限开关 / 去放行自启动 / 后台运行按钮）从 `mirrorHomeCard` 里删除，改为独立 `item(key = "home-notif-alert")`，位于 `home-header` 之后、权限卡与所有 `homeOrder` 可排序卡片之前，不参与「主页编辑」排序；出现条件与内容不变（`notifAccess && (!listenerAlive || freshness DEAD / NO_INSTANCE)`），消失时不留空位。
+- 构建 `:app:testDebugUnitTest assembleDebug assembleRelease` BUILD SUCCESSFUL；release 1,858,779 B、sha256 `3c71ada37168a641f8115272cca9e302f084129296cebd0bc5816fb8a57cc158`（versionCode 15 同签名），已 `install -r -d` 覆盖 2edfbb59。真机 UI 由用户自测。

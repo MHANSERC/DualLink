@@ -880,6 +880,88 @@ fun MirrorScreen(
         }
 
         }
+        // 通知监听掉线告警（2026-12-27 按用户要求从「通知镜像」卡片移出，强制置顶）：
+        // 固定在 header 之后、权限卡与所有可排序卡片之前，不参与「主页编辑」排序。
+        item(key = "home-notif-alert") {
+            // v1.1-beta7：通知监听「假在线」状态行 —— 只在权限已授予、但监听器实例仍为 null 时出现。
+            // v1.1-beta8：并入 NotifGuard 的后台自愈计数，把「自动重试了几次、还在被拦」讲明白。
+            // 阶段三 #9：空壳实例（listenerConnected 仍为 true 但连接探针失败）也落进这条告警，
+            // 否则页面显示「在线」而实际一条通知都收不到。
+            if (notifAccess && (!listenerAlive ||
+                    freshness == NotifGuard.Freshness.DEAD ||
+                    freshness == NotifGuard.Freshness.NO_INSTANCE)
+            ) {
+                Spacer(Modifier.height(Spacing.gap))
+                // 告警单独占一块 error 容器，固定在整页最顶上，避免被划过去
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    shape = MaterialTheme.shapes.medium,
+                ) {
+                    Column(
+                        Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(Spacing.inner)
+                    ) {
+                        Text(
+                            "通知监听未生效，消息无法镜像",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                when {
+                                    rebindMsg.isNotBlank() -> rebindMsg
+                                    guardFailures > 0 ->
+                                        "后台已自动重试 $guardAttempts 次仍未生效，系统仍在拦截绑定"
+                                    else -> "授权已给，但系统没有真正绑定监听器（后台每 60s 自动重试）"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f).padding(end = Spacing.inner)
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    rebindMsg = "已请求重绑，等待系统响应…"
+                                    rebindSeq += 1
+                                    NotifListenerService.requestRebind(ctx, "manual")
+                                },
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.onErrorContainer
+                                ),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.onErrorContainer),
+                            ) { Text("重新绑定") }
+                        }
+                        // 手动「重新绑定」等完整观察窗仍失败：直接把系统开关页摆出来，不让用户自己翻设置。
+                        // Android 11+ 优先直达本应用的「通知使用权」详情页（ColorOS 17 实测落在
+                        // 「设备和应用通知 → DualLink」页，开关「授予通知权限」就在首屏）；打不开退回列表页。
+                        if (rebindFailed) {
+                            OutlinedButton(
+                                onClick = { openNotifListenerDetail(ctx)?.let { LinkHub.log(it) } },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.onErrorContainer
+                                ),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.onErrorContainer),
+                            ) { Text("打开通知权限开关（关闭再打开）") }
+                        }
+                        // 连续失败 3 次以上或手动重绑失败：自动重试已经属于碰运气，说明这台 ROM 的策略窗口
+                        // 对后台 bind 是硬拦，给一条确定的系统侧出路，别让用户死等。
+                        if (guardFailures >= 3 || rebindFailed) {
+                            OutlinedButton(
+                                onClick = { RomGuide.openBestSettings(ctx, guide)?.let { LinkHub.log(it) } },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.onErrorContainer
+                                ),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.onErrorContainer),
+                            ) { Text("去放行自启动 / 后台运行") }
+                        }
+                    }
+                }
+            }
+        }
         // 主页卡片顺序（「设置 → 主页编辑」）：每张卡片先定义成 @Composable lambda，
         // 再按 homeOrder 依次发射 item —— 顺序是数据，不是写死的 item 调用顺序。
         // 权限提醒卡固定在 header 之后、所有可排序卡片之前，不参与排序。
@@ -1143,84 +1225,6 @@ fun MirrorScreen(
                 )
             },
         ) {
-
-                // v1.1-beta7：通知监听「假在线」状态行 —— 只在权限已授予、但监听器实例仍为 null 时出现。
-                // v1.1-beta8：并入 NotifGuard 的后台自愈计数，把「自动重试了几次、还在被拦」讲明白。
-                // 阶段三 #9：空壳实例（listenerConnected 仍为 true 但连接探针失败）也落进这条告警，
-                // 否则页面显示「在线」而实际一条通知都收不到。
-                if (notifAccess && (!listenerAlive ||
-                        freshness == NotifGuard.Freshness.DEAD ||
-                        freshness == NotifGuard.Freshness.NO_INSTANCE)
-                ) {
-                    // 告警单独占一块 error 容器：原来只是几行红字，夹在开关和方向之间很容易被划过去
-                    Surface(
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                        shape = MaterialTheme.shapes.medium,
-                    ) {
-                        Column(
-                            Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(Spacing.inner)
-                        ) {
-                            Text(
-                                "通知监听未生效，消息无法镜像",
-                                style = MaterialTheme.typography.labelLarge
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    when {
-                                        rebindMsg.isNotBlank() -> rebindMsg
-                                        guardFailures > 0 ->
-                                            "后台已自动重试 $guardAttempts 次仍未生效，系统仍在拦截绑定"
-                                        else -> "授权已给，但系统没有真正绑定监听器（后台每 60s 自动重试）"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.weight(1f).padding(end = Spacing.inner)
-                                )
-                                OutlinedButton(
-                                    onClick = {
-                                        rebindMsg = "已请求重绑，等待系统响应…"
-                                        rebindSeq += 1
-                                        NotifListenerService.requestRebind(ctx, "manual")
-                                    },
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        contentColor = MaterialTheme.colorScheme.onErrorContainer
-                                    ),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.onErrorContainer),
-                                ) { Text("重新绑定") }
-                            }
-                            // 手动「重新绑定」等完整观察窗仍失败：直接把系统开关页摆出来，不让用户自己翻设置。
-                            // Android 11+ 优先直达本应用的「通知使用权」详情页（ColorOS 17 实测落在
-                            // 「设备和应用通知 → DualLink」页，开关「授予通知权限」就在首屏）；打不开退回列表页。
-                            if (rebindFailed) {
-                                OutlinedButton(
-                                    onClick = { openNotifListenerDetail(ctx)?.let { LinkHub.log(it) } },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        contentColor = MaterialTheme.colorScheme.onErrorContainer
-                                    ),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.onErrorContainer),
-                                ) { Text("打开通知权限开关（关闭再打开）") }
-                            }
-                            // 连续失败 3 次以上或手动重绑失败：自动重试已经属于碰运气，说明这台 ROM 的策略窗口
-                            // 对后台 bind 是硬拦，给一条确定的系统侧出路，别让用户死等。
-                            if (guardFailures >= 3 || rebindFailed) {
-                                OutlinedButton(
-                                    onClick = { RomGuide.openBestSettings(ctx, guide)?.let { LinkHub.log(it) } },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        contentColor = MaterialTheme.colorScheme.onErrorContainer
-                                    ),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.onErrorContainer),
-                                ) { Text("去放行自启动 / 后台运行") }
-                            }
-                        }
-                    }
-                }
 
                 Text(
                     "同步方向",
