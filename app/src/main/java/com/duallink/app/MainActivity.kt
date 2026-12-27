@@ -142,6 +142,7 @@ import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
+import com.duallink.app.audio.AudioHandover
 import com.duallink.app.diag.CompatReport
 import com.duallink.app.launcher.LauncherIcon
 import com.duallink.app.link.LinkHub
@@ -198,6 +199,7 @@ import com.duallink.app.module.ModuleSettings
 import com.duallink.app.module.builtin.BatteryModule
 import com.duallink.app.module.builtin.FindModule
 import com.duallink.app.ui.BatteryBoardCard
+import com.duallink.app.ui.HomeAudioHandoverBlock
 import com.duallink.app.ui.HomeCard
 import com.duallink.app.ui.HomeLayout
 import com.duallink.app.ui.HomeOrderEditorCard
@@ -315,6 +317,37 @@ class MainActivity : ComponentActivity() {
                             },
                             dismissButton = {
                                 OutlinedButton(onClick = { GuardConfirm.respond(appCtx, currentGuard.id, approve = false) }) {
+                                    Text("拒绝")
+                                }
+                            },
+                        )
+                    }
+                    // 蓝牙耳机流转（2026-12-27）：对端请求把耳机切到本机时，前台直接弹确认；
+                    // 后台 / 锁屏由 AudioHandover 的高优先级通知承载同一确认（应用在前台优先用弹窗）。
+                    val audioReq by AudioHandover.incoming.collectAsState()
+                    val currentAudio = audioReq
+                    if (currentAudio != null) {
+                        AlertDialog(
+                            onDismissRequest = { /* 必须明确允许或拒绝，点外部/返回不关闭；超时自动拒绝 */ },
+                            title = { Text(if (currentAudio.pull) "对端请求拉取蓝牙耳机" else "对端请求接管蓝牙耳机") },
+                            text = {
+                                Text(
+                                    if (currentAudio.pull) {
+                                        "对端请求把本机蓝牙耳机「${currentAudio.name}」（${currentAudio.maskedMac}）拉到对端，是否允许？\n" +
+                                            "允许后本机会断开该耳机，对端尝试连接；拒绝则本机耳机保持原样。"
+                                    } else {
+                                        "对端请求把耳机「${currentAudio.name}」（${currentAudio.maskedMac}）切到本机，是否允许？\n" +
+                                            "允许后对端会断开该耳机，本机尝试连接；拒绝则对端保持原样。"
+                                    }
+                                )
+                            },
+                            confirmButton = {
+                                Button(onClick = { AudioHandover.respond(appCtx, currentAudio.id, allow = true) }) {
+                                    Text("允许")
+                                }
+                            },
+                            dismissButton = {
+                                OutlinedButton(onClick = { AudioHandover.respond(appCtx, currentAudio.id, allow = false) }) {
                                     Text("拒绝")
                                 }
                             },
@@ -1574,6 +1607,10 @@ fun MirrorScreen(
                         )
                     }
                 }
+
+                // 耳机流转（2026-12-27）：按需求放在「控制方向」上方；仅当任一端连着蓝牙耳机时出现
+                // （本机连着 → 切到对端；对端经 /audio/state 上报连着 → 拉到本机）。
+                HomeAudioHandoverBlock()
 
                 Text(
                     "控制方向",

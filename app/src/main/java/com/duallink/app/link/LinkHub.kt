@@ -8,6 +8,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
+import com.duallink.app.audio.AudioHandover
 import com.duallink.app.media.MediaBridge
 import com.duallink.app.media.MediaMirror
 import com.duallink.app.media.MediaWake
@@ -301,6 +302,8 @@ object LinkHub {
             val expectedByUser = s != LinkState.CONNECTED && userStopRequested
             // 敏感操作对端确认：链路断开时立刻让等待中的请求失败，不让界面干等 60s 超时
             GuardConfirm.onLinkStateChanged(s == LinkState.CONNECTED)
+            // 蓝牙耳机流转同理：断链让进行中的流转立刻中止（发起端若已断开耳机则回滚重连）
+            AudioHandover.onLinkStateChanged(s == LinkState.CONNECTED)
             ModuleRegistry.broadcastLinkState(s == LinkState.CONNECTED, expectedByUser)
             // 标记只用一次：它描述的是「这一次断开」。无论这次是不是主动断开，用完即清——
             // 连着清是为了处理「已经断开时又点了一次断开」的残留，否则那枚标记会一直挂着，
@@ -668,6 +671,14 @@ object LinkHub {
         // 敏感操作对端确认（找手机关闭 / 防丢关闭或改设置）：宿主级路由，不受模块启停影响
         Paths.GUARD_REQ to ::routeGuardReq,
         Paths.GUARD_RESP to ::routeGuardResp,
+        // 蓝牙耳机流转（2026-12-27）：同样走宿主静态路由，流程内部自行校验模块启用与开关
+        Paths.AUDIO_HANDOVER_REQ to ::routeAudioHandoverReq,
+        Paths.AUDIO_HANDOVER_PULL to ::routeAudioHandoverPull,
+        Paths.AUDIO_HANDOVER_ACK to ::routeAudioHandoverAck,
+        Paths.AUDIO_HANDOVER_GO to ::routeAudioHandoverGo,
+        Paths.AUDIO_HANDOVER_RESULT to ::routeAudioHandoverResult,
+        // 耳机已连状态同步（2026-12-27）：两端互发本机当前已连的耳机，供主页音乐卡片判断显示方向
+        Paths.AUDIO_STATE to ::routeAudioState,
         // `/clip/text` 已迁出静态表：静态表先于模块层分发，留在这里模块开关就管不到它。
         // 现由 ClipModule 的 legacyPaths 认领（与 #17 /battery 同一套做法）
     )
@@ -694,6 +705,36 @@ object LinkHub {
     /** `/guard/resp`：对端回复了本机发起的确认请求。 */
     private fun routeGuardResp(frame: Frame) {
         GuardConfirm.onResponse(frame.bodyText())
+    }
+
+    /** `/audio/handover/req`：对端请求把耳机切到本机（本机弹确认）。 */
+    private fun routeAudioHandoverReq(frame: Frame) {
+        AudioHandover.onReq(frame.bodyText())
+    }
+
+    /** `/audio/handover/pull`：对端请求把本机连着的耳机拉到它那边（本机作为持有方确认并释放）。 */
+    private fun routeAudioHandoverPull(frame: Frame) {
+        AudioHandover.onPull(frame.bodyText())
+    }
+
+    /** `/audio/handover/ack`：对端回复了本机的耳机流转请求（允许 / 拒绝）。 */
+    private fun routeAudioHandoverAck(frame: Frame) {
+        AudioHandover.onAck(frame.bodyText())
+    }
+
+    /** `/audio/handover/go`：对端已释放耳机，本机可以开始连接。 */
+    private fun routeAudioHandoverGo(frame: Frame) {
+        AudioHandover.onGo(frame.bodyText())
+    }
+
+    /** `/audio/handover/result`：对端回执耳机接管结果。 */
+    private fun routeAudioHandoverResult(frame: Frame) {
+        AudioHandover.onResult(frame.bodyText())
+    }
+
+    /** `/audio/state`：对端同步它当前 A2DP 已连接的耳机列表。 */
+    private fun routeAudioState(frame: Frame) {
+        AudioHandover.onState(frame.bodyText())
     }
 
     /** 原 when 分支 [Paths.NOTIF_POST]；提前 return 只结束本帧处理，语义与原分支一致。 */
