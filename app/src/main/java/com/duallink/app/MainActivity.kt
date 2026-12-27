@@ -159,7 +159,6 @@ import com.duallink.app.model.MediaPreset
 import com.duallink.app.model.MirrorPreset
 import com.duallink.app.model.Role
 import com.duallink.app.model.mediaControlBlock
-import com.duallink.app.model.mediaSwitchesToPreset
 import com.duallink.app.model.switchesToPreset
 import com.duallink.app.prefs.Prefs
 import com.duallink.app.prefs.Prefs.DIRECTION_SOURCE_PEER
@@ -980,7 +979,7 @@ fun MirrorScreen(
                 // 没授权时列表本来就是空的，这时给「去配对」的提示是误导，只在已授权且确实没有设备时说
                 if (granted && devices.isEmpty()) {
                     Text(
-                        "暂无已配对设备，请先在系统蓝牙里配对",
+                        "暂无可用作对端的已配对设备（耳机 / 音响不在列表中），请先在系统蓝牙里配对另一台手机",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1017,7 +1016,7 @@ fun MirrorScreen(
                         val target = selected
                         if (target == null) {
                             LinkHub.log(
-                                if (devices.isEmpty()) "没有已配对设备，请先在系统蓝牙里配对，再点「刷新」"
+                                if (devices.isEmpty()) "没有可用作对端的已配对设备（耳机 / 音响不在列表中），请先与对端手机配对，再点「刷新」"
                                 else "请先在上方列表里选择要连接的对端设备"
                             )
                         } else {
@@ -1132,7 +1131,6 @@ fun MirrorScreen(
         Spacer(Modifier.height(Spacing.gap))
         SectionCard(
             title = "通知镜像",
-            subtitle = "① 总开关",
             icon = rememberVectorPainter(Icons.Filled.Notifications),
             trailing = {
                 Switch(
@@ -1225,7 +1223,7 @@ fun MirrorScreen(
                 }
 
                 Text(
-                    "② 同步方向",
+                    "同步方向",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1256,39 +1254,8 @@ fun MirrorScreen(
                     )
                 }
 
-                // 选到「双向」才展开单方向开关：展开=出现更多控制，收起=配置已简化
-                AnimatedVisibility(
-                    visible = preset == MirrorPreset.BOTH,
-                    enter = fadeIn(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()) +
-                        expandVertically(animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec()),
-                    exit = fadeOut(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()) +
-                        shrinkVertically(animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec()),
-                    label = "mirror-both-switches",
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(Spacing.tight)) {
-                        Text(
-                            "③ 单方向开关",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        SwitchRow("主力机 → 备用机", p2s) {
-                            p2s = it
-                            ctx.primaryToSecondary = it
-                            ctx.directionOverridden = true
-                            preset = switchesToPreset(p2s, s2p)
-                            ctx.mirrorPreset = preset
-                            LinkHub.pushDirectionConfig(ctx)
-                        }
-                        SwitchRow("备用机 → 主力机", s2p) {
-                            s2p = it
-                            ctx.secondaryToPrimary = it
-                            ctx.directionOverridden = true
-                            preset = switchesToPreset(p2s, s2p)
-                            ctx.mirrorPreset = preset
-                            LinkHub.pushDirectionConfig(ctx)
-                        }
-                    }
-                }
+                // 单方向开关（③ 单方向开关 + 主力机→备用机 / 备用机→主力机）已按用户要求删除
+                // （2026-12-27）：与上方「同步方向」分段选择功能重复；预设切换仍走 pushDirectionConfig。
 
                 // 震动反馈开关：只控制本机收通知时震不震，不影响对端发送
                 SwitchRow("收到镜像通知时震动", haptic) {
@@ -1644,48 +1611,36 @@ fun MirrorScreen(
                     )
                 }
 
-                AnimatedVisibility(
-                    visible = mediaPresetState == MediaPreset.BOTH,
-                    enter = fadeIn(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()) +
-                        expandVertically(animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec()),
-                    exit = fadeOut(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()) +
-                        shrinkVertically(animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec()),
-                    label = "media-both-switches",
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(Spacing.tight)) {
-                        SwitchRow("主力机可控制备用机", mP2s) {
-                            mP2s = it
-                            ctx.primaryControlsSecondary = it
-                            ctx.mediaDirectionOverridden = true
-                            mediaPresetState = mediaSwitchesToPreset(mP2s, mS2p)
-                            ctx.mediaPreset = mediaPresetState
-                            LinkHub.pushMediaDirectionConfig(ctx)
-                        }
-                        SwitchRow("备用机可控制主力机", mS2p) {
-                            mS2p = it
-                            ctx.secondaryControlsPrimary = it
-                            ctx.mediaDirectionOverridden = true
-                            mediaPresetState = mediaSwitchesToPreset(mP2s, mS2p)
-                            ctx.mediaPreset = mediaPresetState
-                            LinkHub.pushMediaDirectionConfig(ctx)
-                        }
-                    }
-                }
-
+                // 控制方向一行摘要（2026-12-27 按用户要求）：原「主力机可控制备用机 / 备用机可控制主力机」
+                // 两个开关与上方分段选择重复，已删除；改为一行文字 + 箭头指明当前方向（箭头指向被控方）。
                 Text(
-                    // 旧实现两个分支的文案写反了：允许控制时显示「本机可以被对端控制播放」，
-                    // 不允许时反而显示「本机可以控制对端播放」。现在统一按 mediaBlock 给出真实结论。
-                    when {
-                        !mediaOn -> "已关闭：两端都不能互相控制播放"
-                        mediaBlock == null -> "连接后可控制对端播放"
-                        mediaAllowed -> "本机可以控制对端播放"
-                        mediaBlock == MediaControlBlock.PEER_DISABLED ->
-                            "对端未开启音乐控制，本机暂时不能控制对端播放"
-                        else -> "本机不能控制对端播放（当前控制方向不允许）"
+                    when (mediaPresetState) {
+                        MediaPreset.PRIMARY_CONTROLS_SECONDARY -> "当前方向：主力机 → 备用机"
+                        MediaPreset.SECONDARY_CONTROLS_PRIMARY -> "当前方向：备用机 → 主力机"
+                        MediaPreset.BOTH -> "当前方向：主力机 ↔ 备用机（双向控制）"
+                        MediaPreset.CUSTOM -> "当前方向：自定义（两端暂不互相控制）"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary
                 )
+
+                // 允许控制时不再显示「本机可以控制对端播放」（2026-12-27 按用户要求删除，
+                // 上方方向摘要行已说明当前方向）；仅保留关闭 / 未连接 / 被拦等有信息量的提示。
+                val mediaStatusHint = when {
+                    !mediaOn -> "已关闭：两端都不能互相控制播放"
+                    mediaBlock == null -> "连接后可控制对端播放"
+                    mediaAllowed -> null
+                    mediaBlock == MediaControlBlock.PEER_DISABLED ->
+                        "对端未开启音乐控制，本机暂时不能控制对端播放"
+                    else -> "本机不能控制对端播放（当前控制方向不允许）"
+                }
+                if (mediaStatusHint != null) {
+                    Text(
+                        mediaStatusHint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
                 // 总开关是「本机意愿」，故意不跟对端同步 —— 但不一致时命令会被静默拒收，
                 // 必须在界面上说清楚，否则用户只会觉得「点了没反应」。
                 if (linkState == LinkState.CONNECTED && peerMediaOn != mediaOn) {
@@ -3089,11 +3044,19 @@ private fun mediaStatusLabel(s: MediaState): String = when {
 private fun bondedDevices(adapter: android.bluetooth.BluetoothAdapter?): List<BluetoothDevice> {
     val a = adapter ?: return emptyList()
     return try {
-        a.bondedDevices?.sortedBy { it.safeName() } ?: emptyList()
+        // 「连接」卡只列可作对端的设备（手机 / 平板等）：过滤掉蓝牙音频类（耳机 / 音响），
+        // 判据与 AudioBridge.bondedAudioDevices 一致（BluetoothClass 大类 AUDIO_VIDEO = 0x400）；
+        // 音频设备在「模块 → 耳机流转」里管理，混进连接候选只会让人选错。
+        a.bondedDevices?.filterNot { isBtAudioClass(it) }?.sortedBy { it.safeName() } ?: emptyList()
     } catch (e: SecurityException) {
         emptyList()
     }
 }
+
+/** 蓝牙音频类设备（耳机 / 音响等）：BluetoothClass 大类 AUDIO_VIDEO（0x400）；读不到按非音频处理。 */
+@Suppress("MissingPermission")
+private fun isBtAudioClass(dev: BluetoothDevice): Boolean =
+    runCatching { dev.bluetoothClass?.majorDeviceClass }.getOrNull() == 0x00000400
 
 /** API 33+ 才有 POST_NOTIFICATIONS 运行时权限；低版本默认有。 */
 private fun postNotificationsGranted(ctx: android.content.Context): Boolean =

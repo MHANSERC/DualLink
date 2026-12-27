@@ -2904,3 +2904,34 @@ Android 13 及以上，直接装安装包（侧载）的应用开启「通知使
   - `AudioHandoverCodec` 新增 `State/encodeState/parseState`（非法 MAC 项跳过、去重、最多 8 项、名字清理换行/分隔符；缺 items 或非字符串返回 null，空列表合法）；
   - `AudioHandover` 新增 `peerEarphones: StateFlow<List<PeerEarphone>>`、`stateReceiver`（A2DP/HFP 终态广播触发重发）、`registerStateWatch/unregisterStateWatch`、`pushLocalAudioState`（指纹去重 + 代理未就绪时延后重试 `scheduleStatePush`）、`onLinkUp/onLinkStateChanged`（连上即同步、断链清空并撤监听）、`onPolicyChanged`（开关开→注册并同步；关→撤监听、清对端状态并通知对端清空）、`onState`（收到非 reply 帧时回一份 reply 帧，防两端互发循环）。
 - 单测：`AudioHandoverCodecTest` 新增 state 3 例（往返/reply、空列表与畸形与非法项跳过、超上限与分隔符清理）→ app 202 例 / core-proto 101 例全过；`assembleDebug` / `assembleRelease` 通过；release 1,858,779 B、sha256 `b3b8ea22…ae84`（versionCode 15 同签名），已 `install -r -d` 覆盖安装两台。真机效果由用户测试。
+
+
+## 未发布（全局优化：音乐控制卡片删除两个单向开关，改为方向一行摘要，2026-12-27）
+
+- 按用户要求「主力机可控制备用机 / 备用机可控制主力机 两个开关与上方控制方向分段选择功能重复，删掉，并加一行字用箭头表示当前方向」：
+  - `MainActivity.kt` 删除 `mediaPresetState == BOTH` 时展开两个 `SwitchRow` 的 `AnimatedVisibility` 块（连带 `mediaSwitchesToPreset` import）；上方「控制方向」分段选择（主力控备用 / 备用控主力 / 双向）仍保留，切换仍走 `pushMediaDirectionConfig` 同步对端。
+  - 原位置新增一行方向摘要 `Text`（bodySmall / primary）：`当前方向：主力机 → 备用机`、`当前方向：备用机 → 主力机`、`当前方向：主力机 ↔ 备用机（双向控制）`、`当前方向：自定义（两端暂不互相控制）`（箭头指向被控方；CUSTOM 仅在存量对端下发两开关全关时出现）。
+  - 行为未改：`mP2s / mS2p` 仍在分段选择 `onSelect` 与 1200ms 轮询中刷新，`mediaControlBlock`、`pushMediaDirectionConfig` 等逻辑未动。
+- 构建：`:app:testDebugUnitTest`（app 202 例全过）+ `assembleDebug` + `assembleRelease` BUILD SUCCESSFUL；release 1,858,779 B、sha256 `0138b25e7e4aa77af868e178d29548d1584eab7e79a845fe75405ecc1cf1cf81`（versionCode 15 同签名），已 `install -r -d` 覆盖在线设备 2edfbb59（Redmi / ColorOS）；9e1d07a6（Xiaomi）当前离线待连接后补装。真机 UI 由用户自测。
+
+
+### 补充（2026-12-27 23:16）：音乐控制卡片删除「本机可以控制对端播放」提示行
+
+- 用户反馈：方向摘要行已能看出控制方向，正常允许控制时的「本机可以控制对端播放」多余，删除。
+- `MainActivity.kt`：原无条件 `Text` 改为 `mediaStatusHint`（`mediaAllowed -> null`）+ `if (mediaStatusHint != null)` 条件渲染；仍保留「已关闭：两端都不能互相控制播放」「连接后可控制对端播放」「对端未开启音乐控制，本机暂时不能控制对端播放」「本机不能控制对端播放（当前控制方向不允许）」等异常/未连接提示。
+- 构建 `:app:testDebugUnitTest assembleDebug assembleRelease` BUILD SUCCESSFUL；release 1,858,779 B、sha256 `e6322ca254980964e3c01c9984f6d4cddd1d3741a29ef97dfbc5b523aa010cdb`（versionCode 15 同签名），已 `install -r -d` 覆盖 2edfbb59。真机 UI 由用户自测。
+
+
+### 补充（2026-12-27 23:24）：通知镜像卡片整理（删序号与单方向开关）
+
+- 按用户要求（同音乐控制卡片整理）：「通知镜像」卡片 `SectionCard` 去掉 `subtitle = "① 总开关"`；「② 同步方向」改为「同步方向」；删除「③ 单方向开关」小节与「主力机 → 备用机 / 备用机 → 主力机」两个 `SwitchRow`（与上方分段选择功能重复）。
+- 保留：「同步方向」三段选择（主力 / 备用 / 双向）与 `pushDirectionConfig` 同步、方向来源提示、当前方向状态行、震动 / 头像角标开关、消息同步应用白名单；角色切换时的两开关翻转逻辑（`switchesToPreset`）未动。
+- 构建 `:app:testDebugUnitTest assembleDebug assembleRelease` BUILD SUCCESSFUL；release 1,858,779 B、sha256 `10bd29c12ed601449f51a0d4d5389e46345ec77cfa18f4ea160954867ceb2bd6`（versionCode 15 同签名），已 `install -r -d` 覆盖 2edfbb59。真机 UI 由用户自测。
+
+
+### 补充（2026-12-27 23:28）：「连接」卡设备列表过滤蓝牙音频类（耳机 / 音响）
+
+- 按用户要求：主页「连接」卡片的已配对设备列表不再显示耳机 / 音响等音频设备。
+- `MainActivity.kt`：`bondedDevices()` 对 `adapter.bondedDevices` 加 `filterNot { isBtAudioClass(it) }`（新增 `isBtAudioClass`：`BluetoothClass.majorDeviceClass == 0x400`，与 `AudioBridge.bondedAudioDevices` 同判据；读不到 class 按非音频处理）；空列表提示与「连接」日志文案同步改为「暂无可用作对端的已配对设备（耳机 / 音响不在列表中），请先在系统蓝牙里配对另一台手机」。
+- 未改：`AudioBridge.bondedAudioDevices`（耳机流转列表）、`OnboardingScreen.bondedDevices`（引导页配对列表仍为全量，待用户确认是否同步过滤）。
+- 构建 `:app:testDebugUnitTest assembleDebug assembleRelease` BUILD SUCCESSFUL；release 1,858,779 B、sha256 `b68ca7d2ae525515047d3c6000cad146d371da055c8ecdd70a7f0f52b3b7ae1c`（versionCode 15 同签名），已 `install -r -d` 覆盖 2edfbb59。真机 UI 由用户自测。
