@@ -2799,3 +2799,33 @@ Android 13 及以上，直接装安装包（侧载）的应用开启「通知使
   - `MainActivity.kt`：本机列表非空时在权限提示下方加「唤醒权限设置指引（按本机 ROM）」入口，点击弹 AlertDialog 显示该 ROM 的步骤 +「打开设置页」「关闭」。
   - 说明：非小米 ROM 的私有开关（后台弹出界面 / 关联启动 / 锁屏显示等）App 读不到状态，无法像 MIUI 那样做自动检测与失败回执；命中与否取决于该 ROM 是否遵从 AOSP 标准路径（唤醒锁 + SAW + FSI）。已实测：HyperOS 4.0、ColorOS 17；项目既有结论其余 ROM（OriginOS / Flyme / MagicOS / One UI / myui / 红魔 / 努比亚）仍无真机回报，需外部测试后用同样方法补私有 op 适配。
   - 真机核验：ColorOS 备机弹窗标题「唤醒权限指引 · OPPO / 一加 / realme（ColorOS）」、HyperOS 主力机「唤醒权限指引 · 小米 HyperOS / MIUI」，步骤与 ROM 对应；tests + assembleDebug + assembleRelease BUILD SUCCESSFUL，release 重装两台。
+## v1.2-beta1（versionCode 15，2026-12-27）
+
+在 v1.1-RC4 基础上新增「唤醒对端音乐软件」（含熄屏唤醒与跨 ROM 权限指引）与「历史消息会话左滑删除」。协议仍为 V3 帧 + hello v5，签名不变，可从 v1.1-RC4 直接覆盖升级。
+
+### 相对 v1.1-RC4 的变化
+
+- **唤醒对端音乐软件**（音乐控制卡片，音量条下方）：对端没开音乐 App 时没有 MediaSession，PLAY 无处可发；两端各自设置「本机允许被对端唤醒」的音乐软件列表（最多 8 个，首次添加弹「允许 DualLink 打开软件？」确认框），经 `/media/wake` 单向同步给对端画按钮（一行三个、只显示软件名）；对端按自己的列表校验 `/media/launch{pkg}` 并回 `/media/launch/ack`，未安装 / 未授权 / 超时 / 断链均有明确文案。
+- **熄屏 / 锁屏唤醒（三层兜底）**：普通 `startActivity` 熄屏只把任务切到锁屏后、屏幕不亮；改为 全屏通知（`WakeAlert`，`USE_FULL_SCREEN_INTENT`，8s 自动消失）+ `FULL_WAKE_LOCK|ACQUIRE_CAUSES_WAKEUP` 亮屏 + 有悬浮窗豁免时直接拉起。HyperOS 4.0 / ColorOS 17 熄屏均验证可亮屏并拉起目标应用。
+- **权限与失败回执**：`OverlayAccess` 反射读 MIUIOP 10021（后台弹出界面）/ 10020（锁屏显示）；后台或锁屏缺权限时回执明确失败原因（不再误报成功）；卡片按状态显示「显示在其他应用的上层」「全屏通知」「后台弹出界面 / 锁屏显示」提示 + 去开启（授权后自动消失）。
+- **其它 ROM 指引**：`RomGuide.wakeGuide` 按 11 种 ROM 给出唤醒权限步骤 + 设置页跳转候选；主页新增「唤醒权限设置指引（按本机 ROM）」弹窗。
+- **历史消息会话左滑删除**：二级页会话卡片支持左滑删除（只删本机内存历史，不撤镜像通知、不通知对端）。
+- `README.md` 当前版本同步为 `1.2-beta1`（versionCode 15）。
+
+### 版本
+
+- `versionCode 14 → 15`，`versionName "1.1-RC4" → "1.2-beta1"`。
+- 协议仍为 V3 帧 + hello v5；新增三条业务路径 `/media/wake`、`/media/launch`、`/media/launch/ack`（唤醒功能需两端均为本版）。
+- 签名证书不变（release，SHA-256 `c5c18b1e…dcac`），可直接覆盖 v1.1-RC4；Manifest 新增 `USE_FULL_SCREEN_INTENT`、`WAKE_LOCK`（无新增第三方依赖）。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :core-proto:test :app:assembleRelease`：BUILD SUCCESSFUL（core-proto 101 例、app 186 例全过）。
+- 双机真机（9e1d07a6 Xiaomi 17 Max / HyperOS 4.0 ↔ 2edfbb59 Redmi Note 12 Turbo / ColorOS 17）：各自多选应用、对端按钮逐项唤醒、未安装 / 权限缺失回执、列表即时同步、后台 / 熄屏 / 锁屏三层兜底、ROM 权限指引弹窗均已验证。
+- 包体：`DualLink_1.2-beta1.apk` 1,842,355 字节，sha256 `5cde0802…9480`，versionCode 15 / versionName 1.2-beta1，签名证书 `c5c18b1e…dcac`。
+
+### 已知限制
+
+- 安全锁屏无法被第三方 App 绕过：熄屏 / 锁屏唤醒后屏幕亮起，解锁即见目标应用（目标应用不支持锁屏上层显示）。
+- 其它 ROM（OriginOS / Flyme / MagicOS / One UI / myui / 红魔 / 努比亚）无实机验证，走标准三层兜底 + ROM 权限指引，待外部回报。
+- 其余历史遗留 / 未点测项以《DualLink-待办清单-2026-12-10.md》为准。
