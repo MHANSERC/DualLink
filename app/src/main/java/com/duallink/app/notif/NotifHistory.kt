@@ -247,4 +247,18 @@ object NotifHistory {
                 .thenByDescending { it.entries.size }
                 .thenBy { it.key }
         )
+
+    /**
+     * 从历史表里删掉一个会话（就地修改 [history]），返回是否真的删掉了。
+     *
+     * 历史消息二级页左滑删除走这里（[NotifRenderer.removeSession] 在历史锁内调用，同时清元信息、刷版本号）：
+     * - 只删本机内存里的这一段会话历史，不碰通知栏里的镜像通知，也不通知对端 / 不动对账账本；
+     * - 键为空白、或会话本来就不存在（已删过 / 已被 LRU 淘汰）时返回 false 且不动表，
+     *   调用方据此不刷新界面、不重复计数；
+     * - 同一会话之后再来新消息，会重新建一段只含新消息的历史。
+     */
+    fun removeSession(history: MutableMap<String, MutableList<Entry>>, key: String): Boolean {
+        if (key.isBlank()) return false
+        return history.remove(key) != null
+    }
 }

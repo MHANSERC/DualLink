@@ -15,6 +15,11 @@
         android:usesPermissionFlags="neverForLocation" />
     <!-- API 33+ 发通知需要运行时权限（镜像渲染用） -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 熄屏 / 锁屏时唤醒对端音乐软件：全屏通知（Full-screen intent）让系统亮屏并把目标应用显示在锁屏上层。
+         Android 14+ 起属于特殊应用权限（非通话 / 闹钟类应用默认不授予，需用户在「全屏通知」设置里允许）。 -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- 熄屏唤醒的亮屏兜底：FULL_WAKE_LOCK|ACQUIRE_CAUSES_WAKEUP 点亮屏幕（普通权限，ColorOS 实测 FSI 不亮屏时靠它） -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- 保活：connectedDevice 前台服务（方案 §7.1） -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />

@@ -2727,3 +2727,75 @@ Android 13 及以上，直接装安装包（侧载）的应用开启「通知使
 - 这是可选权限：未授权时验证码复制仍可通过通知动作 / 兜底提示点击复制，「剪贴板同步」仍走原来的三段兜底；授权后 ColorOS 等系统后台自动写入与透明页补写可直接通过。
 - 验证：`JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :core-proto:test :app:assembleDebug` BUILD SUCCESSFUL；`OnboardingFlowTest` 更新为 6 步顺序/步号/进度，新增「后台可见判据」「返回自动前进_后台可见」「起始步骤_后台可见可选」3 例，app 166 例全过。
 - release 包重装两台真机，待用户验证首次引导第 5 步展示与跳转、设置页卡片状态刷新与入口。
+
+## 未发布（历史消息二级页：会话卡片支持左滑删除，2026-12-27）
+
+### 改动
+
+- `notif/NotifHistory.kt`：新增纯逻辑 `removeSession(history, key)`——从历史表里就地删掉一个会话并返回是否真的删掉；键为空 / 空白、会话不存在（已删过 / 已被 LRU 淘汰）返回 `false` 且不动表。
+- `notif/NotifRenderer.kt`：新增 `removeSession(session)`——在历史锁内删掉该会话的历史条目与展示元信息，并自增 `historyVersion`（主页「历史消息」卡片与二级页随之刷新）；会话不存在 / 键为空白时返回 `false`、不刷版本号。只动本机内存，不撤通知栏镜像、不动对端 / 对账账本；同一会话之后再来新消息，由 `historyOf` 的 `getOrPut` 重新建一段从新消息开始的历史。
+- `ui/NotifHistoryScreen.kt`：二级页会话卡片外包一层 Material3 `SwipeToDismissBox`（`rememberSwipeToDismissBoxState` + 仅开启 `EndToStart` 方向，`enableDismissFromStartToEnd = false`），左滑露出 `errorContainer` 红底 + 删除图标「删除」（`SwipeDeleteBackground`，与卡片同圆角）；滑过阈值松手、落定到 `EndToStart` 后由 `onDismiss` 调 `NotifRenderer.removeSession` 删除该会话，日志只记条数不记标题正文；列表头提示补「左滑删除」，`NotifHistoryContent` 增加 `onDeleteSession` 参数、预览同步补参；KDoc 去掉「只读、不提供删除」旧描述。
+- `NotifHistoryTest`：新增 5 例——删除只删目标会话其余保留、不存在 / 空键 / 空白键返回 `false` 不改表、重复删除第二次返回 `false`、删掉最后一个会话后快照为空且空表删除安全、删除后同会话再来新消息从新消息重新累积。
+
+### 说明
+
+- 删除只作用于本机内存里的历史（历史本来就只存内存、重启应用或进程被回收即清空）：不撤通知栏里正在显示的镜像通知，也不通知对端；对端之后再来该会话的新消息会重新出现为新会话。
+- 会话历史详情页（`MirrorHistoryActivity`）仍只读；本次只在二级页（会话列表）做整段会话的左滑删除，未做逐条消息删除。
+- 验证：`JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :core-proto:test :app:assembleDebug` BUILD SUCCESSFUL（app 171 例全过，`NotifHistoryTest` 31 例）；`assembleRelease` 成功（1,809,515 B，sha256 `04f0dc12…7b89`，versionCode 仍 14），已 `install -r` 覆盖两台真机（保留数据）。真机左滑手势与删除效果待验证（测试时备用机 2edfbb59 历史为空）。
+
+## 未发布（音乐控制：新增「唤醒对端音乐软件」，2026-12-27）
+
+对端没打开音乐 App 时没有活跃 MediaSession，`/media/cmd` 的 PLAY 无处可发（卡片只能显示「没有正在播放的音乐」）。本次在音乐控制卡片新增「唤醒对端音乐软件」：一键让对端把指定的音乐软件拉到前台，等它建立会话后现有播放 / 暂停 / 音量控件即可正常使用；不需要任何新权限（前台服务进程从后台 `startActivity` 在 ColorOS 17 / HyperOS 4.0 真机探针均通过）。设计于 12-27 下午按用户要求改为**两端各自设置自己的「可被对端唤醒」应用列表**（单向同步给对端画按钮、各端最多 8 个，互不影响、不合并）。
+
+- `core-proto/Paths.kt`：新增 `/media/wake`（同步本端可被对端唤醒的应用列表）、`/media/launch`（请求对端启动某个可唤醒应用）、`/media/launch/ack`（回执）。
+- `core-proto/MediaPayload.kt`：新增 `MediaWakeApp`（pkg / app）、`MediaWakeList`（apps + ts；列表压成 `\n` 分隔、pkg 与 app 之间 `\u0001` 的字符串字段，单帧上限 16 条防异常报文，ts 仅诊断不参与合并；坏行跳过而非整帧报错，重名保留先出现的）、`MediaLaunchReq`（id / pkg / ts）、`MediaLaunchAck`（id / ok / reason）。
+- `model/MediaWakePolicy.kt`（新文件）：纯逻辑策略——`isValidWakePkg` 包名校验；`sanitizeWakeApps` 对端列表清洗（非法包名丢弃、按包名去重、展示名去控制字符并截断、上限 8 个）；`mediaWakeRejectReason(requestPkg, allowedPkgs, peerAllowed)` 请求放行判定（顺序 NOT_AUTHORIZED > BAD_PKG > NO_TARGET > NOT_IN_LIST——先看 `peerMayControlMe` 授权，再校验包名合法、本机列表非空、且请求包名在本机列表里——对端不能借这个帧启动任意应用）。
+- `media/MediaWake.kt`（新文件）：本机启动器——`getLaunchIntentForPackage` + `startActivity(NEW_TASK)` 启动指定包，`resolveLabel` 解析本地应用名（解析不到退回同步来的展示名 / 包名）；结果分 Ok / NotInstalled / Failed。
+- `prefs/Prefs.kt`：新增 `mediaWakeApps`（`List<MediaWakeApp>`，本机设置、本机所有，持久化为 `\n` + `\u0001` 字符串；展示名可空，包名为空才丢）；对端发来的列表不写入此项。
+- `link/LinkHub.kt`：新增 `peerWakeApps` 内存态（对端同步来的列表，清洗后保存，断链即清空）；路由 `/media/wake`（清洗后覆盖、列表不变不刷）、`/media/launch`（`peerMayControlMe` + 本机列表校验，回 ack；成功后 1.2s / 2.5s 各 `MediaBridge.refresh()` + 强制补推一次状态，等对端音乐软件建会话）、`/media/launch/ack`（只认在途 id，文案取发送时记录的 `wakePendingLabel`）；`sendMediaWake(ctx, pkg)` 走与 `sendMediaCmd` 相同的权限闸（已连接 + 本机开关 + 方向 + 对端总开关）+ 包名合法性校验，5s 无回执提示超时；`pushMediaWakeConfig` 在握手完成与本机改列表后同步（空列表也发，让对端清掉按钮）；`wakeStatus` / `wakeStatusTone` 供卡片显示结果；断链时作废在途请求并清空 `peerWakeApps`。
+- `MainActivity.kt`：音乐控制卡片新增唤醒区块——「本机允许被对端唤醒」行（本机列表展示 + 设置 / 修改按钮）、按对端列表逐应用画「唤醒对端「X」」按钮（与播放控件同一套 `mediaAllowed` 闸，名字优先用本机解析的同包名应用名，解析不到退回同步名 / 包名）、无列表 / 未连接时的引导文案、结果状态行按语气着色；`MediaWakePickerDialog` 改为多选（搜索应用名 / 包名 + Checkbox + 「已选 N/8」计数 + 选满提示，勾选即保存并经 `pushMediaWakeConfig` 同步，点「完成」关闭），含浅 / 深色 @Preview；复用 `NotifWhitelistScreen.kt` 的 `loadLaunchableApps` / `AppEntry`（改为 internal）。
+- 测试：`MediaWakeTest` 15 例（包名合法 / 空值 / 超长边界 / 非法字符；未授权 / 非法包名 / 空列表 / 不在列表 / 放行；列表清洗去非法 / 去重 / 截断 / 控制字符 / 空输入）；`MediaPayloadTest` 新增 9 例（新帧往返、缺字段默认值、trim、嵌套 JSON 拒绝、ack 缺 ok 默认失败、坏行跳过、重复包名保留首个、单帧上限截断）。
+
+### 说明
+
+- 两端**各自设置自己的列表**：本机列表 = 「对端可以唤醒本机哪些应用」，经 `/media/wake` 单向同步给对端画按钮；对端点按钮只带包名请求，本机按**自己**的列表校验后才启动。旧版「共享单一目标 + `(ts, pkg)` 收敛」方案已废弃，协议字段随之从 `pkg/app/ts` 改为 `apps/ts`，**两端需同装新包**。
+- 唤醒只负责把 App 拉到前台（等价于点桌面图标），不自动播放；音乐软件建立 MediaSession 后对端会收到新的 `/media/state`，再用现有播放键控制。后续可选：唤醒后等会话出现自动补发 PLAY。
+- 安全：`/media/launch` 与 `/media/cmd` 同一套授权闸，且只允许启动本机自己列表里的包；协议帧仍走 V3 加密 + 认证。
+- 验证（改为「各自设置列表」后）：`JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :core-proto:test :app:assembleDebug` BUILD SUCCESSFUL（core-proto 101 例、app 186 例全过，`MediaWakeTest` 15 例）。旧单目标版（12-27 15:47–16:00）曾双机真机实测通过（唤醒成功 / 未安装提示 / 清除设置 / 搜索过滤），但协议与 UI 均已改为各自列表，**两端已同装新构建包（16:07 以 release 签名覆盖安装两台并拉起主页），待真机手测**：多选上限 8、对端列表逐项按钮唤醒成功 / 未安装失败回执、列表修改即时同步、断链后重连握手重发、两端列表不同互不影响；本版尚未上真机。
+- 12-27 16:13 UI 调整（按用户反馈）：唤醒按钮移到音量调整下方；对端应用按钮改紧凑样式——一行三个（`chunked(3)` + 等宽 `weight(1f)`、不足三个补空位）、按钮上只显示软件名（超长省略）；`Prefs` 新增 `mediaWakeConsentOk`（本机布尔、默认 false）——第一次添加唤醒软件时弹「允许 DualLink 打开软件？」确认框（说明只限勾选应用、取消勾选即收回授权），点「允许」才写入并同步、取消不写，之后再添加不再弹；取消勾选不需要确认。
+- 验证（16:13）：`testDebugUnitTest + core-proto:test + assembleDebug + assembleRelease` BUILD SUCCESSFUL（core-proto 101 / app 186），release 1,825,899 B sha256 `8f24ae0a…` 已 `install -r` 覆盖两台并 `force-stop` 后重启主页。
+### 已知限制与权限（12-27 16:17 实测，目标机 DualLink 在后台时）
+
+- 被唤醒的目标机 DualLink 若处在**后台**，`startActivity` 会被系统静默拦截（不抛异常，DualLink 仍回执「✅ 已唤醒」但应用没起来），需目标机授予系统权限：
+  - **显示在其他应用的上层**（`SYSTEM_ALERT_WINDOW`）：Android 后台启动（BAL）门槛；HyperOS 4.0 缺它报 `ActivityTaskManager: Background activity launch blocked! ... BAL_BLOCK`（ColorOS 17 已授权时正常）。
+  - **后台弹出界面**（小米/HyperOS 专有，`MIUIOP(10021)`）：缺它时即便 BAL 放行，仍被 `MIUILOG- Permission Denied Activity` + `Abort background activity starts from <uid>` 拦截。
+- 实测对照（`9e1d07a6` 小米 17 Max / HyperOS 4.0，`appops set` 后从 `2edfbb59` 点唤醒）：仅 10021 allow → `BAL_BLOCK`；仅 SAW allow → `BAL_ALLOW_SAW_PERMISSION` 后仍 MIUI 拒；两者都 allow → 网易云直接置前台，链路成功。
+- 已通过 `appops set com.duallink.app SYSTEM_ALERT_WINDOW allow` 与 `appops set com.duallink.app 10021 allow` 给 `9e1d07a6` 放行；权限引导与失败回执已补进代码（见下条）。
+- 12-27 16:24 权限引导 + 后台被拦时返回失败回执（两条都做进代码）：
+  - `rom/OverlayAccess.kt`：新增 `backgroundStartAllowed(ctx)`——反射 `AppOpsManager.checkOpNoThrow(int,int,String)` 读 MIUIOP 10021 状态（字符串 `MIUIOP(10021)` 不能被 `strOpToOp` 解析，实测 `appops get … 'MIUIOP(10021)'` 报 Unknown operation string）；true=允许 / false=拒绝 / null=读不到或非小米系。
+  - `link/LinkHub.kt`：`routeMediaLaunch` 在授权与列表校验通过后、`MediaWake.launch` 之前做后台启动预检：`isAppVisible()` 用 `ActivityManager.getMyMemoryState` 的 importance，只有 FOREGROUND(100) / VISIBLE(200) 算可见（注意 FOREGROUND_SERVICE=125 数值比 VISIBLE=200 小，不能写 `<= VISIBLE`，第一版踩过这个坑）；不可见时——① 无「显示在其他应用的上层」→ 回执失败「本机 DualLink 在后台且未开启「显示在其他应用的上层」，已被系统拦截」；② 小米系 `backgroundStartAllowed == false` → 回执失败「本机未允许「后台弹出界面」，已被 HyperOS 拦截」；③ 状态读不到（null）记日志后仍尝试。状态读不到时按「可见」处理，不误拦。
+  - `MainActivity.kt`：唤醒设置行下方按状态显示权限提示 +「去开启」：`!overlayOk` 红字提示「显示在其他应用的上层」（`OverlayAccess.openSettings`）；小米系且 `miuiBgOk != true`（轮询里 `backgroundStartAllowed` 刷新）提示「后台弹出界面」（`OverlayAccess.backgroundStartIntent`）；已授权后提示自动消失。
+  - 真机验证（9e1d07a6 主力机后台 + 2edfbb59 点按钮，`uiautomator dump` 定位 + `input tap`）：仅撤销悬浮窗 → 备机显示「❌ 唤醒失败：本机 DualLink 在后台且未开启「显示在其他应用的上层」，已被系统拦截」，主力机未起应用；仅撤销 10021（悬浮窗保留）→「❌ 唤醒失败：本机未允许「后台弹出界面」，已被 HyperOS 拦截」；两项都放行 → 网易云置前台成功。界面提示：10021 被拒时出现提示行，改 allow 后一个轮询周期内消失（反射读取在 HyperOS 4.0 可用）；权限恢复后两台停在 DualLink 主页（主力机）。
+  - 构建：`testDebugUnitTest + core-proto:test + assembleDebug + assembleRelease` BUILD SUCCESSFUL（core-proto 101 / app 186），release 已重装两台并 force-stop 重启。
+- 12-27 16:31 熄屏 / 锁屏唤醒补全（全屏通知 + 「锁屏显示」权限 + 失败回执）：
+  - 实测现象（9e1d07a6 熄屏、SAW + 10021 都已开）：`startActivity` 被 `MIUILOG- Permission Denied Activity KeyguardLocked` + `Abort background activity starts` 拦下；放开 `MIUIOP(10020)`（锁屏显示）后任务能切到锁屏后面，但屏幕仍 `mWakefulness=Dozing`（用户看不到）。
+  - `AndroidManifest.xml`：新增 `USE_FULL_SCREEN_INTENT` 权限（HyperOS 4.0 实测默认 `granted=true`）。
+  - `media/WakeAlert.kt`（新文件）：熄屏唤醒专用高重要性无声渠道 `wake_screen_fsi` + 全屏通知（`setFullScreenIntent` 指向目标应用 LAUNCHER 意图，`CATEGORY_ALARM`，8 秒超时自动消失）；`canUseFullScreen`（Android 14+ `canUseFullScreenIntent()`）与 `settingsIntent`（「全屏通知」设置页，解析不到退回应用详情）。
+  - `media/MediaWake.kt`：抽出 `launchIntent(ctx, pkg)`（LAUNCHER 意图 + NEW_TASK）供普通启动与全屏通知共用。
+  - `rom/OverlayAccess.kt`：抽出 `miuiOpAllowed(ctx, op)`（反射 `checkOpNoThrow(int,int,String)`），`backgroundStartAllowed` 改为 `miuiOpAllowed(ctx, 10021)`；补 10020 =「锁屏显示」用途说明。
+  - `link/LinkHub.kt`：`routeMediaLaunch` 授权 / 列表校验后先判「熄屏或锁屏」（`!PowerManager.isInteractive || KeyguardManager.isKeyguardLocked`）：小米系 `miuiOpAllowed(10020) == false` → 回执失败「本机未允许「锁屏显示」，锁屏时无法唤醒」；未安装 →「本机未安装该应用」；否则发全屏通知，成功回 ok（日志「🌙 已用全屏通知唤醒「X」（熄屏/锁屏）」+ 1.5s / 3s 补推媒体状态）；`WakeAlert.launch` 失败 → 回执「本机熄屏且未开启「全屏通知」权限，无法亮屏唤醒」。非熄屏 / 锁屏才走原来的 BAL 预检 + `startActivity`。
+  - `MainActivity.kt`：权限提示块新增「全屏通知」提示（`!fsiOk` 红字 + 去开启 → `WakeAlert.settingsIntent`）；小米系提示合并为「后台弹出界面与锁屏显示」（`miuiBgOk != true || miuiLockOk != true`）；`fsiOk` / `miuiLockOk` 随轮询刷新。
+  - 真机验证（9e1d07a6 熄屏 + 2edfbb59 点按钮）：熄屏 → 日志「🌙 已用全屏通知唤醒…」，`mWakefulness` 从 `Dozing` 变 `Awake`，`mFocusedApp` 为网易云（锁屏盖在上层，解锁后即网易云——网易云本身不支持锁屏上层显示，无法绕过安全锁屏）；仅撤 10020 → 备机显示「❌ 唤醒失败：本机未允许「锁屏显示」，锁屏时无法唤醒」，恢复 allow 后正常。
+  - 构建：`testDebugUnitTest + core-proto:test + assembleDebug + assembleRelease` BUILD SUCCESSFUL，release 重装两台。
+- 12-27 16:42 熄屏唤醒覆盖所有 ROM（三层兜底 + ColorOS 实测）：
+  - 现象（2edfbb59 ColorOS 17 熄屏实测）：FSI 通知已发（渠道 `mImportance=4`，但 Oplus 日志 `importance=3 / notification_type=others`）、`USE_FULL_SCREEN_INTENT` appops 也已 allow，系统仍不触发亮屏（`mWakefulness` 仍 `Asleep`）；换带默认提示音的渠道（`wake_screen_fsi_v2`）后仍然不亮——确认 ColorOS 不走 FSI 亮屏，不是「无声渠道」的问题。
+  - `AndroidManifest.xml`：新增 `WAKE_LOCK`（普通权限）。
+  - `media/WakeAlert.kt`：渠道改为 `wake_screen_fsi_v2`（保留默认提示音）；新增 `wakeUpScreen(ctx)`——`FULL_WAKE_LOCK | ACQUIRE_CAUSES_WAKEUP | ON_AFTER_RELEASE` 持 4 秒请求亮屏（AOSP PowerManagerService 仍支持，ColorOS 靠它亮屏）。
+  - `link/LinkHub.kt` 熄屏 / 锁屏分支改为三层兜底：① `WakeAlert.wakeUpScreen` 亮屏；② `WakeAlert.launch` 全屏通知；③ 持有「显示在其他应用的上层」豁免时才直接 `startActivity` 把目标应用放到锁屏下层（无悬浮窗时不信任 `startActivity` 的结果，避免被 BAL 静默拦下还回成功）。成功条件 `fsi || canDirectStart`；失败回执「本机熄屏且未开启「全屏通知」权限，无法拉起应用（已尝试亮屏）」；日志区分「🌙 已用全屏通知唤醒…」与「🌙 已亮屏并拉起…（FSI 不可用，走悬浮窗豁免）」。
+  - 真机验证：ColorOS 17（2edfbb59）熄屏 → `Asleep→Awake`、`mFocusedApp=com.netease.cloudmusic`（锁屏盖在上层，解锁即网易云）；HyperOS 4.0（9e1d07a6）熄屏 → 仍 `🌙 已用全屏通知唤醒…`、Awake、netease focused；HyperOS 撤销 `USE_FULL_SCREEN_INTENT` 后 → 降级日志「🌙 已亮屏并拉起…（FSI 不可用，走悬浮窗豁免）」，Awake、netease focused；10020 缺失回执仍生效。
+  - 构建：`testDebugUnitTest + core-proto:test + assembleDebug + assembleRelease` BUILD SUCCESSFUL；release 重装两台；测后恢复主力机 `USE_FULL_SCREEN_INTENT=allow`。ColorOS 上 `USE_FULL_SCREEN_INTENT` 保持 allow、ColorOS 的「显示在其他应用的上层」原本已 allow。
+- 12-27 16:45 其它 ROM 的唤醒权限指引（RomGuide 接入）：
+  - `rom/RomGuide.kt`：新增 `wakeGuide(ctx)`——复用已有的 ROM 识别（11 种：HyperOS / ColorOS / HarmonyOS / MagicOS / OriginOS / Flyme / One UI / myui / RedMagic / MyOS / AOSP），按 ROM 给出唤醒要开的开关步骤；跳转候选依次为（小米系先 `OverlayAccess.backgroundStartIntent`）→ 悬浮窗页 → 全屏通知页 → 该 ROM 原有候选设置页 → 应用详情 / 电池优化页，`openBestSettings` 逐个 try/catch，不假设私有开关一定存在（文案带「如有」）。
+  - `MainActivity.kt`：本机列表非空时在权限提示下方加「唤醒权限设置指引（按本机 ROM）」入口，点击弹 AlertDialog 显示该 ROM 的步骤 +「打开设置页」「关闭」。
+  - 说明：非小米 ROM 的私有开关（后台弹出界面 / 关联启动 / 锁屏显示等）App 读不到状态，无法像 MIUI 那样做自动检测与失败回执；命中与否取决于该 ROM 是否遵从 AOSP 标准路径（唤醒锁 + SAW + FSI）。已实测：HyperOS 4.0、ColorOS 17；项目既有结论其余 ROM（OriginOS / Flyme / MagicOS / One UI / myui / 红魔 / 努比亚）仍无真机回报，需外部测试后用同样方法补私有 op 适配。
+  - 真机核验：ColorOS 备机弹窗标题「唤醒权限指引 · OPPO / 一加 / realme（ColorOS）」、HyperOS 主力机「唤醒权限指引 · 小米 HyperOS / MIUI」，步骤与 ROM 对应；tests + assembleDebug + assembleRelease BUILD SUCCESSFUL，release 重装两台。

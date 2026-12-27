@@ -273,15 +273,17 @@ private fun AppIcon(pkg: String) {
     }
 }
 
-private data class AppEntry(val pkg: String, val label: String)
+internal data class AppEntry(val pkg: String, val label: String)
 
 /**
  * 列出本机可启动应用（去重到包级，排除本应用自身）。
  *
  * queryIntentActivities 在 targetSdk >= 30 上受包可见性限制：AndroidManifest 里必须有
  * `<intent><action MAIN /><category LAUNCHER /></intent>` 的 `<queries>` 声明，否则返回空。
+ *
+ * 除「消息同步应用」页外，「唤醒对端音乐软件」的应用选择弹窗也复用这份列表（2026-12-27）。
  */
-private fun loadLaunchableApps(ctx: Context): List<AppEntry> {
+internal fun loadLaunchableApps(ctx: Context): List<AppEntry> {
     val pm = ctx.packageManager
     val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
     val resolved = runCatching { pm.queryIntentActivities(intent, 0) }.getOrDefault(emptyList())

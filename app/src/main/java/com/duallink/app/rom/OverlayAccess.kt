@@ -1,10 +1,12 @@
 package com.duallink.app.rom
 
+import android.app.AppOpsManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.Process
 import android.provider.Settings
 import java.util.Locale
 
@@ -131,4 +133,33 @@ object OverlayAccess {
     /** 说明页与通知统一用这一句描述小米系 ROM 的额外要求。 */
     fun romHint(): String =
         "HyperOS/MIUI 还要再允许一次「后台弹出界面」（应用信息 → 权限管理），否则自动弹页补写会被系统拦下。"
+
+    /**
+     * 读任意 MIUI 私有 appop 是否放行：true = 允许，false = 拒绝，null = 读不到 / 非小米系。
+     *
+     * 为什么用反射：MIUI 私有 op 没有 AOSP 符号名（appops 打印成 `MIUIOP(100xx)`），字符串
+     * `MIUIOP(10021)` 也过不了 `AppOpsManager.strOpToOp`（实测 `appops get … 'MIUIOP(10021)'`
+     * 报 Unknown operation string），只能试隐藏的 `checkOpNoThrow(int, int, String)`；
+     * 被 hidden-API 策略拦住或 ROM 改了实现时返回 null，调用方按「未知」处理。
+     *
+     * 已用到的 op：`10021` =「后台弹出界面」；`10020` =「锁屏显示」（缺它时锁屏启动被
+     * `MIUILOG- Permission Denied Activity KeyguardLocked` 拦下，实测 16:26）。
+     */
+    fun miuiOpAllowed(ctx: Context, op: Int): Boolean? {
+        if (!isMiuiFamily()) return null
+        return runCatching {
+            val aom = ctx.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+            val m = AppOpsManager::class.java.getMethod(
+                "checkOpNoThrow",
+                Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType,
+                String::class.java,
+            )
+            val mode = m.invoke(aom, op, Process.myUid(), ctx.packageName) as Int
+            mode == AppOpsManager.MODE_ALLOWED
+        }.getOrNull()
+    }
+
+    /** 小米系「后台弹出界面」（MIUIOP 10021）是否放行；true/false，读不到或非小米返回 null。 */
+    fun backgroundStartAllowed(ctx: Context): Boolean? = miuiOpAllowed(ctx, 10021)
 }

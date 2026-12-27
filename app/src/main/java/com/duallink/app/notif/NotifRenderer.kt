@@ -238,6 +238,24 @@ object NotifRenderer {
     }
 
     /**
+     * 删除某个会话的全部历史（历史消息二级页左滑删除）。
+     *
+     * 只动本机内存：该会话的历史条目与展示元信息一并清掉，并自增 [historyVersion] 让主页
+     * 「历史消息」卡片与二级页刷新。不撤通知栏里正在显示的镜像通知，也不通知对端 / 不动对账账本。
+     * 返回是否真的删掉了：会话不存在（已删过 / 已被 LRU 淘汰）或键为空白时返回 false，不刷版本号。
+     *
+     * 同一会话之后再来新消息时，[historyOf] 的 getOrPut 会重新建一段空历史，从新消息开始累积。
+     */
+    fun removeSession(session: String): Boolean {
+        synchronized(history) {
+            if (!NotifHistory.removeSession(history, session)) return false
+            metas.remove(session)
+            historyVersion++
+            return true
+        }
+    }
+
+    /**
      * 记录一帧消息并返回该会话最近的存储历史（时间升序，最多 [NotifHistory.MAX_STORE] 条）。
      *
      * 合并细节全部收在纯逻辑 [NotifHistory.merge]：整段 InboxStyle 快照只追加新增行，

@@ -2,6 +2,7 @@ package com.duallink.app.notif
 
 import com.duallink.proto.NotifPayload
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -13,7 +14,8 @@ import org.junit.Test
  * 1. 标题归一化（未读角标剥离、普通括号不误伤、多次连续剥离）；
  * 2. 会话键（同 id 换标题分桶 / 同会话角标变化仍同桶 / 同名不同 id 不合并 / 空标题兜底）；
  * 3. 正文拆行（多行 + 单行、纯数字丢弃、帧内去重、空内容退回标题）；
- * 4. 历史合并（整段快照不重复、单条重复只刷新时间、倒序快照、乱序补发重排、条数上限）。
+ * 4. 历史合并（整段快照不重复、单条重复只刷新时间、倒序快照、乱序补发重排、条数上限）；
+ * 5. 历史消息页会话快照（排序、兜底、图标/头像）与左滑删除（只删目标会话、空键/不存在/重复删除、删后重建）。
  */
 class NotifHistoryTest {
 
@@ -351,5 +353,71 @@ class NotifHistoryTest {
         assertTrue(
             NotifHistory.sessionsOf(mapOf("com.a|1|张三" to emptyList())).isEmpty()
         )
+    }
+
+    // ------------------------------------------------------------ 左滑删除会话（2026-12-27）
+
+    private fun mutableHistory(
+        vararg pairs: Pair<String, List<NotifHistory.Entry>>,
+    ): MutableMap<String, MutableList<NotifHistory.Entry>> {
+        val out = LinkedHashMap<String, MutableList<NotifHistory.Entry>>()
+        for ((k, v) in pairs) out[k] = v.toMutableList()
+        return out
+    }
+
+    @Test
+    fun 删除会话_只删目标会话其余会话与内容保留() {
+        val history = mutableHistory(
+            "com.tencent.mobileqq|张三" to listOf(NotifHistory.Entry("在吗", 100L)),
+            "com.tencent.mm|项目群" to listOf(
+                NotifHistory.Entry("收到", 200L),
+                NotifHistory.Entry("马上到", 300L),
+            ),
+        )
+        assertTrue(NotifHistory.removeSession(history, "com.tencent.mobileqq|张三"))
+        assertEquals(listOf("com.tencent.mm|项目群"), history.keys.toList())
+        val out = NotifHistory.sessionsOf(history)
+        assertEquals(1, out.size)
+        assertEquals("com.tencent.mm|项目群", out[0].key)
+        assertEquals(listOf("收到", "马上到"), out[0].entries.map { it.text })
+    }
+
+    @Test
+    fun 删除不存在的会话或空键_返回false且不改表() {
+        val history = mutableHistory("com.a|张三" to listOf(NotifHistory.Entry("hi", 1L)))
+        assertFalse(NotifHistory.removeSession(history, "com.a|不存在"))
+        assertFalse(NotifHistory.removeSession(history, ""))
+        assertFalse(NotifHistory.removeSession(history, "   "))
+        assertEquals(listOf("com.a|张三"), history.keys.toList())
+        assertEquals(listOf("hi"), history["com.a|张三"]?.map { it.text })
+    }
+
+    @Test
+    fun 重复删除同一会话_第二次返回false() {
+        val history = mutableHistory("com.a|张三" to listOf(NotifHistory.Entry("hi", 1L)))
+        assertTrue(NotifHistory.removeSession(history, "com.a|张三"))
+        assertFalse(NotifHistory.removeSession(history, "com.a|张三"))
+        assertTrue(history.isEmpty())
+    }
+
+    @Test
+    fun 删掉最后一个会话后快照为空_空表上删除安全返回false() {
+        val history = mutableHistory("com.a|张三" to listOf(NotifHistory.Entry("hi", 1L)))
+        assertTrue(NotifHistory.removeSession(history, "com.a|张三"))
+        assertTrue(NotifHistory.sessionsOf(history).isEmpty())
+        assertFalse(NotifHistory.removeSession(history, "com.a|张三"))
+        // 空历史表上删除任何键都安全返回 false，不抛异常
+        assertFalse(NotifHistory.removeSession(linkedMapOf(), "com.a|张三"))
+    }
+
+    @Test
+    fun 删除后同一会话再来新消息_从新消息重新累积() {
+        val history = mutableHistory("com.a|张三" to listOf(NotifHistory.Entry("旧消息", 100L)))
+        assertTrue(NotifHistory.removeSession(history, "com.a|张三"))
+        // 模拟 NotifRenderer.historyOf：getOrPut 新建空列表再按原 merge 规则合并
+        val fresh = history.getOrPut("com.a|张三") { mutableListOf() }
+        val merged = NotifHistory.merge(fresh, listOf("新消息"), 500L)
+        assertEquals(listOf("新消息"), merged.map { it.text })
+        assertEquals(500L, merged[0].ts)
     }
 }

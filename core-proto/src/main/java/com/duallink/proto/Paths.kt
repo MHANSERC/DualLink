@@ -44,6 +44,13 @@ object Paths {
     const val MEDIA_STATE = "/media/state"  // 本机当前播放状态（给对端画 mini player）
     const val MEDIA_DIR = "/media/dir"      // 音乐控制方向配置（和 /notif/dir 同构）
 
+    // 唤醒对端音乐软件（2026-12-27）：对端没开音乐 App 时没有 MediaSession，PLAY 无处可发。
+    // 每台手机各自设置「本机允许被对端唤醒的音乐软件」列表，经 /media/wake 单向同步给对端画按钮；
+    // 本机点按钮发 /media/launch{pkg}，对端只允许启动它自己列表里的包，并回 /media/launch/ack。
+    const val MEDIA_WAKE = "/media/wake"             // 同步「可被对端唤醒」的应用列表
+    const val MEDIA_LAUNCH = "/media/launch"         // 请求对端启动某个可唤醒应用
+    const val MEDIA_LAUNCH_ACK = "/media/launch/ack" // 对端对唤醒请求的回执
+
     const val FIND_RING = "/find/ring"
     const val FIND_STOP = "/find/stop"
 

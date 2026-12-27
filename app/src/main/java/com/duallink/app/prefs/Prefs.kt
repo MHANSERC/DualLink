@@ -71,6 +71,14 @@ object Prefs {
     // 音乐控制方向的来源（K-04）：同 K_DIRECTION_SOURCE，只用于界面提示。
     private const val K_MEDIA_DIRECTION_SOURCE = "media_direction_source"
 
+    // 唤醒对端音乐软件（2026-12-27）：本机允许被对端唤醒的音乐软件列表（pkg + 展示名）。
+    // 每台手机各自设置自己的列表，只把列表单向同步给对端用于显示按钮；对端不能改本机列表。
+    // 存成一个字符串：条目之间 `\n`、包名与展示名之间 `\u0001`（顺序即按钮顺序）。
+    private const val K_MEDIA_WAKE_APPS = "media_wake_apps"
+
+    // 首次添加唤醒软件时是否已确认过「允许 DualLink 打开软件」（2026-12-27）：只弹一次，之后不再打扰。
+    private const val K_MEDIA_WAKE_CONSENT_OK = "media_wake_consent_ok"
+
     /** 方向配置来自本机手动设置。 */
     const val DIRECTION_SOURCE_LOCAL = "local"
 
@@ -181,6 +189,41 @@ object Prefs {
         get() = sp(this).getString(K_MEDIA_DIRECTION_SOURCE, DIRECTION_SOURCE_LOCAL)
             ?: DIRECTION_SOURCE_LOCAL
         set(v) = sp(this).edit().putString(K_MEDIA_DIRECTION_SOURCE, v).apply()
+
+    // ---- 唤醒对端音乐软件（2026-12-27）----
+
+    /**
+     * 本机允许被对端唤醒的音乐软件列表（pkg + 展示名，顺序即按钮顺序）；空列表 = 未设置。
+     *
+     * 本机设置、本机所有：只经 `/media/wake` 单向同步给对端画按钮，对端发来的列表不会写到这里。
+     */
+    var Context.mediaWakeApps: List<com.duallink.proto.MediaWakeApp>
+        get() {
+            val raw = sp(this).getString(K_MEDIA_WAKE_APPS, "") ?: ""
+            if (raw.isEmpty()) return emptyList()
+            return raw.split('\n').mapNotNull { line ->
+                val i = line.indexOf('\u0001')
+                if (i <= 0) return@mapNotNull null
+                val pkg = line.substring(0, i).trim()
+                // 展示名允许为空（解析不到应用名时只显示包名），包名为空才丢
+                if (pkg.isEmpty()) null
+                else com.duallink.proto.MediaWakeApp(pkg, line.substring(i + 1).trim())
+            }
+        }
+        set(v) = sp(this).edit().putString(
+            K_MEDIA_WAKE_APPS,
+            v.joinToString("\n") { "${it.pkg}\u0001${it.app}" }
+        ).apply()
+
+    /**
+     * 是否已在第一次添加唤醒软件时确认过「允许 DualLink 打开软件」（2026-12-27）。
+     *
+     * 为 false 时，用户首次勾选某个应用要先弹出确认，同意后才写入 [mediaWakeApps]；
+     * 取消勾选不需要确认（收回授权随时可以）。本机偏好，不同步给对端。
+     */
+    var Context.mediaWakeConsentOk: Boolean
+        get() = sp(this).getBoolean(K_MEDIA_WAKE_CONSENT_OK, false)
+        set(v) = sp(this).edit().putBoolean(K_MEDIA_WAKE_CONSENT_OK, v).apply()
 
     // ---- 自动重连（开机自启 / 服务重启后自动恢复链路）----
 

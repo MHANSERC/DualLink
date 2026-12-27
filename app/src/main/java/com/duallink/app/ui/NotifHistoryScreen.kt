@@ -2,6 +2,7 @@ package com.duallink.app.ui
 
 import android.content.res.Configuration
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,12 +24,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.Card
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -132,7 +137,9 @@ private fun NotifHistoryCardContent(
  * - 点某个会话直接复用「点击镜像通知」的同一套入口（[NotifRenderer.historyIntent] →
  *   [com.duallink.app.notif.MirrorHistoryActivity]）：同样的会话历史页、同样的独立任务与返回行为；
  * - 数据仍读 [NotifRenderer.sessions] 同一份内存历史，新消息到达时列表实时刷新；
- * - 只读、不提供删除（与通知侧撤下/对账逻辑同口径）；空状态与页头写明仅保存在本机内存。
+ * - 会话卡片支持左滑删除（[NotifRenderer.removeSession]）：只清本机内存里的这段会话历史，
+ *   不撤通知栏里的镜像通知、也不通知对端；同一会话之后再来新消息会重新建一段历史；
+ * - 空状态与页头写明仅保存在本机内存。
  */
 @Composable
 fun NotifHistoryScreen(onBack: () -> Unit) {
@@ -156,6 +163,13 @@ fun NotifHistoryScreen(onBack: () -> Unit) {
             }.exceptionOrNull()
             if (err != null) LinkHub.log("无法打开会话历史页：${err.message}")
         },
+        onDeleteSession = { session ->
+            // 左滑删除：只删本机内存里的这段历史（不撤通知栏镜像、不动对端）；
+            // 日志只记条数，不记会话标题与正文，避免把聊天内容写进日志面板
+            if (NotifRenderer.removeSession(session.key)) {
+                LinkHub.log("🗑 已删除历史会话（${session.entries.size} 条消息）")
+            }
+        },
     )
 }
 
@@ -165,6 +179,7 @@ private fun NotifHistoryContent(
     sessions: List<NotifHistory.Session>,
     onBack: () -> Unit,
     onOpenSession: (NotifHistory.Session) -> Unit,
+    onDeleteSession: (NotifHistory.Session) -> Unit,
 ) {
     val total = sessions.sumOf { it.entries.size }
 
@@ -218,7 +233,7 @@ private fun NotifHistoryContent(
             }
         } else {
             Text(
-                "共 ${sessions.size} 个会话 · $total 条消息，点会话查看全部",
+                "共 ${sessions.size} 个会话 · $total 条消息，点会话查看全部 · 左滑删除",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -230,7 +245,11 @@ private fun NotifHistoryContent(
                 contentPadding = PaddingValues(bottom = 16.dp),
             ) {
                 items(sessions, key = { it.key }) { session ->
-                    SessionCard(session = session, onOpen = { onOpenSession(session) })
+                    SwipeToDeleteSession(
+                        session = session,
+                        onOpen = { onOpenSession(session) },
+                        onDelete = { onDeleteSession(session) },
+                    )
                 }
             }
         }
@@ -302,6 +321,66 @@ private fun SessionCard(
                 contentDescription = "查看会话历史",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+/**
+ * 可左滑删除的会话卡片：按住卡片从右往左滑，露出红底「删除」；滑过阈值松手即删除该会话的历史。
+ *
+ * - 只允许从右往左滑（EndToStart）：起始→结束方向关闭，避免和二级页左侧边缘的返回手势打架；
+ * - 删除回调走 Material3 1.5 的 `onDismiss`（不再用已废弃的 confirmValueChange 否决写法）：
+ *   滑到阈值松手、动画落定到 EndToStart 后触发一次，由上层调 [NotifRenderer.removeSession] 把该会话
+ *   从列表里移除；会话不存在时删除接口返回 false，重复触发也无害；
+ * - 卡片本身仍是原来的 [SessionCard]（点击进会话历史页），滑动手势只接管水平拖拽。
+ */
+@Composable
+private fun SwipeToDeleteSession(
+    session: NotifHistory.Session,
+    onOpen: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val state = rememberSwipeToDismissBoxState()
+    SwipeToDismissBox(
+        state = state,
+        backgroundContent = { SwipeDeleteBackground() },
+        modifier = Modifier.fillMaxWidth(),
+        enableDismissFromStartToEnd = false,
+        enableDismissFromEndToStart = true,
+        onDismiss = { value ->
+            if (value == SwipeToDismissBoxValue.EndToStart) onDelete()
+        },
+    ) {
+        SessionCard(session = session, onOpen = onOpen)
+    }
+}
+
+/** 左滑露出的删除底：与卡片同圆角的 errorContainer 红底 + 靠右的删除图标与「删除」文字。 */
+@Composable
+private fun SwipeDeleteBackground() {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .clip(MaterialTheme.shapes.medium)
+            .background(MaterialTheme.colorScheme.errorContainer),
+        contentAlignment = Alignment.CenterEnd,
+    ) {
+        Row(
+            modifier = Modifier.padding(end = 18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                Icons.Filled.Delete,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.size(20.dp),
+            )
+            Text(
+                "删除",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onErrorContainer,
             )
         }
     }
@@ -384,7 +463,7 @@ private fun previewSessions(): List<NotifHistory.Session> = listOf(
 @Composable
 private fun NotifHistoryScreenPreview() {
     DualLinkTheme(dynamicColor = false) {
-        NotifHistoryContent(sessions = previewSessions(), onBack = {}, onOpenSession = {})
+        NotifHistoryContent(sessions = previewSessions(), onBack = {}, onOpenSession = {}, onDeleteSession = {})
     }
 }
 
@@ -392,7 +471,7 @@ private fun NotifHistoryScreenPreview() {
 @Composable
 private fun NotifHistoryScreenEmptyPreview() {
     DualLinkTheme(dynamicColor = false) {
-        NotifHistoryContent(sessions = emptyList(), onBack = {}, onOpenSession = {})
+        NotifHistoryContent(sessions = emptyList(), onBack = {}, onOpenSession = {}, onDeleteSession = {})
     }
 }
 

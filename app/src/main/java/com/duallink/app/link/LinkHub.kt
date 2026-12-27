@@ -1,17 +1,27 @@
 package com.duallink.app.link
 
+import android.app.ActivityManager
+import android.app.KeyguardManager
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
 import com.duallink.app.media.MediaBridge
 import com.duallink.app.media.MediaMirror
+import com.duallink.app.media.MediaWake
+import com.duallink.app.media.WakeAlert
+import com.duallink.app.model.MEDIA_LAUNCH_ID_MAX
+import com.duallink.app.model.MEDIA_LAUNCH_REASON_MAX
 import com.duallink.app.model.Role
 import com.duallink.app.model.canControlPeerMedia
+import com.duallink.app.model.isValidWakePkg
 import com.duallink.app.model.mayControlPeer
 import com.duallink.app.model.mediaSwitchesToPreset
+import com.duallink.app.model.mediaWakeRejectReason
 import com.duallink.app.model.peerMayControlMe
+import com.duallink.app.model.sanitizeWakeApps
 import com.duallink.app.model.shouldSendNotification
 import com.duallink.app.model.switchesToPreset
 import com.duallink.app.module.CapabilityGateway
@@ -27,6 +37,7 @@ import com.duallink.app.prefs.Prefs.DIRECTION_SOURCE_PEER
 import com.duallink.app.prefs.Prefs.mediaDirectionSource
 import com.duallink.app.prefs.Prefs.mediaEnabled
 import com.duallink.app.prefs.Prefs.mediaPreset
+import com.duallink.app.prefs.Prefs.mediaWakeApps
 import com.duallink.app.prefs.Prefs.mirrorEnabled
 import com.duallink.app.prefs.Prefs.notifWhitelist
 import com.duallink.app.prefs.Prefs.notifWhitelistEnabled
@@ -43,6 +54,7 @@ import com.duallink.app.prefs.Prefs.primaryToSecondary
 import com.duallink.app.prefs.Prefs.role
 import com.duallink.app.prefs.Prefs.secondaryControlsPrimary
 import com.duallink.app.prefs.Prefs.secondaryToPrimary
+import com.duallink.app.rom.OverlayAccess
 import com.duallink.app.security.IdentityKeyStore
 import com.duallink.proto.Frame
 import com.duallink.proto.HandshakeCrypto
@@ -50,7 +62,11 @@ import com.duallink.proto.IdentityKeys
 import com.duallink.proto.JsonFlat
 import com.duallink.proto.MediaAction
 import com.duallink.proto.MediaCmd
+import com.duallink.proto.MediaLaunchAck
+import com.duallink.proto.MediaLaunchReq
 import com.duallink.proto.MediaState
+import com.duallink.proto.MediaWakeApp
+import com.duallink.proto.MediaWakeList
 import com.duallink.proto.NotifPayload
 import com.duallink.proto.Paths
 import com.duallink.proto.SessionNonce
@@ -59,6 +75,7 @@ import java.text.SimpleDateFormat
 import java.util.Base64
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import java.util.zip.CRC32
 
 /**
@@ -78,6 +95,9 @@ object LinkHub {
 
     /** 对账表上限：只留最近这么多条，超出的丢最旧（对账是「尽力补齐」，不是账本）。 */
     private const val SYNC_MAX = 200
+
+    /** 唤醒回执超时（毫秒）：超时后提示对端未响应，不让「正在唤醒…」一直挂着。 */
+    private const val WAKE_ACK_TIMEOUT_MS = 5000L
 
     @Volatile
     private var appCtx: Context? = null
@@ -164,6 +184,40 @@ object LinkHub {
 
     private val mediaHandler = Handler(Looper.getMainLooper())
 
+    // ---- 唤醒对端音乐软件（2026-12-27）----
+    // 语义：每台手机**各自**在 Prefs 里设置「本机允许被对端唤醒的音乐软件」列表，
+    // 只把列表经 /media/wake 单向同步给对端、画成对端卡片上的按钮；对端点按钮时
+    // 发 /media/launch{pkg}，收到的一端再按**自己**的列表校验后才启动。
+    // 这里放：对端同步来的列表（供主页画按钮）+ 本次唤醒请求的瞬时状态。
+
+    /** 正在等待回执的唤醒请求 id；空串 = 没有在途请求。 */
+    @Volatile
+    var wakePendingId: String = ""
+        private set
+
+    /** 在途唤醒请求的目标展示名（回执 / 超时文案用）；无在途请求时为空串。 */
+    @Volatile
+    private var wakePendingLabel: String = ""
+
+    /**
+     * 对端经 `/media/wake` 同步来的「对端允许被唤醒的音乐软件」列表（已清洗）：
+     * 本机音乐控制卡片据此给对端逐个画「唤醒对端「X」」按钮。
+     * 仅内存态：断链即清空，重连后握手完成时对端会重发。
+     */
+    @Volatile
+    var peerWakeApps: List<MediaWakeApp> = emptyList()
+        private set
+
+    /** 最近一次唤醒的结果文案（给主页音乐控制卡片显示）；空串 = 还没有发起过。 */
+    @Volatile
+    var wakeStatus: String = ""
+        private set
+
+    /** 最近一次唤醒结果的语气：0 = 进行中 / 中性，1 = 成功，-1 = 失败（UI 据此选颜色）。 */
+    @Volatile
+    var wakeStatusTone: Int = 0
+        private set
+
     /** 本机稳定 ID（方案 §5.6.5：SHA-256(ANDROID_ID)[0..16]），用于传输角色协商。 */
     var deviceId: String = ""
         private set
@@ -229,6 +283,14 @@ object LinkHub {
         if (s != LinkState.CONNECTED && prev == LinkState.CONNECTED) {
             peerMedia = MediaState()
             appCtx?.let { MediaMirror.clear(it) }
+            // 唤醒对端音乐软件：断链时在途请求不会有回执了，直接作废并给出明确结论；
+            // 对端列表也一起清空（重连后握手完成会重发，免得按钮停留在过期列表上）
+            peerWakeApps = emptyList()
+            if (wakePendingId.isNotEmpty()) {
+                wakePendingId = ""
+                wakePendingLabel = ""
+                setWakeStatus("链路已断开，唤醒请求未收到回执", -1)
+            }
         }
         // 模块化 P-0/#17：链路状态变化要能被模块感知（例如电量看板连上后主动上报一次），
         // 但宿主不认识任何具体模块，只按 LinkEventAwareModule 接口广播。
@@ -570,6 +632,8 @@ object LinkHub {
         // 否则对端要等到「换歌/暂停」才会收到第一帧。
         MediaBridge.invalidate()
         onLocalMediaChanged(MediaBridge.snapshot(ctx))
+        // 可被唤醒的音乐软件列表也在握手后互发一次（各端各自设置，对端收不到就画不出按钮）。
+        pushMediaWakeConfig(ctx)
 
         // 握手完成 = 链路刚从「断」变「通」，断连窗口里攒下的通知与消除要在这一刻对账补发。
         // 放在媒体补推之后：媒体状态是「当前值」，早发晚发都能自愈；通知是「期间发生过的事件集」，
@@ -596,6 +660,9 @@ object LinkHub {
         Paths.MEDIA_CMD to ::routeMediaCmd,
         Paths.MEDIA_STATE to ::routeMediaState,
         Paths.MEDIA_DIR to ::routeMediaDir,
+        Paths.MEDIA_WAKE to ::routeMediaWake,
+        Paths.MEDIA_LAUNCH to ::routeMediaLaunch,
+        Paths.MEDIA_LAUNCH_ACK to ::routeMediaLaunchAck,
         Paths.SYNC_REQ to ::routeSyncReq,
         Paths.SYNC_DATA to ::routeSyncData,
         // 敏感操作对端确认（找手机关闭 / 防丢关闭或改设置）：宿主级路由，不受模块启停影响
@@ -788,6 +855,226 @@ object LinkHub {
         // 方向或对端开关可能刚变：允许则补推一次本机状态，不允许则撤掉镜像与旧状态
         refreshMediaAccess()
     }
+
+    // ---------------------------------------------------------------- 唤醒对端音乐软件（2026-12-27）
+
+    /**
+     * `/media/wake`：对端同步来的「对端允许被唤醒的音乐软件」列表。
+     *
+     * 列表只用于本机卡片画按钮，清洗后存到 [peerWakeApps]；对端不能借此改本机列表。
+     * 协议里也带了 ts（仅诊断用），列表不做新旧合并——对端发来的就是它当前的配置，收到即覆盖。
+     */
+    private fun routeMediaWake(frame: Frame) {
+        val list = runCatching { MediaWakeList.fromJson(frame.bodyText()) }.getOrElse {
+            log("对端唤醒列表解析失败：${it.message}")
+            return
+        }
+        val apps = sanitizeWakeApps(list.apps)
+        if (apps == peerWakeApps) return
+        peerWakeApps = apps
+        log(
+            if (apps.isEmpty()) "← 对端可被唤醒的应用列表已清空"
+            else "← 对端可被唤醒的应用列表已更新：${wakeListLabel(apps)}"
+        )
+    }
+
+    /**
+     * `/media/launch`：对端请求本机把「它按钮对应的那个应用」拉到前台。
+     *
+     * 授权链与 `/media/cmd` 完全一致（[peerMayControlMe]），并且**只允许启动本机自己列表里的包**
+     * （[mediaWakeRejectReason]：对端不能借这个帧启动任意应用）；结果经 `/media/launch/ack` 回执。
+     */
+    private fun routeMediaLaunch(frame: Frame) {
+        val ctx = appCtx ?: return
+        val req = runCatching { MediaLaunchReq.fromJson(frame.bodyText()) }.getOrElse {
+            log("唤醒请求解析失败：${it.message}")
+            return
+        }
+        val id = req.id.trim().take(MEDIA_LAUNCH_ID_MAX)
+        if (id.isEmpty()) {
+            log("唤醒请求缺少 id，已忽略")
+            return
+        }
+        val mine = ctx.mediaWakeApps
+        val peerAllowed = peerMayControlMe(
+            ctx.role, ctx.mediaEnabled,
+            ctx.primaryControlsSecondary, ctx.secondaryControlsPrimary
+        )
+        val reject = mediaWakeRejectReason(req.pkg, mine.map { it.pkg }, peerAllowed)
+        if (reject != null) {
+            log("拒绝对端唤醒请求：${reject.reason}")
+            sendWakeAck(id, false, reject.reason)
+            return
+        }
+        val pkg = req.pkg.trim()
+        val fallbackApp = mine.firstOrNull { it.pkg == pkg }?.app.orEmpty()
+
+        // ---- 熄屏 / 锁屏分支（2026-12-27 实测）----
+        // 普通 startActivity 在熄屏时就算被 ROM 放行，也只是把任务切到锁屏后面、屏幕不会亮
+        // （实测 mWakefulness 仍 Dozing，用户什么都看不到）；改发全屏通知，由系统亮屏并在
+        // 锁屏上层拉起目标应用（与闹钟 / 来电同通道）。放在 BAL 预检之前：FSI 由系统发起，
+        // 不依赖「显示在其他应用的上层」。
+        val power = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val keyguard = ctx.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        val screenOffOrLocked = power?.isInteractive == false || keyguard?.isKeyguardLocked == true
+        if (screenOffOrLocked) {
+            // 小米系「锁屏显示」（MIUIOP 10020）：缺它系统直接以 KeyguardLocked 拦掉
+            if (OverlayAccess.isMiuiFamily() && OverlayAccess.miuiOpAllowed(ctx, 10020) == false) {
+                val why = "本机未允许「锁屏显示」，锁屏时无法唤醒"
+                log("✗ $why")
+                sendWakeAck(id, false, why)
+                return
+            }
+            val target = MediaWake.launchIntent(ctx, pkg)
+            if (target == null) {
+                log("对端请求唤醒 $pkg，但本机未安装或不可启动")
+                sendWakeAck(id, false, "本机未安装该应用")
+                return
+            }
+            val label = MediaWake.resolveLabel(ctx, pkg, fallbackApp).ifEmpty { pkg }
+            // 多层兜底覆盖各 ROM（2026-12-27 实测）：
+            //   ① 唤醒锁 ACQUIRE_CAUSES_WAKEUP 点亮屏幕——ColorOS 17 实测 FSI 不亮屏，靠它亮；
+            //   ② 全屏通知——HyperOS 4.0 实测由系统亮屏并在锁屏上层拉起目标应用；
+            //   ③ 直接 startActivity——屏幕亮起后把目标应用放到锁屏下层，解锁即见。
+            //      锁屏时进程算后台，startActivity 会被 BAL 静默拦下（不抛异常），所以只有持有
+            //      「显示在其他应用的上层」豁免时才把它计入成功；小米系 10020 上面已校验过。
+            WakeAlert.wakeUpScreen(ctx)
+            val fsi = WakeAlert.launch(ctx, target, label)
+            val canDirectStart = OverlayAccess.isGranted(ctx)
+            if (canDirectStart) runCatching { ctx.startActivity(target) }
+            if (fsi || canDirectStart) {
+                log(
+                    if (fsi) "🌙 已用全屏通知唤醒「$label」（熄屏/锁屏）"
+                    else "🌙 已亮屏并拉起「$label」（熄屏/锁屏，FSI 不可用，走悬浮窗豁免）"
+                )
+                sendWakeAck(id, true, "")
+                mediaHandler.postDelayed({
+                    MediaBridge.refresh()
+                    refreshMediaState()
+                }, 1500)
+                mediaHandler.postDelayed({
+                    MediaBridge.refresh()
+                    refreshMediaState()
+                }, 3000)
+            } else {
+                val why = "本机熄屏且未开启「全屏通知」权限，无法拉起应用（已尝试亮屏）"
+                log("✗ $why")
+                sendWakeAck(id, false, why)
+            }
+            return
+        }
+
+        // ---- 后台启动限制预检（2026-12-27 实测，见 CHANGES「已知限制与权限」）----
+        // 本机 DualLink 没有可见界面时，系统会用 BAL 把 startActivity 静默拦下（**不抛异常**），
+        // 若照常回执 ok 会让对端误以为唤醒成功；这里先按已知的两道门判一次，被拦就回明确原因。
+        //   ① 所有 ROM：需要「显示在其他应用的上层」（SYSTEM_ALERT_WINDOW）——Android BAL 门槛；
+        //   ② 小米 / HyperOS：还需要 MIUI 私有的「后台弹出界面」（MIUIOP 10021）。
+        if (!isAppVisible()) {
+            if (!OverlayAccess.isGranted(ctx)) {
+                val why = "本机 DualLink 在后台且未开启「显示在其他应用的上层」，已被系统拦截"
+                log("✗ $why")
+                sendWakeAck(id, false, why)
+                return
+            }
+            when (OverlayAccess.backgroundStartAllowed(ctx)) {
+                false -> {
+                    val why = "本机未允许「后台弹出界面」，已被 HyperOS 拦截"
+                    log("✗ $why")
+                    sendWakeAck(id, false, why)
+                    return
+                }
+                null -> if (OverlayAccess.isMiuiFamily()) {
+                    log("（小米系「后台弹出界面」状态读不到，仍尝试唤醒；若未放行会被系统静默拦截）")
+                }
+                true -> Unit
+            }
+        }
+        when (val r = MediaWake.launch(ctx, pkg)) {
+            is MediaWake.LaunchResult.Ok -> {
+                log("🔔 已按对端请求唤醒「${MediaWake.resolveLabel(ctx, pkg, fallbackApp)}」")
+                sendWakeAck(id, true, "")
+                // 等音乐软件把 MediaSession 建起来再补推一次状态：MediaBridge 的会话监听通常会自动推，
+                // 但有的播放器建会话比 Activity 起来晚 1~2 秒，这里两次兜底（refresh 重新挑会话 + 强制重推）。
+                mediaHandler.postDelayed({
+                    MediaBridge.refresh()
+                    refreshMediaState()
+                }, 1200)
+                mediaHandler.postDelayed({
+                    MediaBridge.refresh()
+                    refreshMediaState()
+                }, 2500)
+            }
+            is MediaWake.LaunchResult.NotInstalled -> {
+                log("对端请求唤醒 $pkg，但本机未安装或不可启动")
+                sendWakeAck(id, false, "本机未安装该应用")
+            }
+            is MediaWake.LaunchResult.Failed -> {
+                log("对端请求唤醒 $pkg 失败：${r.detail}")
+                sendWakeAck(id, false, "启动失败：${r.detail}")
+            }
+        }
+    }
+
+    /** `/media/launch/ack`：对端对唤醒请求的回执（只认当前在途的那一个 id）。 */
+    private fun routeMediaLaunchAck(frame: Frame) {
+        val ack = runCatching { MediaLaunchAck.fromJson(frame.bodyText()) }.getOrElse {
+            log("唤醒回执解析失败：${it.message}")
+            return
+        }
+        if (ack.id.isEmpty() || ack.id != wakePendingId) {
+            log("收到过期或未知的唤醒回执，已忽略")
+            return
+        }
+        wakePendingId = ""
+        val name = wakePendingLabel.ifEmpty { "目标音乐软件" }
+        wakePendingLabel = ""
+        if (ack.ok) {
+            setWakeStatus("✅ 已唤醒对端「$name」", 1)
+            log("← 对端已唤醒「$name」")
+        } else {
+            val why = ack.reason.trim().ifEmpty { "对端未说明原因" }
+            setWakeStatus("❌ 唤醒失败：$why", -1)
+            log("← 对端唤醒失败：$why")
+        }
+    }
+
+    private fun sendWakeAck(id: String, ok: Boolean, reason: String) {
+        val body = MediaLaunchAck(
+            id = id,
+            ok = ok,
+            reason = reason.take(MEDIA_LAUNCH_REASON_MAX),
+        ).toJson()
+        session?.sendText(Paths.MEDIA_LAUNCH_ACK, body)
+    }
+
+    private fun setWakeStatus(text: String, tone: Int) {
+        wakeStatus = text
+        wakeStatusTone = tone
+    }
+
+    /**
+     * 本进程当前是否有可见界面（有 = 前台启动不受后台启动限制，唤醒无需额外权限）。
+     *
+     * 用 [ActivityManager.getMyMemoryState] 读自己的进程状态，只有 FOREGROUND（有聚焦页面）或
+     * VISIBLE（分屏等可见但未聚焦）才算可见。注意 [ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE]
+     * 的数值（125）比 IMPORTANCE_VISIBLE（200）还小，不能写成 `importance <= VISIBLE`，
+     * 否则「只有前台服务、页面在后台」会被误判成可见（2026-12-27 实测踩过）。
+     * 读不到时按「可见」处理，宁可照常尝试也不误拦。
+     */
+    private fun isAppVisible(): Boolean = runCatching {
+        val info = ActivityManager.RunningAppProcessInfo()
+        ActivityManager.getMyMemoryState(info)
+        val imp = info.importance
+        imp == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND ||
+            imp == ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE
+    }.getOrDefault(true)
+
+    /** 日志里展示唤醒列表：`应用名（包名）` 顿号分隔，没有展示名时退回包名。 */
+    private fun wakeListLabel(apps: List<MediaWakeApp>): String =
+        apps.joinToString("、") { a ->
+            val app = a.app.trim()
+            if (app.isEmpty()) a.pkg else "$app（${a.pkg}）"
+        }
 
     /** 原 when 分支 [Paths.SYNC_REQ]；提前 return 只结束本帧处理，语义与原分支一致。 */
     private fun routeSyncReq(frame: Frame) {
@@ -1326,6 +1613,91 @@ object LinkHub {
         log("推送音乐控制配置：$body")
         // 配置一变（总开关 / 方向）：允许控制则补推本机状态，不允许则撤掉对端状态与本机镜像
         refreshMediaAccess()
+    }
+
+    /**
+     * 让对端把它某个「可被唤醒的音乐软件」拉到前台（本机卡片上对端列表里的按钮）。
+     *
+     * 授权闸与 [sendMediaCmd] 完全一致（已连接 + 本机开关 + 方向 + 对端总开关），
+     * 对端收到 `/media/launch` 后还会用 [peerMayControlMe] 再验一次，且只允许启动它**自己列表里**的包。
+     *
+     * @param pkg 要唤醒的对端应用包名（来自 [peerWakeApps]，即对端同步来的列表）
+     * @return false 表示没发出去，原因已写进 [wakeStatus] 供卡片显示
+     */
+    fun sendMediaWake(ctx: Context, pkg: String): Boolean {
+        if (state != LinkState.CONNECTED) {
+            setWakeStatus("未连接，无法唤醒对端", -1)
+            log("未连接，唤醒对端音乐软件不可用")
+            return false
+        }
+        val allowed = mayControlPeer(
+            ctx.role, ctx.mediaEnabled,
+            ctx.primaryControlsSecondary, ctx.secondaryControlsPrimary
+        )
+        if (!allowed) {
+            setWakeStatus("音乐控制未开启或方向不允许（本机不能控制对端）", -1)
+            log("音乐控制未开启或方向不允许（本机不能控制对端），已拦截唤醒")
+            return false
+        }
+        if (!peerMediaEnabled) {
+            setWakeStatus("对端未开启音乐控制（或握手尚未完成）", -1)
+            log("对端音乐控制未开启（或握手尚未完成），已拦截唤醒")
+            return false
+        }
+        val p = pkg.trim()
+        if (!isValidWakePkg(p)) {
+            setWakeStatus("要唤醒的应用包名非法", -1)
+            log("✗ 唤醒请求包名非法，已拦截：$p")
+            return false
+        }
+        val fallbackApp = peerWakeApps.firstOrNull { it.pkg == p }?.app.orEmpty()
+        val label = MediaWake.resolveLabel(ctx, p, fallbackApp).ifEmpty { p }
+        val id = UUID.randomUUID().toString().replace("-", "").take(16)
+        val sent = session?.sendText(
+            Paths.MEDIA_LAUNCH,
+            MediaLaunchReq(id = id, pkg = p, ts = System.currentTimeMillis()).toJson()
+        ) == true
+        if (!sent) {
+            // 与 sendMediaCmd 同一个坑：CONNECTED 在 socket 连上就置位，密钥未就绪时 send() 会丢帧
+            setWakeStatus("唤醒请求未发出：会话密钥协商中或连接刚断开，请稍后重试", -1)
+            log("✗ 唤醒请求未发出：会话密钥协商中或连接刚断开")
+            return false
+        }
+        wakePendingId = id
+        wakePendingLabel = label
+        setWakeStatus("正在唤醒对端「$label」…", 0)
+        log("→ 请求唤醒对端「$label」（$p）")
+        mediaHandler.postDelayed({
+            if (wakePendingId == id) {
+                wakePendingId = ""
+                wakePendingLabel = ""
+                setWakeStatus("对端未响应（可能对端版本较旧或连接刚断开）", -1)
+                log("✗ 唤醒请求超时未收到回执：$label")
+            }
+        }, WAKE_ACK_TIMEOUT_MS)
+        return true
+    }
+
+    /**
+     * 把本机「可被对端唤醒的音乐软件」列表推给对端（握手完成 / 本机修改列表后调用）。
+     *
+     * 空列表也照发：得让对端把本机已移除的应用按钮清掉（对端收到空列表即清空显示）。
+     * 推送时重置本次唤醒结果（列表变了，旧结论不再适用）。
+     */
+    fun pushMediaWakeConfig(ctx: Context) {
+        val apps = sanitizeWakeApps(ctx.mediaWakeApps)
+        wakePendingId = ""
+        wakePendingLabel = ""
+        setWakeStatus("", 0)
+        val body = MediaWakeList(apps = apps, ts = System.currentTimeMillis()).toJson()
+        val ok = session?.sendText(Paths.MEDIA_WAKE, body) == true
+        log(
+            when {
+                ok && apps.isEmpty() -> "→ 同步可被唤醒列表：（空）"
+                ok -> "→ 同步可被唤醒列表：${wakeListLabel(apps)}"
+                else -> "✗ 可被唤醒列表未同步：当前未连接（下次握手后自动补发）"
+            }
+        )
     }
 
     // ---------------------------------------------------------------- 监听器自愈

@@ -158,3 +158,125 @@ data class MediaState(
         }
     }
 }
+
+/**
+ * 一个「可被唤醒的音乐软件」条目（2026-12-27）：包名 + 展示名。
+ *
+ * 为什么同时带**包名**和展示名：包名是安卓生态的稳定标识，对端按包名拉起本机应用；
+ * 展示名是对方手机上看到的应用名，用于按钮文案（对方本机若能解析到同包名应用，
+ * 以对方本机解析出的名字为准，解析不到才退回这里的 `app`）。
+ */
+data class MediaWakeApp(
+    val pkg: String = "",
+    val app: String = "",
+)
+
+/**
+ * `/media/wake` 的消息体：本机「可被对端唤醒的音乐软件」列表（2026-12-27）。
+ *
+ * 语义（与最初版本的单目标共享不同，2026-12-27 下午按用户要求改为**各自设置**）：
+ * - 每个手机**各自**设置自己的列表（本机允许被对端拉起的应用），只把列表单向同步给对端，
+ *   用于在对端的音乐控制卡片上画出对应按钮——两端的按钮控制的应用可以完全不同；
+ * - 对端只拿到「名字 + 包名」用于显示，不能改本机的列表；点按钮时只带包名请求，
+ *   由本机校验包名在自己列表里才启动（见 app 侧 `mediaWakeRejectReason`）。
+ *
+ * 传输格式：`JsonFlat` 只支持扁平值，列表压成一个字符串字段 `apps`——
+ * 条目之间用 `\n` 分隔，包名与展示名之间用 `\u0001` 分隔（包名/展示名里不会出现这两个字符）。
+ * `ts` 仅作诊断（这次列表是什么时候改的），不参与任何合并判断。
+ */
+data class MediaWakeList(
+    val apps: List<MediaWakeApp> = emptyList(),
+    val ts: Long = 0L,
+) {
+    fun toJson(): String = JsonFlat.encode(
+        linkedMapOf(
+            "apps" to apps.joinToString("\n") { "${it.pkg}\u0001${it.app}" },
+            "ts" to ts,
+        )
+    )
+
+    companion object {
+        /** 单帧最多接受多少个条目（本机 UI 上限更小，见 app 侧 MEDIA_WAKE_MAX_APPS；这里只防异常报文）。 */
+        const val MAX_APPS = 16
+
+        /**
+         * 解析 `/media/wake`。格式不对的行（没有分隔符、包名为空）直接跳过而不是整帧报错；
+         * 同包名重复时保留第一次出现的那条；超过 [MAX_APPS] 截断。
+         */
+        fun fromJson(json: String): MediaWakeList {
+            val m = JsonFlat.decode(json)
+            val raw = m.str("apps")
+            val seen = HashSet<String>()
+            val out = ArrayList<MediaWakeApp>()
+            for (line in raw.split('\n')) {
+                if (line.isEmpty()) continue
+                val i = line.indexOf('\u0001')
+                if (i <= 0) continue
+                val pkg = line.substring(0, i).trim()
+                if (pkg.isEmpty() || !seen.add(pkg)) continue
+                val app = line.substring(i + 1).trim()
+                out.add(MediaWakeApp(pkg, app))
+                if (out.size >= MAX_APPS) break
+            }
+            return MediaWakeList(apps = out, ts = m.long("ts"))
+        }
+    }
+}
+
+/**
+ * `/media/launch` 的消息体：请求对端启动它列表里的某个音乐软件。
+ *
+ * `pkg` 必须在本机（接收端）自己配置的可唤醒列表里（见 app 侧 `mediaWakeRejectReason`）——
+ * 对端不能借这个帧启动任意应用，只能启动本机用户自己勾选过的那些；
+ * `id` 用于把回执和请求对上（`/media/launch/ack` 原样带回）。
+ */
+data class MediaLaunchReq(
+    val id: String = "",
+    val pkg: String = "",
+    val ts: Long = 0L,
+) {
+    fun toJson(): String = JsonFlat.encode(
+        linkedMapOf(
+            "id" to id,
+            "pkg" to pkg,
+            "ts" to ts,
+        )
+    )
+
+    companion object {
+        fun fromJson(json: String): MediaLaunchReq {
+            val m = JsonFlat.decode(json)
+            return MediaLaunchReq(
+                id = m.str("id").trim(),
+                pkg = m.str("pkg").trim(),
+                ts = m.long("ts"),
+            )
+        }
+    }
+}
+
+/** `/media/launch/ack` 的消息体：对端对唤醒请求的回执（`ok=false` 时 `reason` 是给用户看的原因）。 */
+data class MediaLaunchAck(
+    val id: String = "",
+    val ok: Boolean = false,
+    val reason: String = "",
+) {
+    fun toJson(): String = JsonFlat.encode(
+        linkedMapOf(
+            "id" to id,
+            "ok" to ok,
+            "reason" to reason,
+        )
+    )
+
+    companion object {
+        fun fromJson(json: String): MediaLaunchAck {
+            val m = JsonFlat.decode(json)
+            return MediaLaunchAck(
+                id = m.str("id").trim(),
+                ok = m.bool("ok"),
+                reason = m.str("reason").trim(),
+            )
+        }
+    }
+}

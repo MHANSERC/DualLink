@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import com.duallink.app.media.WakeAlert
 
 /**
  * 国产 ROM 的省电 / 自启动 / 后台管理引导（方案 §7.2 第 ④ 层保活）。
@@ -348,6 +349,81 @@ object RomGuide {
             if (runCatching { ctx.startActivity(intent) }.isSuccess) return null
         }
         return "没找到该 ROM 的设置页，请按上面的步骤手动操作"
+    }
+
+    /**
+     * 「唤醒对端音乐软件」的权限指引（2026-12-27）：按本机识别到的 ROM 给出要开的开关与跳转候选。
+     *
+     * 为什么按 ROM 给：唤醒涉及三类权限，标准项所有 ROM 通用（「显示在其他应用的上层」= AOSP 后台启动豁免、
+     * 「全屏通知」= Android 14+ 全屏通知权限），但国产 ROM 大多在此之上加了自家私有开关，
+     * 名字与位置各不相同（小米系「后台弹出界面 / 锁屏显示」已实测；vivo / 华为 / 荣耀 / 魅族等叫
+     * 「后台弹出界面 / 关联启动 / 锁屏显示 / 悬浮窗」且菜单路径随版本变）。
+     * 这里只做「识别 + 文案 + 跳转候选」，不假设任何私有开关一定存在（文案带「如有」）。
+     */
+    fun wakeGuide(ctx: Context): Guide {
+        val base = detect(ctx)
+        val steps: List<String> = when (base.rom) {
+            Rom.HYPER_OS -> listOf(
+                "设置 → 应用设置 → 应用管理 → DualLink → 权限管理：允许「显示在其他应用的上层」「后台弹出界面」「锁屏显示」",
+                "设置 → 通知管理 → DualLink：允许「悬浮通知」「锁屏通知」",
+                "应用信息 → 省电策略 → 无限制（避免后台被冻结；不影响唤醒权限）",
+            )
+            Rom.COLOR_OS -> listOf(
+                "设置 → 应用 → 应用管理 → DualLink → 权限管理：允许「悬浮窗」「锁屏显示」「后台弹出界面」（不同版本叫法/有无略有差异）",
+                "应用信息 → 耗电管理：允许后台行为 / 自启动 / 关联启动",
+                "通知管理 → DualLink：允许通知、锁屏通知、横幅",
+            )
+            Rom.ORIGIN_OS -> listOf(
+                "i管家 → 应用管理 → 权限管理：允许 DualLink「悬浮窗」「后台弹出界面」「自启动」「关联启动」（如有）",
+                "i管家 → 应用管理 → 自启动 / 后台弹窗：允许 DualLink",
+                "设置 → 电池 → 后台耗电管理 → DualLink → 允许后台高耗电",
+                "设置 → 通知与状态栏 → DualLink：允许通知、锁屏通知、横幅",
+            )
+            Rom.HARMONY -> listOf(
+                "设置 → 应用和服务 → 应用启动管理 → DualLink → 关闭「自动管理」，手动打开「自启动」「关联启动」「后台活动」",
+                "设置 → 应用和服务 → 应用管理 → DualLink → 权限：允许「悬浮窗」「后台弹出界面」（如有）",
+                "设置 → 通知和状态栏 → DualLink：允许通知、锁屏通知、横幅",
+            )
+            Rom.MAGIC_OS -> listOf(
+                "设置 → 应用 → 应用启动管理 → DualLink → 关闭「自动管理」，手动打开「自启动」「关联启动」「后台活动」",
+                "设置 → 应用 → 应用管理 → DualLink → 权限：允许「悬浮窗」「后台弹出界面」（如有）",
+                "设置 → 通知和状态栏 → DualLink：允许通知、锁屏通知、横幅",
+            )
+            Rom.FLYME -> listOf(
+                "手机管家 → 权限管理 → DualLink：允许「悬浮窗」「后台弹出界面」「自启动」「关联启动」（如有）",
+                "手机管家 → 权限管理 → 后台管理：允许后台运行",
+                "设置 → 通知和状态栏 → DualLink：允许通知、锁屏通知、横幅",
+            )
+            Rom.ONE_UI -> listOf(
+                "设置 → 应用程序 → DualLink → 权限：允许「显示在其他应用上层」",
+                "设置 → 应用程序 → 特殊访问 → 全屏通知 → 允许 DualLink（Android 14+）",
+                "设置 → 通知 → 应用通知 → DualLink：允许通知、锁屏通知",
+                "设置 → 电池 → 后台使用限制：确认 DualLink 未被休眠",
+            )
+            Rom.MYUI -> listOf(
+                "手机管家 → 实用工具 → 后台运行 / 应用自启：允许 DualLink",
+                "手机管家 → 权限管理：允许「悬浮窗」「后台弹出界面」（如有）",
+                "设置 → 通知 → 应用通知 → DualLink：允许通知、锁屏通知",
+            )
+            Rom.REDMAGIC, Rom.NUBIA -> listOf(
+                "手机管家 → 权限管理：允许 DualLink「自启动」「悬浮窗」「后台弹出界面」「锁屏显示」（如有）",
+                "设置 → 应用 → DualLink → 电池用量：允许后台运行",
+                "设置 → 通知中心 → 通知管理 → DualLink：允许通知、锁屏通知",
+            )
+            Rom.AOSP -> listOf(
+                "设置 → 应用 → DualLink → 权限：允许「显示在其他应用上层」",
+                "设置 → 应用 → 特殊应用权限 → 全屏通知 → 允许 DualLink（Android 14+）",
+                "设置 → 通知 → DualLink：允许通知",
+            )
+        }
+        val stepsAll = steps + "以上两项——「显示在其他应用的上层」「全屏通知」——所有 ROM 通用；其余叫法因系统版本而异，找不到就跳过。"
+        val intents = buildList {
+            if (base.rom == Rom.HYPER_OS) add(OverlayAccess.backgroundStartIntent(ctx))
+            add(OverlayAccess.settingsIntent(ctx))
+            add(WakeAlert.settingsIntent(ctx))
+            addAll(base.intents)
+        }
+        return Guide(rom = base.rom, steps = stepsAll, intents = intents, evidence = base.evidence)
     }
 
     /** 是否已被排除在 Doze 电池优化之外（标准 API，所有 ROM 通用）。 */
