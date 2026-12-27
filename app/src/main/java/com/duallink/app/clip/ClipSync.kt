@@ -4,8 +4,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.PersistableBundle
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
@@ -263,14 +265,18 @@ object ClipSync {
      * - 有无异常都读不回一致内容 → [WriteResult.UNVERIFIED]，交给透明页补写，绝不记成功；
      * - 剪贴板服务本身拿不到 → [WriteResult.UNAVAILABLE]，直接判失败。
      */
-    private fun writeAndVerify(ctx: Context, text: String): WriteResult {
+    internal fun writeAndVerify(
+        ctx: Context,
+        text: String,
+        sensitive: Boolean = false,
+    ): WriteResult {
         val cm = ctx.getSystemService(ClipboardManager::class.java)
         if (cm == null) {
             LinkHub.log("剪贴板不可用，无法写入对端内容")
             return WriteResult.UNAVAILABLE
         }
         val err = runCatching {
-            cm.setPrimaryClip(ClipData.newPlainText(CLIP_LABEL, text))
+            cm.setPrimaryClip(clipData(text, sensitive))
         }.exceptionOrNull()
         if (err != null) {
             LinkHub.log("写入剪贴板失败：${err.javaClass.simpleName}:${err.message}")
@@ -288,7 +294,7 @@ object ClipSync {
     }
 
     /** [writeAndVerify] 的结论；只有 [VERIFIED] 才能对外说「已写入」。 */
-    private enum class WriteResult { VERIFIED, UNVERIFIED, UNAVAILABLE }
+    internal enum class WriteResult { VERIFIED, UNVERIFIED, UNAVAILABLE }
 
     /**
      * 兜底第二档：拉起透明页 [ClipApplyActivity] 抢一次焦点，以前台身份补写。
@@ -589,7 +595,11 @@ object ClipSync {
      * 所以后台写入后回读为空并不等于没写进去；这里额外监听一次
      * OnPrimaryClipChanged，系统真的接收了这次写入才会回调。
      */
-    private fun writeObserved(ctx: Context, text: String): WriteResult {
+    internal fun writeObserved(
+        ctx: Context,
+        text: String,
+        sensitive: Boolean = false,
+    ): WriteResult {
         val cm = ctx.getSystemService(ClipboardManager::class.java) ?: return WriteResult.UNAVAILABLE
         // 可见身份决定这次判定能有多可信：已授权「显示在其他应用上层」时进程带可见窗口，
         // 系统的 AppOps 门（op=30 写 / op=29 读）才可能放行，回读也才有内容可比对。
@@ -598,7 +608,7 @@ object ClipSync {
         val latch = java.util.concurrent.CountDownLatch(1)
         val listener = ClipboardManager.OnPrimaryClipChangedListener { latch.countDown() }
         runCatching { cm.addPrimaryClipChangedListener(listener) }
-        val err = runCatching { cm.setPrimaryClip(ClipData.newPlainText(CLIP_LABEL, text)) }.exceptionOrNull()
+        val err = runCatching { cm.setPrimaryClip(clipData(text, sensitive)) }.exceptionOrNull()
         val windowMs = if (visible) OBSERVE_VISIBLE_MS else OBSERVE_BLOCKED_MS
         var changed = runCatching {
             latch.await(windowMs, java.util.concurrent.TimeUnit.MILLISECONDS)
@@ -636,4 +646,24 @@ object ClipSync {
     /** 回读本机剪贴板纯文本；读不到（系统拦读 / 非文本）一律返回 null，不拿旧内容冒充本次结果。 */
     private fun readClipBack(ctx: Context, cm: ClipboardManager): String? =
         runCatching { cm.primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString() }.getOrNull()
+
+    /**
+     * 构造写入剪贴板的 [ClipData]。
+     *
+     * [sensitive] = true 时打上系统「敏感内容」标记（Android 13+ 的 `EXTRA_IS_SENSITIVE`）：
+     * 系统剪贴板浮层不预览内容，输入法也不会把它收进剪贴板历史。
+     * 验证码这类一次性凭据用它，避免在预览 / 输入法历史里被顺手留下来。
+     * 常量在编译期内联、`ClipDescription.extras` 从 API 24 起可用（minSdk 26），低版本系统忽略未知键。
+     */
+    private fun clipData(text: String, sensitive: Boolean): ClipData {
+        val clip = ClipData.newPlainText(CLIP_LABEL, text)
+        if (sensitive) {
+            runCatching {
+                val extras = PersistableBundle()
+                extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                clip.description.extras = extras
+            }
+        }
+        return clip
+    }
 }

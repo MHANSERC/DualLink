@@ -6,6 +6,7 @@ import android.bluetooth.BluetoothManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.app.Activity
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -39,6 +40,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -47,6 +49,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -69,6 +72,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Home
@@ -84,6 +88,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
@@ -128,6 +133,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -141,9 +147,12 @@ import com.duallink.app.launcher.LauncherIcon
 import com.duallink.app.link.LinkHub
 import com.duallink.app.link.LinkService
 import com.duallink.app.link.LinkState
+import com.duallink.app.media.MediaWake
+import com.duallink.app.media.WakeAlert
 import com.duallink.app.m0.hasBtPermissions
 import com.duallink.app.m0.requiredBtPermissions
 import com.duallink.app.m0.safeName
+import com.duallink.app.model.MEDIA_WAKE_MAX_APPS
 import com.duallink.app.model.MediaControlBlock
 import com.duallink.app.model.MediaPreset
 import com.duallink.app.model.MirrorPreset
@@ -159,6 +168,8 @@ import com.duallink.app.prefs.Prefs.mediaDirectionOverridden
 import com.duallink.app.prefs.Prefs.mediaDirectionSource
 import com.duallink.app.prefs.Prefs.mediaEnabled
 import com.duallink.app.prefs.Prefs.mediaPreset
+import com.duallink.app.prefs.Prefs.mediaWakeApps
+import com.duallink.app.prefs.Prefs.mediaWakeConsentOk
 import com.duallink.app.prefs.Prefs.mirrorEnabled
 import com.duallink.app.prefs.Prefs.mirrorPreset
 import com.duallink.app.prefs.Prefs.notifAvatarBadge
@@ -172,6 +183,7 @@ import com.duallink.app.prefs.Prefs.hideFromRecents
 import com.duallink.app.prefs.Prefs.primaryControlsSecondary
 import com.duallink.app.prefs.Prefs.primaryToSecondary
 import com.duallink.app.prefs.Prefs.role
+import com.duallink.app.rom.OverlayAccess
 import com.duallink.app.rom.RomGuide
 import com.duallink.app.prefs.Prefs.autoConnect
 import com.duallink.app.prefs.Prefs.lastPeerMac
@@ -191,7 +203,11 @@ import com.duallink.app.ui.HomeLayout
 import com.duallink.app.ui.HomeOrderEditorCard
 import com.duallink.app.ui.ModuleDetailScreen
 import com.duallink.app.ui.ModuleListScreen
+import com.duallink.app.ui.NotifHistoryCard
+import com.duallink.app.ui.NotifHistoryScreen
 import com.duallink.app.ui.NotifWhitelistScreen
+import com.duallink.app.ui.AppEntry
+import com.duallink.app.ui.loadLaunchableApps
 import com.duallink.app.ui.components.ConnectionActionRow
 import com.duallink.app.ui.components.LinkStatusPill
 import com.duallink.app.ui.components.MediaTransportRow
@@ -210,6 +226,7 @@ import com.duallink.app.ui.theme.Spacing
 import com.duallink.app.ui.theme.energyAmbient
 import com.duallink.proto.MediaAction
 import com.duallink.proto.MediaState
+import com.duallink.proto.MediaWakeApp
 import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
@@ -317,9 +334,14 @@ class MainActivity : ComponentActivity() {
                     var guideOpen by remember { mutableStateOf(false) }
                     var guideClosing by remember { mutableStateOf(false) }
                     var guideOrigin by remember { mutableStateOf<Rect?>(null) }
+                    // 历史消息二级页：主页「历史消息」卡片点开后盖在主页上，同样从卡片长到整屏、缩回卡片
+                    var historyOpen by remember { mutableStateOf(false) }
+                    var historyClosing by remember { mutableStateOf(false) }
+                    var historyOrigin by remember { mutableStateOf<Rect?>(null) }
                     // 系统返回手势：二级页里先把二级页收起来，而不是直接退出应用
                     BackHandler(enabled = whitelistOpen && !whitelistClosing) { whitelistClosing = true }
                     BackHandler(enabled = guideOpen && !guideClosing) { guideClosing = true }
+                    BackHandler(enabled = historyOpen && !historyClosing) { historyClosing = true }
                     // transitionSpec 不是 @Composable 作用域，spec 先在组合里取出来
                     val screenEffects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
                     AnimatedContent(
@@ -363,9 +385,19 @@ class MainActivity : ComponentActivity() {
                                         guideClosing = false
                                     }
                                 )
-                                // 两个二级页不会同时开着，取进度大的那个给下层页做模糊压暗
+                                val historyProgress = rememberExpandProgress(
+                                    target = if (historyOpen && !historyClosing) 1f else 0f,
+                                    onSettled = {
+                                        historyOpen = false
+                                        historyClosing = false
+                                        historyOrigin = null
+                                    }
+                                )
+                                // 三个二级页不会同时开着，取进度大的那个给下层页做模糊压暗
                                 val backdropProgress = remember {
-                                    derivedStateOf { maxOf(whitelistProgress.value, guideProgress.value) }
+                                    derivedStateOf {
+                                        maxOf(whitelistProgress.value, guideProgress.value, historyProgress.value)
+                                    }
                                 }
                                 ExpandBackdrop(progress = backdropProgress) {
                                     MirrorScreen(
@@ -378,6 +410,11 @@ class MainActivity : ComponentActivity() {
                                             whitelistOrigin = origin
                                             whitelistClosing = false
                                             whitelistOpen = true
+                                        },
+                                        onOpenHistory = { origin ->
+                                            historyOrigin = origin
+                                            historyClosing = false
+                                            historyOpen = true
                                         }
                                     )
                                 }
@@ -391,6 +428,11 @@ class MainActivity : ComponentActivity() {
                                         // 重入引导：不显示「稍后设置」，右上角给关闭按钮；
                                         // 起始步骤落在第一个未完成的权限/设置上（见 OnboardingFlow.initialStep）
                                         OnboardingScreen(firstRun = false, onDone = { guideClosing = true })
+                                    }
+                                }
+                                if (historyOpen) {
+                                    ExpandablePage(origin = historyOrigin, progress = historyProgress) {
+                                        NotifHistoryScreen(onBack = { historyClosing = true })
                                     }
                                 }
                             }
@@ -411,7 +453,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun MirrorScreen(
     onOpenPermissionGuide: (Rect) -> Unit = {},
-    onOpenWhitelist: (Rect) -> Unit = {}
+    onOpenWhitelist: (Rect) -> Unit = {},
+    onOpenHistory: (Rect) -> Unit = {}
 ) {
     val ctx = LocalContext.current
     val main = remember { Handler(Looper.getMainLooper()) }
@@ -452,6 +495,8 @@ fun MirrorScreen(
     var listenerAlive by remember { mutableStateOf(NotifListenerService.hasInstance()) }
     var rebindMsg by remember { mutableStateOf("") }
     var rebindSeq by remember { mutableStateOf(0) }
+    // 手动「重新绑定」等完整观察窗仍未连上：在告警里给出直达系统开关的入口
+    var rebindFailed by remember { mutableStateOf(false) }
     // v1.1-beta8（阶段一第 3 项）：守护模块的后台自愈计数。
     // 卡片要能如实回答「自动重试过几次、现在是不是还在被拦」，否则用户只看到一句
     // 「授权已给但没绑定」，除了干等没有别的判断依据。
@@ -483,6 +528,7 @@ fun MirrorScreen(
     }
     LaunchedEffect(rebindSeq) {
         if (rebindSeq == 0) return@LaunchedEffect
+        rebindFailed = false
         delay(2200)
         if (NotifListenerService.hasInstance()) {
             rebindMsg = "已重新绑定，监听器在线"
@@ -491,15 +537,29 @@ fun MirrorScreen(
         // 实测系统 bind 完成有约 10s 延迟，先给「等待中」，6s 后再下结论，避免误报失败。
         rebindMsg = "已发出重绑请求，等待系统响应…"
         delay(6000)
-        rebindMsg = if (NotifListenerService.hasInstance()) {
-            "已重新绑定，监听器在线"
+        if (NotifListenerService.hasInstance()) {
+            rebindMsg = "已重新绑定，监听器在线"
         } else {
-            "仍未连上，请在系统设置中关闭再开启通知使用权，或允许自启动"
+            rebindMsg = "仍未连上，请点下方按钮打开通知权限开关，关闭再打开一次"
+            rebindFailed = true
+        }
+    }
+    // 监听器恢复在线（或权限被收回）后清掉上次重绑结论：否则下次再掉线时会显示过期的「仍未连上」，
+    // 还会继续挂着已经无关的直达按钮
+    LaunchedEffect(listenerAlive, freshness, notifAccess) {
+        val warning = notifAccess && (!listenerAlive ||
+            freshness == NotifGuard.Freshness.DEAD ||
+            freshness == NotifGuard.Freshness.NO_INSTANCE)
+        if (!warning) {
+            rebindMsg = ""
+            rebindFailed = false
         }
     }
     var peerLine by remember { mutableStateOf("") }
     var rtt by remember { mutableStateOf(-1L) }
     var batteryOk by remember { mutableStateOf(RomGuide.isBatteryOptimizationIgnored(ctx)) }
+    // 「显示在其他应用上层」授权状态：设置页常驻入口用；跟轮询一起刷新，从系统设置返回即可见
+    var overlayOk by remember { mutableStateOf(OverlayAccess.isGranted(ctx)) }
     // #17 电量看板卡片的显隐：跟模块设置走，用户在「模块」→「电量看板」里关掉后主页同步退场
     var batteryCardOn by remember { mutableStateOf(batteryCardEnabled(ctx)) }
     // 主页卡片顺序（「设置 → 主页编辑」）：本机偏好、即时生效；读盘在首次组合时做一次，
@@ -516,6 +576,28 @@ fun MirrorScreen(
     // 对端「音乐控制」总开关（握手 / 对端推 /media/dir 时更新）。
     // 对端关着时本机控件必须禁用：否则命令发出去会在对端 peerMayControlMe 被静默拒收。
     var peerMediaOn by remember { mutableStateOf(false) }
+    // 唤醒对端音乐软件（2026-12-27）：每台手机各自设置「本机允许被对端唤醒的音乐软件」列表
+    // （wakeApps = 本机所有，本机设置）；对端经 /media/wake 同步来它自己的列表（peerWakeApps），
+    // 本机卡片据此给对端逐个画唤醒按钮；wakeStatus / wakeStatusTone 是最近一次唤醒的结果文案与语气。
+    var wakeApps by remember { mutableStateOf(ctx.mediaWakeApps) }
+    var peerWakeApps by remember { mutableStateOf(LinkHub.peerWakeApps) }
+    var wakeStatus by remember { mutableStateOf(LinkHub.wakeStatus) }
+    var wakeStatusTone by remember { mutableStateOf(LinkHub.wakeStatusTone) }
+    var wakePickerOpen by remember { mutableStateOf(false) }
+    // 首次添加唤醒软件时待确认的应用：非空则弹「允许 DualLink 打开软件？」确认框
+    var wakeConsentFor by remember { mutableStateOf<AppEntry?>(null) }
+    // 「唤醒权限设置指引」弹窗（按本机 ROM 展示权限步骤 + 跳转设置页）
+    var wakeGuideOpen by remember { mutableStateOf(false) }
+    // 小米系「后台弹出界面」（MIUIOP 10021）是否已放行：true=已允许、false=拒绝、null=读不到；非小米恒 true
+    var miuiBgOk by remember {
+        mutableStateOf(if (OverlayAccess.isMiuiFamily()) OverlayAccess.backgroundStartAllowed(ctx) else true)
+    }
+    // 小米系「锁屏显示」（MIUIOP 10020）是否已放行：熄屏 / 锁屏唤醒需要；口径同上
+    var miuiLockOk by remember {
+        mutableStateOf(if (OverlayAccess.isMiuiFamily()) OverlayAccess.miuiOpAllowed(ctx, 10020) else true)
+    }
+    // 「全屏通知」特殊权限是否已授：熄屏 / 锁屏唤醒靠它亮屏（Android 14+；低版本恒 true）
+    var fsiOk by remember { mutableStateOf(WakeAlert.canUseFullScreen(ctx)) }
 
     // 音量滑块的可编辑值。对端回推一次就覆盖本地草稿：这样「拖完 → 对端按档位取整 → 回推」
     // 的过程用户能看见。但**拖动期间不让回推覆盖**：上一条指令的回推（500ms 后到）若正好在
@@ -553,6 +635,7 @@ fun MirrorScreen(
             rtt = LinkHub.lastRttMs
             peerLine = peerLineOf()
             batteryOk = RomGuide.isBatteryOptimizationIgnored(ctx)
+            overlayOk = OverlayAccess.isGranted(ctx)
             // 卡片开关可能刚在模块详情页被改过，每轮跟着设置同步一次（读的是 Prefs 门面，开销可忽略）
             batteryCardOn = batteryCardEnabled(ctx)
             peerMediaState = LinkHub.peerMedia
@@ -564,6 +647,15 @@ fun MirrorScreen(
             mediaPresetState = ctx.mediaPreset
             mP2s = ctx.primaryControlsSecondary
             mS2p = ctx.secondaryControlsPrimary
+            // 唤醒列表：本机设置跟着持久化值刷新，对端列表跟着内存态刷新
+            wakeApps = ctx.mediaWakeApps
+            peerWakeApps = LinkHub.peerWakeApps
+            wakeStatus = LinkHub.wakeStatus
+            wakeStatusTone = LinkHub.wakeStatusTone
+            // 小米系「后台弹出界面」授权状态（从系统设置页返回后跟着刷新）
+            miuiBgOk = if (OverlayAccess.isMiuiFamily()) OverlayAccess.backgroundStartAllowed(ctx) else true
+            miuiLockOk = if (OverlayAccess.isMiuiFamily()) OverlayAccess.miuiOpAllowed(ctx, 10020) else true
+            fsiOk = WakeAlert.canUseFullScreen(ctx)
             // 主副角色和同步方向同样是两端共享的（对端改了会通过 /notif/dir 同步过来），
             // 所以要跟着持久化值走，不能只靠本地点击事件刷新界面。
             myRole = ctx.role
@@ -1070,11 +1162,25 @@ fun MirrorScreen(
                                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.onErrorContainer),
                                 ) { Text("重新绑定") }
                             }
-                            // 连续失败 3 次以上：自动重试已经属于碰运气，说明这台 ROM 的策略窗口
-                            // 对后台 bind 是硬拦，给一条确定的系统侧出路，别让用户死等。
-                            if (guardFailures >= 3) {
+                            // 手动「重新绑定」等完整观察窗仍失败：直接把系统开关页摆出来，不让用户自己翻设置。
+                            // Android 11+ 优先直达本应用的「通知使用权」详情页（ColorOS 17 实测落在
+                            // 「设备和应用通知 → DualLink」页，开关「授予通知权限」就在首屏）；打不开退回列表页。
+                            if (rebindFailed) {
                                 OutlinedButton(
-                                    onClick = { RomGuide.openBestSettings(ctx, guide) },
+                                    onClick = { openNotifListenerDetail(ctx)?.let { LinkHub.log(it) } },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        contentColor = MaterialTheme.colorScheme.onErrorContainer
+                                    ),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.onErrorContainer),
+                                ) { Text("打开通知权限开关（关闭再打开）") }
+                            }
+                            // 连续失败 3 次以上或手动重绑失败：自动重试已经属于碰运气，说明这台 ROM 的策略窗口
+                            // 对后台 bind 是硬拦，给一条确定的系统侧出路，别让用户死等。
+                            if (guardFailures >= 3 || rebindFailed) {
+                                OutlinedButton(
+                                    onClick = { RomGuide.openBestSettings(ctx, guide)?.let { LinkHub.log(it) } },
+                                    modifier = Modifier.fillMaxWidth(),
                                     colors = ButtonDefaults.outlinedButtonColors(
                                         contentColor = MaterialTheme.colorScheme.onErrorContainer
                                     ),
@@ -1321,6 +1427,154 @@ fun MirrorScreen(
                     ) { Text("+1") }
                 }
 
+                // 唤醒对端音乐软件（2026-12-27）：对端没打开音乐 App 时没有 MediaSession，
+                // 播放键点了也没反应；这里一键让对端把某个音乐软件拉到前台，等它建立会话后
+                // 上面那排播放控件就能正常用。两端各自设置「本机允许被对端唤醒的软件」：
+                // 本机列表只决定对端卡片上能点哪些按钮；对端列表决定本机这里画哪些按钮。
+                // 对端允许本机唤醒的应用：一行三个、按钮上只写应用名（名字优先用本机解析的同包名应用名）。
+                val peerWakeRows = remember(peerWakeApps) {
+                    peerWakeApps.map { it.pkg to MediaWake.resolveLabel(ctx, it.pkg, it.app).ifEmpty { it.pkg } }
+                }
+                Text(
+                    "唤醒对端音乐软件",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (peerWakeRows.isEmpty()) {
+                    Text(
+                        if (linkState == LinkState.CONNECTED) "对端未共享可唤醒的音乐软件"
+                        else "连接后可唤醒对端音乐软件",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(Spacing.tight)) {
+                        peerWakeRows.chunked(3).forEach { rowItems ->
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                rowItems.forEach { (pkg, label) ->
+                                    FilledTonalButton(
+                                        onClick = { LinkHub.sendMediaWake(ctx, pkg) },
+                                        // 与播放/音量同一套权限闸：本机不能控制对端时唤醒同样禁用
+                                        enabled = mediaAllowed,
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                    ) {
+                                        Text(
+                                            label,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            style = MaterialTheme.typography.labelMedium
+                                        )
+                                    }
+                                }
+                                // 不足三个时补空位，避免最后一行按钮被拉宽
+                                repeat(3 - rowItems.size) { Spacer(Modifier.weight(1f)) }
+                            }
+                        }
+                    }
+                }
+                if (wakeStatus.isNotEmpty()) {
+                    Text(
+                        wakeStatus,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = when {
+                            wakeStatusTone > 0 -> MaterialTheme.colorScheme.primary
+                            wakeStatusTone < 0 -> MaterialTheme.colorScheme.error
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
+                // 本机可被对端唤醒的设置：本机所有、单向同步给对端画按钮
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "本机允许被对端唤醒",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            if (wakeApps.isEmpty()) "未设置：对端无法唤醒本机任何音乐软件"
+                            else wakeApps.joinToString("、") { it.app.ifEmpty { it.pkg } },
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    OutlinedButton(onClick = { wakePickerOpen = true }) {
+                        Text(if (wakeApps.isEmpty()) "设置" else "修改")
+                    }
+                }
+                // 后台 / 熄屏被唤醒的系统权限提示（2026-12-27 实测）：本机 DualLink 在后台时 startActivity 会被
+                // 系统静默拦截——所有 ROM 要「显示在其他应用的上层」；熄屏 / 锁屏还要「全屏通知」才能亮屏；
+                // 小米/Redmi 还需「后台弹出界面」与「锁屏显示」。只在本机列表非空（确实要用唤醒）时提示；已满足项不显示。
+                if (wakeApps.isNotEmpty()) {
+                    if (!overlayOk) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "后台唤醒需要允许「显示在其他应用的上层」，否则本机在后台时会被系统拦截",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = { OverlayAccess.openSettings(ctx) }) { Text("去开启") }
+                        }
+                    }
+                    if (!fsiOk) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "熄屏 / 锁屏唤醒需要开启「全屏通知」权限，否则熄屏时无法亮屏",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = {
+                                runCatching { ctx.startActivity(WakeAlert.settingsIntent(ctx)) }
+                            }) { Text("去开启") }
+                        }
+                    }
+                    if (miuiBgOk != true || miuiLockOk != true) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "小米 / Redmi 还需在权限管理里允许「后台弹出界面」与「锁屏显示」，否则后台 / 锁屏唤醒会被拦截",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = {
+                                runCatching { ctx.startActivity(OverlayAccess.backgroundStartIntent(ctx)) }
+                            }) { Text("去开启") }
+                        }
+                    }
+                    // 非小米 ROM 的私有权限（后台弹出界面 / 关联启动 / 锁屏显示等）叫法各异、App 读不到状态，
+                    // 给一个按本机 ROM 显示的设置指引入口（RomGuide 识别 11 种 ROM + 候选设置页跳转）。
+                    TextButton(
+                        onClick = { wakeGuideOpen = true },
+                        contentPadding = PaddingValues(0.dp)
+                    ) {
+                        Text(
+                            "唤醒权限设置指引（按本机 ROM）",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+
                 Text(
                     "控制方向",
                     style = MaterialTheme.typography.labelMedium,
@@ -1424,6 +1678,99 @@ fun MirrorScreen(
                 )
         }
 
+        // 「本机允许被对端唤醒的音乐软件」多选弹窗：勾选即保存并同步给对端（最多 MEDIA_WAKE_MAX_APPS 个）
+        if (wakePickerOpen) {
+            MediaWakePickerDialog(
+                apps = remember { loadLaunchableApps(ctx) },
+                selected = wakeApps,
+                onToggle = { app ->
+                    val cur = ctx.mediaWakeApps
+                    when {
+                        // 取消勾选直接生效（收回授权随时可以）
+                        cur.any { it.pkg == app.pkg } -> {
+                            val next = cur.filterNot { it.pkg == app.pkg }
+                            ctx.mediaWakeApps = next
+                            wakeApps = next
+                            LinkHub.pushMediaWakeConfig(ctx)
+                        }
+                        // 已满：弹窗里已提示，这里不再加
+                        cur.size >= MEDIA_WAKE_MAX_APPS -> Unit
+                        // 第一次添加：先确认「允许 DualLink 打开软件」，同意后才保存（见下方确认框）
+                        !ctx.mediaWakeConsentOk -> wakeConsentFor = app
+                        else -> {
+                            val next = cur + MediaWakeApp(app.pkg, app.label)
+                            ctx.mediaWakeApps = next
+                            wakeApps = next
+                            LinkHub.pushMediaWakeConfig(ctx)
+                        }
+                    }
+                },
+                onDismiss = { wakePickerOpen = false },
+            )
+        }
+        // 首次添加唤醒软件时的确认框：只弹一次（确认后记 mediaWakeConsentOk），取消不写入
+        wakeConsentFor?.let { app ->
+            AlertDialog(
+                onDismissRequest = { wakeConsentFor = null },
+                title = { Text("允许 DualLink 打开软件？") },
+                text = {
+                    Text(
+                        "允许后，对端 DualLink 收到唤醒请求时可以打开本机「${app.label}」；" +
+                            "只限你在本机列表里勾选的应用，取消勾选即收回授权。"
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val cur = ctx.mediaWakeApps
+                        if (cur.none { it.pkg == app.pkg } && cur.size < MEDIA_WAKE_MAX_APPS) {
+                            val next = cur + MediaWakeApp(app.pkg, app.label)
+                            ctx.mediaWakeApps = next
+                            wakeApps = next
+                            ctx.mediaWakeConsentOk = true
+                            LinkHub.pushMediaWakeConfig(ctx)
+                        }
+                        wakeConsentFor = null
+                    }) { Text("允许") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { wakeConsentFor = null }) { Text("取消") }
+                },
+            )
+        }
+
+        // 「唤醒权限设置指引」：按本机 ROM（RomGuide 识别 11 种）列出要开的开关，并给候选设置页跳转
+        if (wakeGuideOpen) {
+            val guide = remember { RomGuide.wakeGuide(ctx) }
+            AlertDialog(
+                onDismissRequest = { wakeGuideOpen = false },
+                title = { Text("唤醒权限指引 · ${guide.rom.label}") },
+                text = {
+                    Column(
+                        Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        guide.steps.forEachIndexed { i, s ->
+                            Text("${i + 1}. $s", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        RomGuide.openBestSettings(ctx, guide)
+                        wakeGuideOpen = false
+                    }) { Text("打开设置页") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { wakeGuideOpen = false }) { Text("关闭") }
+                },
+            )
+        }
+
+        }
+        // 历史消息：卡片本身读 NotifRenderer 的会话快照并用 historyVersion 感知新消息，
+        // 折叠在这层 lambda 里，新通知到达只重组这张卡，不牵动整页。
+        val historyHomeCard: @Composable () -> Unit = {
+            NotifHistoryCard(onOpen = onOpenHistory)
         }
         // 按「设置 → 主页编辑」保存的顺序发射卡片；key 用卡片 id，调序时各卡片状态跟着卡片走。
         homeOrder.forEach { card ->
@@ -1434,6 +1781,7 @@ fun MirrorScreen(
                     HomeCard.ROLE -> roleHomeCard()
                     HomeCard.MIRROR -> mirrorHomeCard()
                     HomeCard.MEDIA -> mediaHomeCard()
+                    HomeCard.HISTORY -> historyHomeCard()
                 }
             }
         }
@@ -1469,6 +1817,7 @@ fun MirrorScreen(
         ) {
             SettingsPane(
                 batteryOk = batteryOk,
+                overlayOk = overlayOk,
                 guide = guide,
                 homeOrder = homeOrder,
                 onHomeOrderChange = { next ->
@@ -2112,6 +2461,28 @@ private fun LogPane(
 }
 
 /**
+ * 打开本应用的通知使用权设置。
+ *
+ * 优先走 Android 11+ 的通知使用权详情页并带上本机监听器组件名：ColorOS 17 实测落到
+ * 「设备和应用通知 → DualLink」页（开关「授予通知权限」就在首屏），少翻一层列表；
+ * 个别 ROM 不认详情页时退回标准的通知使用权列表页。打不开不崩，返回原因供日志记录。
+ */
+private fun openNotifListenerDetail(ctx: Context): String? {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        val detail = Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).apply {
+            putExtra(
+                Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
+                ComponentName(ctx, NotifListenerService::class.java).flattenToString(),
+            )
+        }
+        if (runCatching { ctx.startActivity(detail) }.isSuccess) return null
+    }
+    return runCatching {
+        ctx.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+    }.exceptionOrNull()?.let { "无法打开通知使用权页面：${it.message}" }
+}
+
+/**
  * 项目仓库地址（源码与更新说明的固定入口，设置页「项目地址」卡片直接展示）。
  * 只读展示 / 外部浏览器打开，不涉及网络权限（App 本身不声明 INTERNET）。
  */
@@ -2148,6 +2519,7 @@ private fun copyProjectUrl(ctx: Context) {
 @Composable
 private fun SettingsPane(
     batteryOk: Boolean,
+    overlayOk: Boolean,
     guide: RomGuide.Guide,
     homeOrder: List<HomeCard>,
     onHomeOrderChange: (List<HomeCard>) -> Unit,
@@ -2345,6 +2717,73 @@ private fun SettingsPane(
             }
         }
         item {
+            // ---------------- 显示在其他应用上层（后台自动写剪贴板）----------------
+            // ColorOS 17 等系统把后台写剪贴板做成 AppOps 前台门：未授权时「剪贴板同步」与
+            // 「验证码复制」的后台自动写入/透明页补写都会被拦，只能弹通知等用户点一下；
+            // 这里给一个常驻入口，随时查看授权状态并直达系统设置页（可选权限，不授权也能用）。
+            Spacer(Modifier.height(Spacing.gap))
+            SectionCard(
+                title = "显示在其他应用上层",
+                subtitle = "后台自动写入剪贴板（剪贴板同步 / 验证码复制）",
+                icon = painterResource(R.drawable.ic_content_copy),
+                trailing = {
+                    StatusTag(
+                        text = if (overlayOk) "已授权" else "未授权",
+                        tone = if (overlayOk) TagTone.POSITIVE else TagTone.WARNING,
+                    )
+                },
+            ) {
+                Text(
+                    "部分系统（ColorOS 17 等）会在后台拦截剪贴板写入：未授权时，收到对端剪贴板或镜像验证码只能弹通知等你点一下才写进去；授权后后台自动写入与回读校验才能直接生效。这是可选权限，不授权也能正常使用。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (overlayOk) {
+                    Text(
+                        "已授权，后台自动写入可直接生效。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                } else {
+                    Button(
+                        onClick = {
+                            if (!OverlayAccess.openSettings(ctx)) {
+                                LinkHub.log("无法打开「显示在其他应用上层」设置页")
+                                Toast.makeText(
+                                    ctx.applicationContext,
+                                    "打不开系统设置页，请手动前往：应用信息 → 显示在其他应用上层",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("去开启「显示在其他应用上层」")
+                    }
+                }
+                if (OverlayAccess.isMiuiFamily()) {
+                    Text(
+                        "小米 / Redmi / POCO 还需要在同一权限页把「后台弹出界面」设为允许，后台拉起透明页补写才不会被拦。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            runCatching { ctx.startActivity(OverlayAccess.backgroundStartIntent(ctx)) }
+                                .onFailure { LinkHub.log("无法打开小米权限编辑页：${it.message}") }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("打开小米权限编辑页（后台弹出界面）")
+                    }
+                }
+            }
+        }
+        item {
             // ---------------- 主页编辑 ----------------
             // 只存本机偏好、不同步对端；改动立即回调给 MirrorScreen 落盘并让主页按新顺序重组
             Spacer(Modifier.height(Spacing.gap))
@@ -2514,6 +2953,7 @@ private fun SettingsPanePreview() {
     DualLinkTheme(dynamicColor = false) {
         SettingsPane(
             batteryOk = true,
+            overlayOk = false,
             guide = RomGuide.Guide(
                 rom = RomGuide.Rom.HYPER_OS,
                 steps = listOf("示例省电步骤一", "示例省电步骤二"),
@@ -2653,5 +3093,136 @@ private fun SwitchRowPreview() {
             SwitchRow("主力机 → 备用机", true) {}
             SwitchRow("收到镜像通知时震动", false) {}
         }
+    }
+}
+
+/**
+ * 「本机允许被对端唤醒的音乐软件」多选弹窗（2026-12-27）。
+ *
+ * 列出本机可启动应用（带搜索），整行点击切换勾选；改动即时保存并经 `/media/wake` 同步给对端。
+ * 最多选 [MEDIA_WAKE_MAX_APPS] 个（选满后再点未选项只提示、不加入）。这里勾的是「对端可以拉起
+ * 本机哪些应用」——对端按包名请求，本机只放行本列表里的包，对端不能借这个帧启动任意应用。
+ */
+@Composable
+private fun MediaWakePickerDialog(
+    apps: List<AppEntry>,
+    selected: List<MediaWakeApp>,
+    onToggle: (AppEntry) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    var limitHit by remember { mutableStateOf(false) }
+    val keyword = query.trim()
+    val selectedPkgs = remember(selected) { selected.map { it.pkg }.toSet() }
+    val visible = remember(keyword, apps) {
+        if (keyword.isEmpty()) apps
+        else apps.filter {
+            it.label.contains(keyword, ignoreCase = true) ||
+                it.pkg.contains(keyword, ignoreCase = true)
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("本机允许被对端唤醒的软件") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "勾选对端可以在本机拉起的音乐软件（已选 ${selected.size}/$MEDIA_WAKE_MAX_APPS）；" +
+                        "改动立即同步，对端只能唤醒这里勾选的应用。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    singleLine = true,
+                    label = { Text("搜索应用名或包名") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (limitHit) {
+                    Text(
+                        "最多选 $MEDIA_WAKE_MAX_APPS 个，先取消一个再选",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                if (visible.isEmpty()) {
+                    Text(
+                        "没有匹配的应用",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp)
+                    ) {
+                        items(visible, key = { it.pkg }) { app ->
+                            val checked = app.pkg in selectedPkgs
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        if (!checked && selected.size >= MEDIA_WAKE_MAX_APPS) {
+                                            limitHit = true
+                                        } else {
+                                            limitHit = false
+                                            onToggle(app)
+                                        }
+                                    }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(checked = checked, onCheckedChange = null)
+                                Column(
+                                    Modifier
+                                        .weight(1f)
+                                        .padding(start = 8.dp)
+                                ) {
+                                    Text(app.label, style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        app.pkg,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("完成") }
+        },
+    )
+}
+
+@Preview(name = "唤醒应用选择 · 浅色", showBackground = true, widthDp = 360, heightDp = 640)
+@Preview(
+    name = "唤醒应用选择 · 深色",
+    showBackground = true,
+    widthDp = 360,
+    heightDp = 640,
+    uiMode = Configuration.UI_MODE_NIGHT_YES,
+)
+@Composable
+private fun MediaWakePickerPreview() {
+    DualLinkTheme(dynamicColor = false) {
+        MediaWakePickerDialog(
+            apps = listOf(
+                AppEntry("com.netease.cloudmusic", "网易云音乐"),
+                AppEntry("com.tencent.qqmusic", "QQ音乐"),
+                AppEntry("com.kugou.android", "酷狗音乐"),
+            ),
+            selected = listOf(
+                MediaWakeApp("com.netease.cloudmusic", "网易云音乐"),
+                MediaWakeApp("com.tencent.qqmusic", "QQ音乐"),
+            ),
+            onToggle = {},
+            onDismiss = {},
+        )
     }
 }

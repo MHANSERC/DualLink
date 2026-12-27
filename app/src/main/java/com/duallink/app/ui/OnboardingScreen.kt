@@ -100,6 +100,7 @@ import com.duallink.app.prefs.Prefs.primaryToSecondary
 import com.duallink.app.prefs.Prefs.role
 import com.duallink.app.prefs.Prefs.secondaryToPrimary
 import com.duallink.app.rom.NearbyPermGuide
+import com.duallink.app.rom.OverlayAccess
 import com.duallink.app.rom.RomGuide
 import com.duallink.app.ui.components.ConnectionActionRow
 import com.duallink.app.ui.components.SectionCard
@@ -112,17 +113,24 @@ import kotlinx.coroutines.delay
 // ---------------------------------------------------------------- 引导流程（纯逻辑，可单测）
 
 /**
- * 首次引导的五个步骤，声明顺序就是执行顺序。
+ * 首次引导的六个步骤，声明顺序就是执行顺序。
  *
- * 对应方案 §6.4「首次引导向导」：① 角色选择 ② 蓝牙权限 ③ 配对 ④ 通知访问权 ⑤ 电池设置。
+ * 对应方案 §6.4「首次引导向导」：① 角色选择 ② 蓝牙权限 ③ 配对 ④ 通知访问权
+ * ⑤ 后台可见（可选） ⑥ 电池设置。
  * 原方案第 ③ 步的 CDM 关联已随 CDM 整体移除（2026-12-11，对手机↔手机无保活收益），
  * 这一步改为「系统蓝牙配对 + 可选直连」。
+ *
+ * 第 ⑤ 步「后台可见」（显示在其他应用上层）是 2026-12-26 补的可选步骤：
+ * ColorOS 17 等系统把后台写剪贴板做成 AppOps 前台门，不授权时「剪贴板同步」与
+ * 「验证码复制」的后台自动写入都会被拦下、只能弹通知等用户点一下；这一步给出说明与
+ * 一键跳转，但不作为强制步骤（可随时跳过，不阻塞完成，重入引导也不把它当起点）。
  */
 internal enum class OnboardingStep(val title: String) {
     ROLE("选择角色"),
     BLUETOOTH("蓝牙权限"),
     PAIR("配对与连接"),
     NOTIFICATION("通知使用权"),
+    OVERLAY("后台可见"),
     BATTERY("电池与后台"),
 }
 
@@ -137,6 +145,8 @@ internal data class OnboardingStatus(
     val connected: Boolean = false,
     val notifAccess: Boolean = false,
     val postNotifOk: Boolean = false,
+    /** 「显示在其他应用上层」是否已授权（可选步骤，不阻塞引导）。 */
+    val overlayGranted: Boolean = false,
     val batteryIgnored: Boolean = false,
 )
 
@@ -175,13 +185,15 @@ internal object OnboardingFlow {
         OnboardingStep.PAIR -> status.connected || status.pairedCount > 0
         // 通知使用权与通知发送权限都在这一步里，两样都给才算完成
         OnboardingStep.NOTIFICATION -> status.notifAccess && status.postNotifOk
+        // 「后台可见」是可选项：只用于状态展示与返回后自动继续，不阻塞引导
+        OnboardingStep.OVERLAY -> status.overlayGranted
         OnboardingStep.BATTERY -> status.batteryIgnored
     }
 
     /**
      * 重入引导（从主页「打开权限引导」进来）时的起始步骤：
      * 直接落在第一个还没搞定的权限/设置步骤上，不用从角色重新翻一遍。
-     * 配对是可选项，不作为起点判据；全部满足时回到第一步。
+     * 配对与「后台可见」都是可选项，不作为起点判据；全部满足时回到第一步。
      */
     fun initialStep(firstRun: Boolean, status: OnboardingStatus): OnboardingStep {
         if (firstRun) return OnboardingStep.ROLE
@@ -196,23 +208,23 @@ internal object OnboardingFlow {
     /**
      * 从系统设置返回后是否应当自动进入下一步。
      *
-     * 只对「通知使用权」这一步生效：方案 §6.5 要求流程是
-     * 「检测未授权 → 说明用途 → 一键跳转 → 返回后自动检测并继续」。
+     * 只对「通知使用权」与「后台可见」这两步生效：这两步都要跳到系统设置页手动授权，
+     * 流程是「检测未授权 → 说明用途 → 一键跳转 → 返回后自动检测并继续」。
      * 没点过跳转（[pendingReturn] 为 false）或条件仍未满足时一律不前进，避免抢走用户的操作。
      */
     fun shouldAutoAdvance(
         step: OnboardingStep,
         pendingReturn: Boolean,
         status: OnboardingStatus,
-    ): Boolean = pendingReturn && step == OnboardingStep.NOTIFICATION && !isLast(step) &&
-        isSatisfied(step, status)
+    ): Boolean = pendingReturn && (step == OnboardingStep.NOTIFICATION || step == OnboardingStep.OVERLAY) &&
+        !isLast(step) && isSatisfied(step, status)
 }
 
 // ---------------------------------------------------------------- 引导主界面
 
 /**
  * 首次引导向导（#27 首次引导合一）：把原来散在「开始界面 / 主页授权卡 / 设置页省电设置」
- * 里的几件事串成一条链 —— 角色 → 蓝牙权限 → 配对与连接 → 通知使用权 → 电池与后台。
+ * 里的几件事串成一条链 —— 角色 → 蓝牙权限 → 配对与连接 → 通知使用权 → 后台可见 → 电池与后台。
  *
  * 入口有两个：
  * - 首次安装：MainActivity 在 startPermissionDone=false 时直接进本页（[firstRun] = true）；
@@ -252,6 +264,11 @@ fun OnboardingScreen(firstRun: Boolean, onDone: () -> Unit) {
     var pendingReturn by rememberSaveable { mutableStateOf(false) }
     var notifOpenError by remember { mutableStateOf("") }
 
+    var overlayOk by remember { mutableStateOf(OverlayAccess.isGranted(ctx)) }
+    // 用户点了「去开启后台可见」后置 true：回到前台一旦检测到已授权就自动进入下一步
+    var overlayPendingReturn by rememberSaveable { mutableStateOf(false) }
+    var overlayOpenError by remember { mutableStateOf("") }
+
     var batteryOk by remember { mutableStateOf(RomGuide.isBatteryOptimizationIgnored(ctx)) }
     var batteryOpenError by remember { mutableStateOf("") }
     // 每次 ON_RESUME 自增：只用来告诉组合「刚从系统页回来」，不参与任何业务判据
@@ -262,6 +279,7 @@ fun OnboardingScreen(firstRun: Boolean, onDone: () -> Unit) {
         btGranted = hasBtPermissions(ctx),
         notifAccess = Prefs.isNotificationAccessGranted(ctx),
         postNotifOk = postNotificationsGranted(ctx),
+        overlayGranted = OverlayAccess.isGranted(ctx),
         batteryIgnored = RomGuide.isBatteryOptimizationIgnored(ctx),
     )
     var stepIndex by rememberSaveable {
@@ -275,6 +293,7 @@ fun OnboardingScreen(firstRun: Boolean, onDone: () -> Unit) {
         connected = linkState == LinkState.CONNECTED,
         notifAccess = notifAccess,
         postNotifOk = postNotifOk,
+        overlayGranted = overlayOk,
         batteryIgnored = batteryOk,
     )
 
@@ -288,6 +307,7 @@ fun OnboardingScreen(firstRun: Boolean, onDone: () -> Unit) {
         linkState = LinkHub.state
         notifAccess = Prefs.isNotificationAccessGranted(ctx)
         postNotifOk = postNotificationsGranted(ctx)
+        overlayOk = OverlayAccess.isGranted(ctx)
         batteryOk = RomGuide.isBatteryOptimizationIgnored(ctx)
         tick++
     }
@@ -323,6 +343,14 @@ fun OnboardingScreen(firstRun: Boolean, onDone: () -> Unit) {
     LaunchedEffect(stepIndex, pendingReturn, notifAccess, postNotifOk) {
         if (OnboardingFlow.shouldAutoAdvance(step, pendingReturn, status)) {
             pendingReturn = false
+            OnboardingFlow.next(step)?.let { stepIndex = it.ordinal }
+        }
+    }
+
+    // 「后台可见」同理：点过「去开启」并返回后发现已授权，自动进入下一步
+    LaunchedEffect(stepIndex, overlayPendingReturn, overlayOk) {
+        if (OnboardingFlow.shouldAutoAdvance(step, overlayPendingReturn, status)) {
+            overlayPendingReturn = false
             OnboardingFlow.next(step)?.let { stepIndex = it.ordinal }
         }
     }
@@ -374,6 +402,7 @@ fun OnboardingScreen(firstRun: Boolean, onDone: () -> Unit) {
     val onPrev: (() -> Unit)? = if (prevStep != null) {
         {
             pendingReturn = false
+            overlayPendingReturn = false
             stepIndex = prevStep.ordinal
         }
     } else null
@@ -381,6 +410,7 @@ fun OnboardingScreen(firstRun: Boolean, onDone: () -> Unit) {
     // 系统返回手势：不在第一步时回到上一步；在第一步时交还给外层（重入时收起二级页）
     BackHandler(enabled = prevStep != null) {
         pendingReturn = false
+        overlayPendingReturn = false
         stepIndex = prevStep!!.ordinal
     }
 
@@ -391,6 +421,7 @@ fun OnboardingScreen(firstRun: Boolean, onDone: () -> Unit) {
         onPrev = onPrev,
         onNext = {
             pendingReturn = false
+            overlayPendingReturn = false
             val next = OnboardingFlow.next(step)
             if (next == null) onDone() else stepIndex = next.ordinal
         },
@@ -468,6 +499,28 @@ fun OnboardingScreen(firstRun: Boolean, onDone: () -> Unit) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                     }
+                },
+            )
+
+            OnboardingStep.OVERLAY -> OverlayStep(
+                overlayOk = overlayOk,
+                isMiui = OverlayAccess.isMiuiFamily(),
+                openError = overlayOpenError,
+                onOpenOverlaySettings = {
+                    if (OverlayAccess.openSettings(ctx)) {
+                        overlayPendingReturn = true
+                        overlayOpenError = ""
+                    } else {
+                        overlayOpenError = "无法打开「显示在其他应用上层」设置页"
+                        LinkHub.log(overlayOpenError)
+                    }
+                },
+                onOpenBackgroundStart = {
+                    runCatching { ctx.startActivity(OverlayAccess.backgroundStartIntent(ctx)) }
+                        .onFailure {
+                            overlayOpenError = "无法打开小米权限编辑页：${it.message}"
+                            LinkHub.log(overlayOpenError)
+                        }
                 },
             )
 
@@ -1129,7 +1182,98 @@ private fun NotificationStep(
     }
 }
 
-// ---------------------------------------------------------------- 第 5 步：电池与后台
+// ---------------------------------------------------------------- 第 5 步：后台可见（可选）
+
+@Composable
+private fun OverlayStep(
+    overlayOk: Boolean,
+    isMiui: Boolean,
+    openError: String,
+    onOpenOverlaySettings: () -> Unit,
+    onOpenBackgroundStart: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(Spacing.gap),
+    ) {
+        Text(
+            "这一步是可选的，但建议打开：部分系统（ColorOS 17 实测）会在后台拦截剪贴板写入。没有这个权限时，收到对端剪贴板和镜像通知里的验证码只能弹提示等你点一下才写进剪贴板；授权后后台自动写入才能直接生效。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        SectionCard(
+            title = "显示在其他应用上层",
+            icon = painterResource(R.drawable.ic_shield),
+            trailing = {
+                StatusTag(
+                    text = if (overlayOk) "已授权" else "未授权",
+                    tone = if (overlayOk) TagTone.POSITIVE else TagTone.WARNING,
+                )
+            },
+        ) {
+            if (overlayOk) {
+                Text(
+                    "已授权，后台自动写入剪贴板（剪贴板同步 / 验证码复制）可以直接生效。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            } else {
+                Text(
+                    "打开后：后台写剪贴板、回读校验与透明页补写都能通过系统的前台门，不再需要手动点提示。不打开也能正常使用，只是自动写入会被系统拦下。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Button(
+                    onClick = onOpenOverlaySettings,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(Spacing.iconText))
+                    Text("去开启「显示在其他应用上层」")
+                }
+            }
+            if (openError.isNotEmpty()) {
+                Text(
+                    openError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+
+        if (isMiui) {
+            SectionCard(
+                title = "后台弹出界面（小米 / Redmi / POCO 额外需要）",
+                icon = rememberVectorPainter(Icons.Filled.Settings),
+            ) {
+                Text(
+                    "HyperOS / MIUI 即使开了「显示在其他应用上层」，后台拉起透明页补写仍可能被系统拦下，需要在同一权限编辑页里把「后台弹出界面」也设为允许。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedButton(
+                    onClick = onOpenBackgroundStart,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(Spacing.iconText))
+                    Text("打开小米权限编辑页")
+                }
+            }
+        }
+
+        Text(
+            "没开也可以直接点「下一步」，之后在「设置」页随时能补开这一项。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+// ---------------------------------------------------------------- 第 6 步：电池与后台
 
 @Composable
 private fun BatteryStep(
@@ -1365,6 +1509,23 @@ private fun NotificationStepPreview() {
                 onOpenAccessSettings = {},
                 onOpenAppDetails = {},
                 onRequestPostNotif = {},
+            )
+        }
+    }
+}
+
+@Preview(name = "后台可见步骤 · 浅色", showBackground = true)
+@Preview(name = "后台可见步骤 · 深色", showBackground = true, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+private fun OverlayStepPreview() {
+    DualLinkTheme(dynamicColor = false) {
+        Box(Modifier.padding(12.dp)) {
+            OverlayStep(
+                overlayOk = false,
+                isMiui = true,
+                openError = "",
+                onOpenOverlaySettings = {},
+                onOpenBackgroundStart = {},
             )
         }
     }

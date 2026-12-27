@@ -7,6 +7,7 @@ import com.duallink.app.module.builtin.ClipModule
 import com.duallink.app.module.builtin.FindModule
 import com.duallink.app.module.builtin.LostModule
 import com.duallink.app.module.builtin.NearMuteModule
+import com.duallink.app.module.builtin.OtpModule
 import com.duallink.app.prefs.Prefs.isModuleEnabled
 import com.duallink.app.prefs.Prefs.setModuleEnabled
 import com.duallink.proto.Frame
@@ -66,6 +67,9 @@ object ModuleRegistry {
         // 阶段四 #18：找手机。收发沿用方案预留的 /find/ring、/find/stop（legacyPaths 认领），
         // 另开 /m/builtin_find/ping 自检；对端帧到本机即同步「提音量 + 响铃 + 震动 + 通知」
         { FindModule },
+        // 2026-12-26：验证码复制（独立模块）。不发任何帧，只在镜像通知渲染时识别验证码并挂
+        // 「复制验证码」动作 / 自动写入本机剪贴板；与「剪贴板同步」互不依赖
+        { OtpModule },
     )
 
     /** 挂宿主视图。由 LinkHub 初始化时调用一次，用于发帧、打日志、查能力。 */

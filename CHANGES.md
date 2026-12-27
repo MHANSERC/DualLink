@@ -13,7 +13,7 @@ AIGC:
 
 本文件记录每个可分发构建的对外可见变化。历史条目禁止删除。
 
-> 口径提示（2026-12-25）：下方部分 `## 未发布（...）` 的标题是写作当时状态，对应改动随后均已覆盖到 `v1.1-RC3`；实际发布归属对照见文末「口径勘误与发布归属」（只追加，不删改历史条目）。
+> 口径提示（2026-12-25，2026-12-26 补充）：下方部分 `## 未发布（...）` 的标题是写作当时状态——2026-12-25 及之前的条目随后均已覆盖到 `v1.1-RC3`；2026-12-26 的音乐控制、后台隐藏两条已随 `v1.1-RC4` 发布，README 声明一条在 tag 之后推送 `main`、不进 APK；实际发布归属对照见文末「口径勘误与发布归属」及其 2026-12-26 补充（只追加，不删改历史条目）。
 
 ## v1.1-beta1（versionCode 2）— 兼容性适配版
 
@@ -2551,3 +2551,281 @@ Android 13 及以上，直接装安装包（侧载）的应用开启「通知使
 - 未改动 `LICENSE`（仍为 GPL-3.0 原文），未改代码；仅文档声明，无需重新构建/发布。
 - 该声明不具备技术拦截能力：GitHub 公开仓库仍可被任何人访问，Anthropic 爬虫遵守的是各站点自身 `robots.txt`，仓库内放置的 robots.txt 对 github.com 不生效。
 - 更正（2026-12-26）：声明标题与措辞收窄为只针对 Anthropic / Claude（中文「关于 Claude 的声明」、英文「Notice regarding Claude」），并注明不涉及其他 AI 工具或模型；`LICENSE` 未动。
+
+### 补充（2026-12-26）：v1.1-RC4 与其后的 README 文档提交
+
+- `## 未发布（音乐控制：不允许控制对端时不再锁在播放状态，2026-12-26）`、`## 未发布（设置：新增「后台隐藏」，可在最近任务隐藏卡片，2026-12-26）` 两条的实际归属：dev 提交 `3edd39a`（音乐控制权限闸补全 + 设置页新增后台隐藏）→ `a9d53b3`（release: v1.1-RC4，versionCode 14）→ 合并 `main` `251a192`，即 tag `v1.1-RC4` / GitHub Release 498147827（`DualLink_1.1-RC4.apk`，1,776,071 B，sha256 `df70d452c137f3b237fcc4eefb45a03a51e68c625a27d3dfa4967ad4ebe96a5d`，附件 id 945056719）；签名证书 `c5c18b1e…dcac` 不变，可直接覆盖 v1.1-RC3，协议仍为 V3 帧 + hello v5，与 v1.1-RC3 互通。
+- `## 未发布（README：新增 AI 使用声明（作者意愿，非许可条款），2026-12-26）` 的标题同样只代表写作当时状态：该文档改动经 `8191dc1`（dev，首次新增声明）→ `4c4c9c8`（收窄为只针对 Anthropic / Claude）→ `70d745e`（合并 `main`）→ `f34e1b7`（`main` 网页端补中文呼吁）→ `0c58504`（英文段同步呼吁）推送至 `origin/main` 与 `origin/dev`。属纯文档提交，位于 tag `v1.1-RC4`（`251a192`）之后，未打入 RC4 安装包，无需重新构建/发布；`LICENSE` 未改动（仍为 GPL-3.0 原文）。
+- 截至 2026-12-26，`dev` / `main` / `origin/dev` / `origin/main` 均在 `0c58504`，工作树干净。
+
+## 未发布（主页新增「历史消息」卡片与二级页：按会话查看镜像历史，2026-12-26）
+
+### 改动
+
+- 主页新增「历史消息」卡片（`ui/HomeLayout.kt` 新增 `HomeCard.HISTORY`，id `history`，默认排在最后；可在「设置 → 主页编辑」调整顺序，旧版配置缺少该 id 时由 `HomeLayout.normalize` 自动补在末尾、原相对顺序不变）：显示会话数、消息总数、最近一条预览（来源应用 · 会话标题 + 正文前两行），「查看历史消息」按钮打开二级页。卡片读 `NotifRenderer.historyVersion`（Compose 可观察状态）即时刷新，不新增轮询。
+- 新增「历史消息」二级页 `ui/NotifHistoryScreen.kt`：复用与「消息同步应用」相同的决定容器变换（`ExpandablePage` 从卡片位置长到整屏、返回缩回卡片，系统返回手势先收起二级页；`ExpandableBackdrop` 同步压暗）。按会话列出镜像到本机的通知历史（最近活跃的会话在前；每行显示会话标题、来源应用、条数、最近时间、最新一条预览）；点会话手风琴展开/收起、按时间从旧到新逐条查看（时间 + 正文），较长正文（>48 字或多行）可再点一下展开全文/收起；每次只展开一个会话。只读、不提供删除；空状态与页头写明历史只保存在本机内存，重启应用或进程被回收后会清空。
+- `notif/NotifHistory.kt`：新增 `SessionMeta` / `Session` / `metaFromKey` / `sessionsOf` 纯逻辑——会话快照整理、空会话过滤、元信息缺失逐级兜底（应用名 → 包名，标题 → 包名 → 「未命名会话」）、按最近消息时间倒序（同时间条数多者在前，再按会话键保证稳定）、返回列表副本；不从会话键拆标题（对端通知 id 本身可能含竖线，如 QQ 的 `0|com.tencent.mobileqq|100|null|10234`）。
+- `notif/NotifRenderer.kt`：新增会话展示元信息（应用名 / 归一化标题，随会话 LRU 淘汰一并清理）、`sessions()` 快照读取与 Compose 可观察的 `historyVersion`（每记录一帧历史自增，供主页卡片与二级页即时刷新）；每条会话最多 60 条、最多 128 个会话、内存存储等既有规则不变。
+- 资源：新增 `res/drawable/ic_history.xml`（「历史消息」卡片标题图标，源码注释说明为自绘）。
+- 测试：`NotifHistoryTest` 新增 8 例（会话快照时间倒序与空会话过滤、元信息缺失 / 字段为空逐级兜底、包名与标题皆空退回「未命名会话」、通知 id 含竖线时不误拆标题且标题由元信息原样提供、同时间条数多者在前再按键稳定排序、快照副本与内部列表隔离、空历史）；`HomeLayoutTest` 更新为 6 张卡并新增「旧版配置无历史消息卡自动补末尾」「新卡上移」「末张拖到最前」等边界断言。
+
+### 说明
+
+- 未改动协议、未新增依赖、未改 `AndroidManifest.xml` 与任何只读文件，无新增权限；历史仍只在本机内存（与镜像通知点开后进入的会话历史页同一份数据），不使用磁盘持久化。
+- 验证：`JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :core-proto:test assembleDebug` BUILD SUCCESSFUL（app 136 例、core-proto 88 例全过）。
+- 尚未真机点测（adb 当前无设备在线）：主页卡片预览与点开动画、二级页手风琴展开 / 长文展开、新通知到达时页面实时刷新待真机确认。
+
+## 未发布（监听器手动重绑失败后新增直达通知权限开关的入口，2026-12-26）
+
+### 改动
+
+- `MainActivity.kt`：通知监听告警里的手动「重新绑定」流程增加失败态 `rebindFailed` —— 等完既有观察窗（2.2s + 6s）仍无实例时置位，并在告警里追加两个直达按钮：
+  - 「打开通知权限开关（关闭再打开）」：新增 `openNotifListenerDetail(ctx)`。Android 11+ 优先发 `Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS` 并携带本机监听器 `ComponentName`（ColorOS 17 实测落到「设备和应用通知 → DualLink」页，首屏开关即「授予通知权限」）；个别 ROM 不认详情页时退回 `Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS` 列表页。打不开不崩，原因写日志。
+  - 「去放行自启动 / 后台运行」：复用既有 `RomGuide.openBestSettings`，显示条件改为 `guardFailures >= 3 || rebindFailed`，失败原因写日志。
+- 失败文案改为「仍未连上，请点下方按钮打开通知权限开关，关闭再打开一次」；新增 `LaunchedEffect(listenerAlive, freshness, notifAccess)`：监听器恢复在线或权限被收回时清空 `rebindMsg` 与 `rebindFailed`，避免下次掉线时显示过期结论和无关按钮；再次点「重新绑定」时先复位失败态。
+
+### 说明
+
+- 仅界面与系统设置跳转，不改监听器绑定/重绑逻辑、协议与权限声明；按钮沿用告警的 errorContainer 配色。
+- 验证：`JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :app:assembleRelease` BUILD SUCCESSFUL（app 136 例全过）；release 包覆盖安装两台真机（versionCode 14）。
+- ColorOS 端真机核实（`2edfbb59` / PJZ110 / ColorOS 17）：`am force-stop` 后重启可复现 `NotifListenerService` 的 ServiceRecord `app=null` 假在线，主页正常显示「通知监听未生效，消息无法镜像」与「重新绑定」；点「重新绑定」后约 3s 系统完成绑定、告警自动退场。另用 adb 实测 `ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS` + 组件名在本机解析到 `com.android.settings/.Settings$NotificationAccessDetailsActivity`，页面显示 DualLink 的「授予通知权限」开关。
+- 失败态两个新按钮未在真机实际点过：本次复测时手动重绑直接成功，未进入失败分支（失败分支待系统持续拒绝绑定时再确认）。
+
+## 未发布（历史消息保留来源应用图标，会话点击改为复用通知点击的历史页，2026-12-26）
+
+### 改动
+
+- 来源图标与会话头像角标保留（与镜像通知的 largeIcon 同一套 `NotifIcon.largeIcon` 合成与缓存）：
+  - `notif/NotifHistory.kt`：`SessionMeta` 新增 `appIcon` / `avatar`（Base64 PNG，缺省空串）；`Session` 快照带出同名字段，`sessionsOf` 透传元信息、缺失时为空串。
+  - `notif/NotifRenderer.kt`：记录历史时一并保存每会话的 `appIcon` / `avatar`（后续帧未携带时沿用上次非空值）；新增 `metaOf(session)` 供会话历史页取图标元信息；会话被 LRU 淘汰时元信息一并清理。
+  - `ui/NotifHistoryScreen.kt`：主页「历史消息」卡片最近一条预览、二级页每个会话行都显示来源应用图标（本机装了来源应用优先用本机图标，没装用载荷带来的来源图标兜底；本机「显示聊天头像角标」开关关闭时只留来源图标，与通知一致）。
+  - `notif/MirrorHistoryActivity.kt`：顶部新增「来源图标 + 标题 / 来源说明」头部布局（原来只有纯文字标题）；补齐状态栏 inset（`setOnApplyWindowInsetsListener`），避免图标与标题钻到状态栏下面。
+- 会话点击直接复用点通知的入口：
+  - `notif/NotifRenderer.kt`：抽出 `historyIntent(ctx, session, title, app)`（原 `detailIntent` 改用它），通知点击与历史消息页会话点击共用同一 Intent（相同 extras、`FLAG_ACTIVITY_NEW_TASK` + 独立 taskAffinity）。
+  - `ui/NotifHistoryScreen.kt`：移除二级页内联手风琴展开 / 长文展开（本文件 17:00 左右的「手风琴」实现被本条替代），会话卡片改为可点击行（右侧箭头提示），点击即打开对应会话的 `MirrorHistoryActivity`——与点镜像通知打开的是同一个页面、同样的返回行为；页内统计、空状态、实时刷新保留。
+- 测试：`NotifHistoryTest` 新增「会话快照带出来源图标与会话头像，缺失时为空串」1 例（app 137 例全过）。
+
+### 说明
+
+- 无协议 / 依赖 / 权限 / 清单改动；图标原始 Base64 串随会话元信息存内存，仍受 128 会话 LRU 与 60 条/会话上限约束，进程结束即清。
+- 验证：`JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :app:assembleRelease` BUILD SUCCESSFUL（app 137 例全过）；release 包重装两台真机（versionCode 14）。
+- 真机核实（Xiaomi 17 Max / HyperOS，收到 ColorOS 端镜像来的真实 QQ 通知；截图 `.shots/history-list-real.png`、`.shots/history-detail-real.png`）：主页「历史消息」卡片显示 QQ 图标 + 头像角标 + 最新一条；二级页会话行显示 QQ 图标 + 头像角标；点会话打开与点通知相同的 `MirrorHistoryActivity`（独立任务 t9003，标题左侧带来源图标、状态栏不遮挡、时间 + 正文逐条）；未读消息到达时列表实时刷新；返回回到历史消息页正常。
+
+## 未发布（主页「历史消息」卡片去掉消息预览，2026-12-26）
+
+### 改动
+
+- `ui/NotifHistoryScreen.kt`：主页「历史消息」卡片移除「最近：应用 · 会话 + 最新一条正文」预览块（连同其中的来源图标）；有历史时只显示「共 N 个会话 · M 条消息」与「查看历史消息」按钮，无历史仍显示「还没有历史镜像消息」。二级页会话行、来源图标与点击进入会话历史页（复用点通知效果）均不变。
+
+### 说明
+
+- 原因：主页是最常被截图分享的界面，预览会把聊天标题与正文带到主页；消息内容与来源图标留在点进去后的二级页 / 会话历史页展示（见前一条 17:21 的未发布记录）。
+- 验证：`JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :app:assembleRelease` BUILD SUCCESSFUL（app 137 例全过）；release 包覆盖安装两台真机（versionCode 14）；Xiaomi 真机链接恢复并收到 1 条真实镜像通知后截图确认卡片只显示「共 1 个会话 · 1 条消息」+ 按钮，无任何预览文本（截图 `.shots/history-home-nopreview.png`）。
+
+## 未发布（修复同一 QQ 群聊被拆成多条会话：会话键去掉不可靠的通知 id，2026-12-26）
+
+### 根因
+
+- ColorOS 17 上 QQ 群聊每条消息单独发一条通知：`sbn.key` 里的通知 id 每条都不同（如 `1799383665`、`1799383667`…，真机 `dumpsys notification` 同时可见 30 条同标题不同 id 的 QQ 通知）、标题相同（`烛枫公会| 活跃用户总群 `，尾部带空格）、`groupKey` 相同。旧会话键 `pkg|id|归一化标题` 把通知 id 放进键里，每条消息各起一个会话——历史页出现同标题多条「QQ · 1 条」，同一群被拆成 7 个会话。
+- 2026-12-22 的串台问题（同一通知槽位被复用给不同联系人）靠「键里带标题」已经解决，并不依赖 id；id 对会话归属反而不可靠。
+
+### 改动
+
+- `notif/NotifHistory.kt`：`sessionKey` 改为 `pkg|归一化标题`（标题为空时仍退回 `pkg|id`）；更新顶部说明、方法注释与 `metaFromKey` 注释（会话键格式变化）。代价写入注释：同一应用下两个恰好同名的会话会共用一段历史（通知 id 不可靠后没有额外信息可区分）。
+- `notif/NotifRenderer.kt`：同步 `keyOf` 注释（逻辑未改，直接复用 `NotifHistory.sessionKey`）；`notif/MirrorHistoryActivity.kt` 同步 `EXTRA_SESSION` 注释。
+- `NotifHistoryTest`：把「同名不同通知 id 不能并进同一个会话」改为「同名不同通知 id 仍并进同一会话」（含 QQ 群标题带竖线 / 尾部空格 / 未读角标、3 个不同 id 全部相等）；保留「同一 id 换联系人分桶」「不同应用同名不合并」「空标题退回 pkg|id」等断言。
+- 其它历史合并、图标、复用通知点击页逻辑不变；会话键只存在内存，改键不涉及磁盘迁移。
+
+### 说明
+
+- 验证：`JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :app:assembleRelease` BUILD SUCCESSFUL（app 137 例全过）；release 包重装两台真机（versionCode 14）。真机现象证据来自重装前接收端历史页截图（`.shots` 之外，用户提供）：同标题 7 条会话；以及发送端 `dumpsys notification --noredact` 实时抓到的同标题不同 id 的 QQ 通知。
+- 重装会清空内存历史；修复后的真实 QQ 群消息合并效果待下一批群消息到达后复看（群聊当时停止发言，未在本次窗口内等到新帧）。
+
+## 未发布（新增独立模块「验证码复制」：镜像通知识别验证码、通知快捷复制、可自动写入剪贴板，2026-12-26）
+
+### 新增模块
+
+- 新增内置模块「验证码复制」（`module/builtin/OtpModule.kt`，`MODULE_ID = "builtin_otp"`，version 1.0.0），已在 `ModuleRegistry` 注册，模块页自动出现详情与设置页；独立于「剪贴板同步」模块（不发任何帧、停用互不影响），不读短信、不申请新权限、不改协议。
+- 模块设置（声明式渲染，默认值均开）：
+  - 「验证码自动写入剪贴板」（`auto_copy`，默认开）：镜像通知里识别到验证码时自动复制到本机剪贴板；关闭后只在通知上保留「复制验证码」按钮，点一下才复制。
+  - 「复制成功后撤掉镜像通知」（`dismiss_after_copy`，默认开）：手动点按钮或自动复制成功后立即撤掉那条镜像通知（历史消息仍保留原文）；关闭后通知继续留在通知栏。
+
+### 识别与复制
+
+- `notif/OtpCode.kt`：纯文本识别（无 Android 依赖）。必须同时命中关键词（验证码 / 校验码 / 动态码 / 确认码 / OTP / verification code 等中英文写法）与 4~8 位数字（前后不贴字母数字，不截取手机号/订单号等长数字子串）；只扫描标题 + 最新一条正文；数字与关键词相对位置不限、间隔上限 24 字符，取最近候选（同距离 6 位优先于 4 位）；排除日期时间（`2026-12-26`、`12:30`）、金额（`¥1000`、`1000元`）、脱敏号码（`138****1234`）与「尾号1234」这类账号尾号。没有关键词的纯数字不识别（宁可漏、不乱复制）。
+- `notif/NotifRenderer.kt`：`post()` 里调用 `OtpCopier.isAvailable` + `OtpCode.detect`；命中时给镜像通知加一个 `Notification.Action`「复制验证码 123456」（icon `ic_content_copy`，PendingIntent 指向透明写入页，requestCode 由通知 id 派生、`FLAG_UPDATE_CURRENT` 更新验证码）；`nm.notify` 之后再按开关尝试自动复制。新增 `dismissNow(ctx, notifId)`：立即撤通知并清理待撤任务（不走 800ms 防闪断延迟），只撤通知不清历史；原 `cancelNow` 改为复用它。
+- `otp/OtpCopier.kt`：`autoCopyIfEnabled` 先走 `ClipSync.writeObserved(..., sensitive = true)` 直接写 + 变更回调/回读校验；未确认则拉起透明页 `otp/OtpCopyActivity` 抢焦点补写（3s 看门狗，超时只补日志，通知上的按钮始终保留）；同一条通知 + 同一个验证码只自动复制一次。复制成功后按 `dismiss_after_copy` 决定是否 `NotifRenderer.dismissNow`。日志只记验证码位数与结果，不记内容。
+- `otp/OtpCopyActivity.kt`：透明写入页（沿用 `ClipApplyActivity` 的透明、不吃触摸、零动画、独立 taskAffinity/noHistory/excludeFromRecents、回读重试与 1.6s 硬超时）；用户点按钮（`user_tap=true`）成功/失败弹 Toast「已复制验证码」/「复制失败，请重试」，后台自动补写保持安静；结束 `finishAndRemoveTask()`。
+- `clip/ClipSync.kt`：`WriteResult`、`writeObserved`、`writeAndVerify` 改为 `internal` 并新增 `sensitive: Boolean = false` 参数；新增 `clipData(text, sensitive)`：`sensitive=true` 时给 `ClipDescription.extras` 写 `EXTRA_IS_SENSITIVE = true`（Android 13+ 系统剪贴板浮层不预览、输入法不收进剪贴板历史）。现有剪贴板同步调用保持默认 `false`，行为不变。
+- `AndroidManifest.xml`：新增 `.otp.OtpCopyActivity`（`exported=false`、`noHistory`、`excludeFromRecents`、独立 `taskAffinity`、系统半透明主题）；不涉及第三方 SDK 的 permission / provider / service。
+- 文档：`README.md` 中英文模块列表新增「验证码复制」条目，并把「没做的」里的「验证码或短信读取」改为「短信或系统敏感通知读取」（本模块只处理已镜像到本机的通知文本，源设备 Android 15+ 被系统遮盖的敏感通知仍然镜像不过来）。
+
+### 说明
+
+- 未改动协议、依赖、`libs.versions.toml`、根构建脚本、Gradle/JDK 配置与任何只读文件；未改「剪贴板同步」模块的任何设置与帧路由。
+- 验证：`JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :core-proto:test :app:assembleDebug` BUILD SUCCESSFUL；新增 `OtpCodeTest` 20 例（中英文关键词、数字前后位置、4~8 位、前导 0、距离/位数优先、无关键词纯数字、手机号、脱敏号码、日期时间、金额、账号尾号、超长数字串、空输入）与 `OtpModuleTest` 4 例（模块标识、两项默认值、设置声明、说明页分节），app 161 例全过。
+- 尚未真机点测：通知动作按钮展示与点击复制、后台自动写入 / 透明页补写、两个开关在 HyperOS 与 ColorOS 上的表现待双机实测确认。
+
+## 未发布（验证码复制：修复自动复制在受限 ROM 上无感失败，副标题直显验证码，重复同码消息重新复制，2026-12-26）
+
+### 问题与原因
+
+- 实测反馈「两张图的验证码都没识别到」。查 ColorOS 17（`2edfbb59`）日志：两条镜像通知（QQ、短信）都识别出了 6 位验证码，也挂了「复制验证码」动作，但自动复制失败且没有任何可见反馈，折叠的通知卡又看不到动作按钮，体感就是「压根没识别」：
+  - ColorOS 未授权「显示在其他应用上层」时，后台 `setPrimaryClip` 被 AppOps 静默拦掉（`clipboardAccessAllowed: op=30 result=false callingPackage=com.duallink.app`），回读也是空；
+  - 随后的透明页补写被后台启动限制（BAL）拦下且 `startActivity` 不抛异常，只能等 3s 看门狗写一行日志收场。
+- 另一台（HyperOS）复测：同一会话连续发两条同验证码消息，第二条被 `lastAutoKey = notifId|code` 判成重复帧跳过自动复制（新消息时间戳变了，但键里没有 ts）。
+
+### 改动
+
+- `otp/OtpCopier.kt`：
+  - 去重键改为 `notifId|ts|code`（`autoCopyIfEnabled` 新增 `ts` 参数），同一条通知的重复更新仍跳过，新消息同码会重新复制。
+  - 自动复制未确认 → 拉透明页（看门狗 3s→2s）→ 透明页失败/超时/拉起异常时，降级发一条兜底提示通知「已识别验证码：123456 / 点此复制到剪贴板」（独立渠道 `duallink_otp`，HIGH 但静音不震动，锁屏 PRIVATE；点一下走透明页用户手势写入并 Toast，成功后撤掉提示并按开关撤镜像通知）。
+  - 兜底提示带引导动作：未授权「显示在其他应用上层」时显示「开启后台自动复制」直达系统页；小米系已授权时显示「允许后台弹出界面」（复用 `OverlayAccess`）。
+  - `onMirrorRemoved` 在镜像通知被撤掉时清掉对应兜底提示，避免留旧码；新增日志「已识别验证码并弹出点击复制提示」。
+- `notif/NotifRenderer.kt`：
+  - 识别到验证码时通知副标题直接带上验证码：`来自 短信 · 验证码 322261`（多条时 `… · 验证码 322261 · 共 N 条`），折叠态也能确认识别成功。
+  - `dismissNow` 撤镜像通知时通知 `OtpCopier.onMirrorRemoved`；自动复制调用带上 `p.ts`。
+- `module/builtin/OtpModule.kt`：设置摘要与说明页补上副标题显码、点击复制兜底提示、授权「显示在其他应用上层」后自动复制可后台直接生效等说明。
+- `OtpCodeTest` 新增 2 例（短信「…雨课堂验证码是：322261，请不要透露给他人…」与 QQ「该喝喝【XX】您的验证码为123456，5分钟内有效」），确认识别口径本身覆盖这两种真实文案。
+
+### 说明
+
+- 识别逻辑本身未改（日志显示两条均识别为 6 位）；修复的是受限 ROM 上「识别到了但没有任何可见结果」的体验与重复同码去重。
+- 验证：`JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :core-proto:test :app:assembleDebug` BUILD SUCCESSFUL（app 163 例全过）。
+- 真机复测：release 包重新安装到两台设备，待用户确认副标题显码、ColorOS 兜底点击复制提示、授权后自动复制与重复同码消息的表现。
+
+## 未发布（验证码复制：敏感剪贴板标记改为模块开关、默认关闭，2026-12-26）
+
+### 改动
+
+- `module/builtin/OtpModule.kt`：新增设置项「验证码剪贴板标记为敏感内容」（`sensitive_clip`，SWITCH，默认 `false`）+ 读取方法 `sensitiveClipEnabled`。默认关闭时与「剪贴板同步」写入的普通文本行为一致：会出现在键盘上方剪贴板候选条（点选即可粘贴），也可能被输入法收进剪贴板历史；打开后才给 `ClipData` 打 `EXTRA_IS_SENSITIVE`（Android 13+ 候选条/系统剪贴板预览不显示、输入法不入历史）。说明页与设置摘要同步更新。
+- `otp/OtpCopier.kt`：自动复制（`writeObserved`）与透明页写入（`writeAndVerify`）不再写死 `sensitive = true`，改为读 `OtpModule.sensitiveClipEnabled(ctx)`。
+- `OtpModuleTest`：默认值断言补上「敏感标记默认关」，设置声明断言改为三项开关。
+- `OtpCopier.kt` 写回 `sensitive` 参数本身未变（`ClipSync.clipData` 仍是原来的通用能力），剪贴板同步模块行为不变。
+
+### 说明
+
+- 原因：上一版验证码写入固定带敏感标记，Android 13+ 输入法/系统会忽略敏感剪贴板，导致键盘上方候选条不显示，表现为「悄悄写入」；用户要求默认不标记并做成开关。
+- 验证：`JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :core-proto:test :app:assembleDebug` BUILD SUCCESSFUL（app 163 例全过）；release 包重装两台设备（versionCode 仍 14）。
+
+## 未发布（「显示在其他应用上层」补进首次引导 + 设置页常驻入口，2026-12-26）
+
+### 改动
+
+- 首次引导（`ui/OnboardingScreen.kt`）：
+  - `OnboardingStep` 在「通知使用权」与「电池与后台」之间新增可选的「后台可见」（`OVERLAY`），共 6 步；`OnboardingStatus` 新增 `overlayGranted`，判据 `OverlayAccess.isGranted`。
+  - 新增 `OverlayStep` 步骤组件：说明 ColorOS 17 等系统后台拦截剪贴板写入（未授权只能弹提示等用户点一下、授权后后台自动写入直接生效），状态标签「已授权/未授权」，未授权给「去开启『显示在其他应用上层』」按钮（`OverlayAccess.openSettings`）；小米系（`OverlayAccess.isMiuiFamily`）额外提示并在同一页给出「打开小米权限编辑页（后台弹出界面）」按钮；页尾注明可选、随时可在设置页补开。
+  - 点「去开启」后置 `overlayPendingReturn`，从系统设置返回 `ON_RESUME` 刷新 `overlayOk`，`OnboardingFlow.shouldAutoAdvance` 扩展到 `NOTIFICATION` 与 `OVERLAY` 两步：授权成功自动进入下一步；返回/下一步/上一步时同步复位标记。
+  - 「后台可见」与配对一样是可选步骤：`initialStep`（重入引导起点）不把它当判据，未授权不阻塞引导完成。
+  - 新增 `OverlayStepPreview`（浅色/深色）；版本说明与注释同步为 6 步。
+- 设置页常驻入口（`MainActivity.kt`）：
+  - 新增「显示在其他应用上层」卡片（副标题「后台自动写入剪贴板（剪贴板同步 / 验证码复制）」）：右侧状态标签「已授权/未授权」，未授权时给「去开启『显示在其他应用上层』」按钮（`OverlayAccess.openSettings`，失败 Toast + 日志）；小米系额外显示「打开小米权限编辑页（后台弹出界面）」按钮。`overlayOk` 状态随主页轮询（约 1.2s）刷新，从系统设置返回即可见；设置页预览补参数。
+- 文档：无协议 / 依赖 / 只读文件改动；`OtpModule` 说明页上一轮已说明该权限作用，本次未再改。
+
+### 说明
+
+- 这是可选权限：未授权时验证码复制仍可通过通知动作 / 兜底提示点击复制，「剪贴板同步」仍走原来的三段兜底；授权后 ColorOS 等系统后台自动写入与透明页补写可直接通过。
+- 验证：`JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :core-proto:test :app:assembleDebug` BUILD SUCCESSFUL；`OnboardingFlowTest` 更新为 6 步顺序/步号/进度，新增「后台可见判据」「返回自动前进_后台可见」「起始步骤_后台可见可选」3 例，app 166 例全过。
+- release 包重装两台真机，待用户验证首次引导第 5 步展示与跳转、设置页卡片状态刷新与入口。
+
+## 未发布（历史消息二级页：会话卡片支持左滑删除，2026-12-27）
+
+### 改动
+
+- `notif/NotifHistory.kt`：新增纯逻辑 `removeSession(history, key)`——从历史表里就地删掉一个会话并返回是否真的删掉；键为空 / 空白、会话不存在（已删过 / 已被 LRU 淘汰）返回 `false` 且不动表。
+- `notif/NotifRenderer.kt`：新增 `removeSession(session)`——在历史锁内删掉该会话的历史条目与展示元信息，并自增 `historyVersion`（主页「历史消息」卡片与二级页随之刷新）；会话不存在 / 键为空白时返回 `false`、不刷版本号。只动本机内存，不撤通知栏镜像、不动对端 / 对账账本；同一会话之后再来新消息，由 `historyOf` 的 `getOrPut` 重新建一段从新消息开始的历史。
+- `ui/NotifHistoryScreen.kt`：二级页会话卡片外包一层 Material3 `SwipeToDismissBox`（`rememberSwipeToDismissBoxState` + 仅开启 `EndToStart` 方向，`enableDismissFromStartToEnd = false`），左滑露出 `errorContainer` 红底 + 删除图标「删除」（`SwipeDeleteBackground`，与卡片同圆角）；滑过阈值松手、落定到 `EndToStart` 后由 `onDismiss` 调 `NotifRenderer.removeSession` 删除该会话，日志只记条数不记标题正文；列表头提示补「左滑删除」，`NotifHistoryContent` 增加 `onDeleteSession` 参数、预览同步补参；KDoc 去掉「只读、不提供删除」旧描述。
+- `NotifHistoryTest`：新增 5 例——删除只删目标会话其余保留、不存在 / 空键 / 空白键返回 `false` 不改表、重复删除第二次返回 `false`、删掉最后一个会话后快照为空且空表删除安全、删除后同会话再来新消息从新消息重新累积。
+
+### 说明
+
+- 删除只作用于本机内存里的历史（历史本来就只存内存、重启应用或进程被回收即清空）：不撤通知栏里正在显示的镜像通知，也不通知对端；对端之后再来该会话的新消息会重新出现为新会话。
+- 会话历史详情页（`MirrorHistoryActivity`）仍只读；本次只在二级页（会话列表）做整段会话的左滑删除，未做逐条消息删除。
+- 验证：`JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :core-proto:test :app:assembleDebug` BUILD SUCCESSFUL（app 171 例全过，`NotifHistoryTest` 31 例）；`assembleRelease` 成功（1,809,515 B，sha256 `04f0dc12…7b89`，versionCode 仍 14），已 `install -r` 覆盖两台真机（保留数据）。真机左滑手势与删除效果待验证（测试时备用机 2edfbb59 历史为空）。
+
+## 未发布（音乐控制：新增「唤醒对端音乐软件」，2026-12-27）
+
+对端没打开音乐 App 时没有活跃 MediaSession，`/media/cmd` 的 PLAY 无处可发（卡片只能显示「没有正在播放的音乐」）。本次在音乐控制卡片新增「唤醒对端音乐软件」：一键让对端把指定的音乐软件拉到前台，等它建立会话后现有播放 / 暂停 / 音量控件即可正常使用；不需要任何新权限（前台服务进程从后台 `startActivity` 在 ColorOS 17 / HyperOS 4.0 真机探针均通过）。设计于 12-27 下午按用户要求改为**两端各自设置自己的「可被对端唤醒」应用列表**（单向同步给对端画按钮、各端最多 8 个，互不影响、不合并）。
+
+- `core-proto/Paths.kt`：新增 `/media/wake`（同步本端可被对端唤醒的应用列表）、`/media/launch`（请求对端启动某个可唤醒应用）、`/media/launch/ack`（回执）。
+- `core-proto/MediaPayload.kt`：新增 `MediaWakeApp`（pkg / app）、`MediaWakeList`（apps + ts；列表压成 `\n` 分隔、pkg 与 app 之间 `\u0001` 的字符串字段，单帧上限 16 条防异常报文，ts 仅诊断不参与合并；坏行跳过而非整帧报错，重名保留先出现的）、`MediaLaunchReq`（id / pkg / ts）、`MediaLaunchAck`（id / ok / reason）。
+- `model/MediaWakePolicy.kt`（新文件）：纯逻辑策略——`isValidWakePkg` 包名校验；`sanitizeWakeApps` 对端列表清洗（非法包名丢弃、按包名去重、展示名去控制字符并截断、上限 8 个）；`mediaWakeRejectReason(requestPkg, allowedPkgs, peerAllowed)` 请求放行判定（顺序 NOT_AUTHORIZED > BAD_PKG > NO_TARGET > NOT_IN_LIST——先看 `peerMayControlMe` 授权，再校验包名合法、本机列表非空、且请求包名在本机列表里——对端不能借这个帧启动任意应用）。
+- `media/MediaWake.kt`（新文件）：本机启动器——`getLaunchIntentForPackage` + `startActivity(NEW_TASK)` 启动指定包，`resolveLabel` 解析本地应用名（解析不到退回同步来的展示名 / 包名）；结果分 Ok / NotInstalled / Failed。
+- `prefs/Prefs.kt`：新增 `mediaWakeApps`（`List<MediaWakeApp>`，本机设置、本机所有，持久化为 `\n` + `\u0001` 字符串；展示名可空，包名为空才丢）；对端发来的列表不写入此项。
+- `link/LinkHub.kt`：新增 `peerWakeApps` 内存态（对端同步来的列表，清洗后保存，断链即清空）；路由 `/media/wake`（清洗后覆盖、列表不变不刷）、`/media/launch`（`peerMayControlMe` + 本机列表校验，回 ack；成功后 1.2s / 2.5s 各 `MediaBridge.refresh()` + 强制补推一次状态，等对端音乐软件建会话）、`/media/launch/ack`（只认在途 id，文案取发送时记录的 `wakePendingLabel`）；`sendMediaWake(ctx, pkg)` 走与 `sendMediaCmd` 相同的权限闸（已连接 + 本机开关 + 方向 + 对端总开关）+ 包名合法性校验，5s 无回执提示超时；`pushMediaWakeConfig` 在握手完成与本机改列表后同步（空列表也发，让对端清掉按钮）；`wakeStatus` / `wakeStatusTone` 供卡片显示结果；断链时作废在途请求并清空 `peerWakeApps`。
+- `MainActivity.kt`：音乐控制卡片新增唤醒区块——「本机允许被对端唤醒」行（本机列表展示 + 设置 / 修改按钮）、按对端列表逐应用画「唤醒对端「X」」按钮（与播放控件同一套 `mediaAllowed` 闸，名字优先用本机解析的同包名应用名，解析不到退回同步名 / 包名）、无列表 / 未连接时的引导文案、结果状态行按语气着色；`MediaWakePickerDialog` 改为多选（搜索应用名 / 包名 + Checkbox + 「已选 N/8」计数 + 选满提示，勾选即保存并经 `pushMediaWakeConfig` 同步，点「完成」关闭），含浅 / 深色 @Preview；复用 `NotifWhitelistScreen.kt` 的 `loadLaunchableApps` / `AppEntry`（改为 internal）。
+- 测试：`MediaWakeTest` 15 例（包名合法 / 空值 / 超长边界 / 非法字符；未授权 / 非法包名 / 空列表 / 不在列表 / 放行；列表清洗去非法 / 去重 / 截断 / 控制字符 / 空输入）；`MediaPayloadTest` 新增 9 例（新帧往返、缺字段默认值、trim、嵌套 JSON 拒绝、ack 缺 ok 默认失败、坏行跳过、重复包名保留首个、单帧上限截断）。
+
+### 说明
+
+- 两端**各自设置自己的列表**：本机列表 = 「对端可以唤醒本机哪些应用」，经 `/media/wake` 单向同步给对端画按钮；对端点按钮只带包名请求，本机按**自己**的列表校验后才启动。旧版「共享单一目标 + `(ts, pkg)` 收敛」方案已废弃，协议字段随之从 `pkg/app/ts` 改为 `apps/ts`，**两端需同装新包**。
+- 唤醒只负责把 App 拉到前台（等价于点桌面图标），不自动播放；音乐软件建立 MediaSession 后对端会收到新的 `/media/state`，再用现有播放键控制。后续可选：唤醒后等会话出现自动补发 PLAY。
+- 安全：`/media/launch` 与 `/media/cmd` 同一套授权闸，且只允许启动本机自己列表里的包；协议帧仍走 V3 加密 + 认证。
+- 验证（改为「各自设置列表」后）：`JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :core-proto:test :app:assembleDebug` BUILD SUCCESSFUL（core-proto 101 例、app 186 例全过，`MediaWakeTest` 15 例）。旧单目标版（12-27 15:47–16:00）曾双机真机实测通过（唤醒成功 / 未安装提示 / 清除设置 / 搜索过滤），但协议与 UI 均已改为各自列表，**两端已同装新构建包（16:07 以 release 签名覆盖安装两台并拉起主页），待真机手测**：多选上限 8、对端列表逐项按钮唤醒成功 / 未安装失败回执、列表修改即时同步、断链后重连握手重发、两端列表不同互不影响；本版尚未上真机。
+- 12-27 16:13 UI 调整（按用户反馈）：唤醒按钮移到音量调整下方；对端应用按钮改紧凑样式——一行三个（`chunked(3)` + 等宽 `weight(1f)`、不足三个补空位）、按钮上只显示软件名（超长省略）；`Prefs` 新增 `mediaWakeConsentOk`（本机布尔、默认 false）——第一次添加唤醒软件时弹「允许 DualLink 打开软件？」确认框（说明只限勾选应用、取消勾选即收回授权），点「允许」才写入并同步、取消不写，之后再添加不再弹；取消勾选不需要确认。
+- 验证（16:13）：`testDebugUnitTest + core-proto:test + assembleDebug + assembleRelease` BUILD SUCCESSFUL（core-proto 101 / app 186），release 1,825,899 B sha256 `8f24ae0a…` 已 `install -r` 覆盖两台并 `force-stop` 后重启主页。
+### 已知限制与权限（12-27 16:17 实测，目标机 DualLink 在后台时）
+
+- 被唤醒的目标机 DualLink 若处在**后台**，`startActivity` 会被系统静默拦截（不抛异常，DualLink 仍回执「✅ 已唤醒」但应用没起来），需目标机授予系统权限：
+  - **显示在其他应用的上层**（`SYSTEM_ALERT_WINDOW`）：Android 后台启动（BAL）门槛；HyperOS 4.0 缺它报 `ActivityTaskManager: Background activity launch blocked! ... BAL_BLOCK`（ColorOS 17 已授权时正常）。
+  - **后台弹出界面**（小米/HyperOS 专有，`MIUIOP(10021)`）：缺它时即便 BAL 放行，仍被 `MIUILOG- Permission Denied Activity` + `Abort background activity starts from <uid>` 拦截。
+- 实测对照（`9e1d07a6` 小米 17 Max / HyperOS 4.0，`appops set` 后从 `2edfbb59` 点唤醒）：仅 10021 allow → `BAL_BLOCK`；仅 SAW allow → `BAL_ALLOW_SAW_PERMISSION` 后仍 MIUI 拒；两者都 allow → 网易云直接置前台，链路成功。
+- 已通过 `appops set com.duallink.app SYSTEM_ALERT_WINDOW allow` 与 `appops set com.duallink.app 10021 allow` 给 `9e1d07a6` 放行；权限引导与失败回执已补进代码（见下条）。
+- 12-27 16:24 权限引导 + 后台被拦时返回失败回执（两条都做进代码）：
+  - `rom/OverlayAccess.kt`：新增 `backgroundStartAllowed(ctx)`——反射 `AppOpsManager.checkOpNoThrow(int,int,String)` 读 MIUIOP 10021 状态（字符串 `MIUIOP(10021)` 不能被 `strOpToOp` 解析，实测 `appops get … 'MIUIOP(10021)'` 报 Unknown operation string）；true=允许 / false=拒绝 / null=读不到或非小米系。
+  - `link/LinkHub.kt`：`routeMediaLaunch` 在授权与列表校验通过后、`MediaWake.launch` 之前做后台启动预检：`isAppVisible()` 用 `ActivityManager.getMyMemoryState` 的 importance，只有 FOREGROUND(100) / VISIBLE(200) 算可见（注意 FOREGROUND_SERVICE=125 数值比 VISIBLE=200 小，不能写 `<= VISIBLE`，第一版踩过这个坑）；不可见时——① 无「显示在其他应用的上层」→ 回执失败「本机 DualLink 在后台且未开启「显示在其他应用的上层」，已被系统拦截」；② 小米系 `backgroundStartAllowed == false` → 回执失败「本机未允许「后台弹出界面」，已被 HyperOS 拦截」；③ 状态读不到（null）记日志后仍尝试。状态读不到时按「可见」处理，不误拦。
+  - `MainActivity.kt`：唤醒设置行下方按状态显示权限提示 +「去开启」：`!overlayOk` 红字提示「显示在其他应用的上层」（`OverlayAccess.openSettings`）；小米系且 `miuiBgOk != true`（轮询里 `backgroundStartAllowed` 刷新）提示「后台弹出界面」（`OverlayAccess.backgroundStartIntent`）；已授权后提示自动消失。
+  - 真机验证（9e1d07a6 主力机后台 + 2edfbb59 点按钮，`uiautomator dump` 定位 + `input tap`）：仅撤销悬浮窗 → 备机显示「❌ 唤醒失败：本机 DualLink 在后台且未开启「显示在其他应用的上层」，已被系统拦截」，主力机未起应用；仅撤销 10021（悬浮窗保留）→「❌ 唤醒失败：本机未允许「后台弹出界面」，已被 HyperOS 拦截」；两项都放行 → 网易云置前台成功。界面提示：10021 被拒时出现提示行，改 allow 后一个轮询周期内消失（反射读取在 HyperOS 4.0 可用）；权限恢复后两台停在 DualLink 主页（主力机）。
+  - 构建：`testDebugUnitTest + core-proto:test + assembleDebug + assembleRelease` BUILD SUCCESSFUL（core-proto 101 / app 186），release 已重装两台并 force-stop 重启。
+- 12-27 16:31 熄屏 / 锁屏唤醒补全（全屏通知 + 「锁屏显示」权限 + 失败回执）：
+  - 实测现象（9e1d07a6 熄屏、SAW + 10021 都已开）：`startActivity` 被 `MIUILOG- Permission Denied Activity KeyguardLocked` + `Abort background activity starts` 拦下；放开 `MIUIOP(10020)`（锁屏显示）后任务能切到锁屏后面，但屏幕仍 `mWakefulness=Dozing`（用户看不到）。
+  - `AndroidManifest.xml`：新增 `USE_FULL_SCREEN_INTENT` 权限（HyperOS 4.0 实测默认 `granted=true`）。
+  - `media/WakeAlert.kt`（新文件）：熄屏唤醒专用高重要性无声渠道 `wake_screen_fsi` + 全屏通知（`setFullScreenIntent` 指向目标应用 LAUNCHER 意图，`CATEGORY_ALARM`，8 秒超时自动消失）；`canUseFullScreen`（Android 14+ `canUseFullScreenIntent()`）与 `settingsIntent`（「全屏通知」设置页，解析不到退回应用详情）。
+  - `media/MediaWake.kt`：抽出 `launchIntent(ctx, pkg)`（LAUNCHER 意图 + NEW_TASK）供普通启动与全屏通知共用。
+  - `rom/OverlayAccess.kt`：抽出 `miuiOpAllowed(ctx, op)`（反射 `checkOpNoThrow(int,int,String)`），`backgroundStartAllowed` 改为 `miuiOpAllowed(ctx, 10021)`；补 10020 =「锁屏显示」用途说明。
+  - `link/LinkHub.kt`：`routeMediaLaunch` 授权 / 列表校验后先判「熄屏或锁屏」（`!PowerManager.isInteractive || KeyguardManager.isKeyguardLocked`）：小米系 `miuiOpAllowed(10020) == false` → 回执失败「本机未允许「锁屏显示」，锁屏时无法唤醒」；未安装 →「本机未安装该应用」；否则发全屏通知，成功回 ok（日志「🌙 已用全屏通知唤醒「X」（熄屏/锁屏）」+ 1.5s / 3s 补推媒体状态）；`WakeAlert.launch` 失败 → 回执「本机熄屏且未开启「全屏通知」权限，无法亮屏唤醒」。非熄屏 / 锁屏才走原来的 BAL 预检 + `startActivity`。
+  - `MainActivity.kt`：权限提示块新增「全屏通知」提示（`!fsiOk` 红字 + 去开启 → `WakeAlert.settingsIntent`）；小米系提示合并为「后台弹出界面与锁屏显示」（`miuiBgOk != true || miuiLockOk != true`）；`fsiOk` / `miuiLockOk` 随轮询刷新。
+  - 真机验证（9e1d07a6 熄屏 + 2edfbb59 点按钮）：熄屏 → 日志「🌙 已用全屏通知唤醒…」，`mWakefulness` 从 `Dozing` 变 `Awake`，`mFocusedApp` 为网易云（锁屏盖在上层，解锁后即网易云——网易云本身不支持锁屏上层显示，无法绕过安全锁屏）；仅撤 10020 → 备机显示「❌ 唤醒失败：本机未允许「锁屏显示」，锁屏时无法唤醒」，恢复 allow 后正常。
+  - 构建：`testDebugUnitTest + core-proto:test + assembleDebug + assembleRelease` BUILD SUCCESSFUL，release 重装两台。
+- 12-27 16:42 熄屏唤醒覆盖所有 ROM（三层兜底 + ColorOS 实测）：
+  - 现象（2edfbb59 ColorOS 17 熄屏实测）：FSI 通知已发（渠道 `mImportance=4`，但 Oplus 日志 `importance=3 / notification_type=others`）、`USE_FULL_SCREEN_INTENT` appops 也已 allow，系统仍不触发亮屏（`mWakefulness` 仍 `Asleep`）；换带默认提示音的渠道（`wake_screen_fsi_v2`）后仍然不亮——确认 ColorOS 不走 FSI 亮屏，不是「无声渠道」的问题。
+  - `AndroidManifest.xml`：新增 `WAKE_LOCK`（普通权限）。
+  - `media/WakeAlert.kt`：渠道改为 `wake_screen_fsi_v2`（保留默认提示音）；新增 `wakeUpScreen(ctx)`——`FULL_WAKE_LOCK | ACQUIRE_CAUSES_WAKEUP | ON_AFTER_RELEASE` 持 4 秒请求亮屏（AOSP PowerManagerService 仍支持，ColorOS 靠它亮屏）。
+  - `link/LinkHub.kt` 熄屏 / 锁屏分支改为三层兜底：① `WakeAlert.wakeUpScreen` 亮屏；② `WakeAlert.launch` 全屏通知；③ 持有「显示在其他应用的上层」豁免时才直接 `startActivity` 把目标应用放到锁屏下层（无悬浮窗时不信任 `startActivity` 的结果，避免被 BAL 静默拦下还回成功）。成功条件 `fsi || canDirectStart`；失败回执「本机熄屏且未开启「全屏通知」权限，无法拉起应用（已尝试亮屏）」；日志区分「🌙 已用全屏通知唤醒…」与「🌙 已亮屏并拉起…（FSI 不可用，走悬浮窗豁免）」。
+  - 真机验证：ColorOS 17（2edfbb59）熄屏 → `Asleep→Awake`、`mFocusedApp=com.netease.cloudmusic`（锁屏盖在上层，解锁即网易云）；HyperOS 4.0（9e1d07a6）熄屏 → 仍 `🌙 已用全屏通知唤醒…`、Awake、netease focused；HyperOS 撤销 `USE_FULL_SCREEN_INTENT` 后 → 降级日志「🌙 已亮屏并拉起…（FSI 不可用，走悬浮窗豁免）」，Awake、netease focused；10020 缺失回执仍生效。
+  - 构建：`testDebugUnitTest + core-proto:test + assembleDebug + assembleRelease` BUILD SUCCESSFUL；release 重装两台；测后恢复主力机 `USE_FULL_SCREEN_INTENT=allow`。ColorOS 上 `USE_FULL_SCREEN_INTENT` 保持 allow、ColorOS 的「显示在其他应用的上层」原本已 allow。
+- 12-27 16:45 其它 ROM 的唤醒权限指引（RomGuide 接入）：
+  - `rom/RomGuide.kt`：新增 `wakeGuide(ctx)`——复用已有的 ROM 识别（11 种：HyperOS / ColorOS / HarmonyOS / MagicOS / OriginOS / Flyme / One UI / myui / RedMagic / MyOS / AOSP），按 ROM 给出唤醒要开的开关步骤；跳转候选依次为（小米系先 `OverlayAccess.backgroundStartIntent`）→ 悬浮窗页 → 全屏通知页 → 该 ROM 原有候选设置页 → 应用详情 / 电池优化页，`openBestSettings` 逐个 try/catch，不假设私有开关一定存在（文案带「如有」）。
+  - `MainActivity.kt`：本机列表非空时在权限提示下方加「唤醒权限设置指引（按本机 ROM）」入口，点击弹 AlertDialog 显示该 ROM 的步骤 +「打开设置页」「关闭」。
+  - 说明：非小米 ROM 的私有开关（后台弹出界面 / 关联启动 / 锁屏显示等）App 读不到状态，无法像 MIUI 那样做自动检测与失败回执；命中与否取决于该 ROM 是否遵从 AOSP 标准路径（唤醒锁 + SAW + FSI）。已实测：HyperOS 4.0、ColorOS 17；项目既有结论其余 ROM（OriginOS / Flyme / MagicOS / One UI / myui / 红魔 / 努比亚）仍无真机回报，需外部测试后用同样方法补私有 op 适配。
+  - 真机核验：ColorOS 备机弹窗标题「唤醒权限指引 · OPPO / 一加 / realme（ColorOS）」、HyperOS 主力机「唤醒权限指引 · 小米 HyperOS / MIUI」，步骤与 ROM 对应；tests + assembleDebug + assembleRelease BUILD SUCCESSFUL，release 重装两台。
+## v1.2-beta1（versionCode 15，2026-12-27）
+
+在 v1.1-RC4 基础上新增「唤醒对端音乐软件」（含熄屏唤醒与跨 ROM 权限指引）与「历史消息会话左滑删除」。协议仍为 V3 帧 + hello v5，签名不变，可从 v1.1-RC4 直接覆盖升级。
+
+### 相对 v1.1-RC4 的变化
+
+- **唤醒对端音乐软件**（音乐控制卡片，音量条下方）：对端没开音乐 App 时没有 MediaSession，PLAY 无处可发；两端各自设置「本机允许被对端唤醒」的音乐软件列表（最多 8 个，首次添加弹「允许 DualLink 打开软件？」确认框），经 `/media/wake` 单向同步给对端画按钮（一行三个、只显示软件名）；对端按自己的列表校验 `/media/launch{pkg}` 并回 `/media/launch/ack`，未安装 / 未授权 / 超时 / 断链均有明确文案。
+- **熄屏 / 锁屏唤醒（三层兜底）**：普通 `startActivity` 熄屏只把任务切到锁屏后、屏幕不亮；改为 全屏通知（`WakeAlert`，`USE_FULL_SCREEN_INTENT`，8s 自动消失）+ `FULL_WAKE_LOCK|ACQUIRE_CAUSES_WAKEUP` 亮屏 + 有悬浮窗豁免时直接拉起。HyperOS 4.0 / ColorOS 17 熄屏均验证可亮屏并拉起目标应用。
+- **权限与失败回执**：`OverlayAccess` 反射读 MIUIOP 10021（后台弹出界面）/ 10020（锁屏显示）；后台或锁屏缺权限时回执明确失败原因（不再误报成功）；卡片按状态显示「显示在其他应用的上层」「全屏通知」「后台弹出界面 / 锁屏显示」提示 + 去开启（授权后自动消失）。
+- **其它 ROM 指引**：`RomGuide.wakeGuide` 按 11 种 ROM 给出唤醒权限步骤 + 设置页跳转候选；主页新增「唤醒权限设置指引（按本机 ROM）」弹窗。
+- **历史消息会话左滑删除**：二级页会话卡片支持左滑删除（只删本机内存历史，不撤镜像通知、不通知对端）。
+- `README.md` 当前版本同步为 `1.2-beta1`（versionCode 15）。
+
+### 版本
+
+- `versionCode 14 → 15`，`versionName "1.1-RC4" → "1.2-beta1"`。
+- 协议仍为 V3 帧 + hello v5；新增三条业务路径 `/media/wake`、`/media/launch`、`/media/launch/ack`（唤醒功能需两端均为本版）。
+- 签名证书不变（release，SHA-256 `c5c18b1e…dcac`），可直接覆盖 v1.1-RC4；Manifest 新增 `USE_FULL_SCREEN_INTENT`、`WAKE_LOCK`（无新增第三方依赖）。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :core-proto:test :app:assembleRelease`：BUILD SUCCESSFUL（core-proto 101 例、app 186 例全过）。
+- 双机真机（9e1d07a6 Xiaomi 17 Max / HyperOS 4.0 ↔ 2edfbb59 Redmi Note 12 Turbo / ColorOS 17）：各自多选应用、对端按钮逐项唤醒、未安装 / 权限缺失回执、列表即时同步、后台 / 熄屏 / 锁屏三层兜底、ROM 权限指引弹窗均已验证。
+- 包体：`DualLink_1.2-beta1.apk` 1,842,355 字节，sha256 `5cde0802…9480`，versionCode 15 / versionName 1.2-beta1，签名证书 `c5c18b1e…dcac`。
+
+### 已知限制
+
+- 安全锁屏无法被第三方 App 绕过：熄屏 / 锁屏唤醒后屏幕亮起，解锁即见目标应用（目标应用不支持锁屏上层显示）。
+- 其它 ROM（OriginOS / Flyme / MagicOS / One UI / myui / 红魔 / 努比亚）无实机验证，走标准三层兜底 + ROM 权限指引，待外部回报。
+- 其余历史遗留 / 未点测项以《DualLink-待办清单-2026-12-10.md》为准。

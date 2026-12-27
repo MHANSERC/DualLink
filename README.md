@@ -4,7 +4,7 @@
 
 两台安卓手机之间拉一条经典蓝牙（RFCOMM）长时间静默连接，用来把通知镜像到另一台、在另一台控制音乐。没有服务器、没有账号、不用连同一个局域网，App 不申请 `INTERNET` 权限，数据只在这两台手机之间走。
 
-现在还是 RC，最新安装包放在 [Releases](https://github.com/MHANSERC/DualLink/releases)，当前版本 `1.1-RC4`（versionCode 14），每一版的改动记在 [CHANGES.md](CHANGES.md)。
+现在还是 RC，最新安装包放在 [Releases](https://github.com/MHANSERC/DualLink/releases)，当前版本 `1.2-beta1`（versionCode 15），每一版的改动记在 [CHANGES.md](CHANGES.md)。
 
 ## 我能帮你做什么
 
@@ -16,6 +16,7 @@
   - 防丢报警：蓝牙断开后先冷静几秒再报警，响铃、震动、通知可以选。**全新安装默认关闭**，需要时到「模块 → 防丢报警」打开（旧版升级保留你原来的开关）。
   - 靠近自动静音：两台连上时，本机对要镜像的通知不响也不震，交给对端提醒。默认关闭。
   - 找手机：点一下让对端按闹钟通道响铃、循环震动并弹一个带「停止响铃」的通知，静音也能听到，最长响 120 秒。
+  - 验证码复制：镜像通知里出现验证码（带「验证码 / 校验码 / OTP / verification code」等关键词 + 4~8 位数字）时，展开通知可点「复制验证码 123456」，默认还会自动写进本机剪贴板；「复制成功后撤掉镜像通知」可按需开关。独立模块，关闭剪贴板同步不影响它。
   - 美术皮肤：一套可以整个关掉的视觉效果，状态圆点 / 主按钮发光、充电时边线律动之类。
 - **其他**：首次启动有 5 步引导（选角色 → 蓝牙权限 → 配对连接 → 通知使用权 → 电池与后台）；主页卡片可以在设置里长按拖动排序；能识别 ColorOS / HyperOS / OriginOS / Flyme / HarmonyOS / MagicOS / One UI / myui（联想摩托罗拉）/ RedMagic OS（红魔）/ MyOS（努比亚 / 中兴）/ AOSP，并按 ROM 给后台保活步骤和跳转；设置页有兼容性自检，可以把诊断报告一键复制出来发我；页面顶部固定放了仓库地址。
 
@@ -25,7 +26,7 @@
 
 ## 没做的
 
-- 文件 / 图片传输、验证码或短信读取、无障碍读剪贴板、应用接续，不做。传文件是厂商互联已经覆盖了，剩下的要的权限太多。
+- 文件 / 图片传输、短信或系统敏感通知读取、无障碍读剪贴板、应用接续，不做。传文件是厂商互联已经覆盖了，剩下的要的权限太多。
 - 云端中转和账号体系不做。
 - 协议里留了 `/poke`（戳一下）的路径，还没实现。
 
@@ -96,7 +97,7 @@ JDK 17 以上（Android Studio 自带的 JBR 就行），Gradle 9.6、AGP 9.5.3�
 
 Two Android phones keep a long-lived Classic Bluetooth (RFCOMM) link between them: one mirrors its notifications to the other, and you can control music playback on the other phone from either side. No server, no account, no shared Wi-Fi, no `INTERNET` permission — traffic only goes directly between the two devices.
 
-Still in RC. Grab the latest APK from [Releases](https://github.com/MHANSERC/DualLink/releases); the current build is `1.1-RC4` (versionCode 14), and per-release notes live in [CHANGES.md](CHANGES.md).
+Still in RC. Grab the latest APK from [Releases](https://github.com/MHANSERC/DualLink/releases); the current build is `1.2-beta1` (versionCode 15), and per-release notes live in [CHANGES.md](CHANGES.md).
 
 ## What it does
 
@@ -108,6 +109,7 @@ Still in RC. Grab the latest APK from [Releases](https://github.com/MHANSERC/Dua
   - Lost-phone alarm: after a Bluetooth disconnect it waits a short cool-down, then rings / vibrates / posts a notification — you pick which. **Off by default on a fresh install** — enable it in Modules → Lost-phone alarm (upgrades keep your existing switch).
   - Auto-mute when near: while both phones are connected, notifications that would be mirrored stay silent and still on this phone, leaving the alerting to the other phone. Off by default.
   - Find phone: one tap makes the other phone ring on the alarm stream, vibrate continuously and post a notification with a "Stop ringing" button; it is audible even when silenced, and stops after at most 120 seconds.
+  - Verification-code copy: when a mirrored notification contains a verification code (a keyword such as "verification code" / "OTP" plus 4–8 digits), expand the notification and tap "Copy verification code 123456"; by default it is also copied to the local clipboard automatically, and a switch controls whether the mirrored notification is dismissed after a successful copy. Separate module — turning off Clipboard sync does not affect it.
   - Art skin: an optional visual skin — glowing status dot / primary buttons, a soft edge animation while charging, and so on.
 - **Peer confirmation for sensitive changes**: disabling Find phone, or disabling / changing settings of the Lost-phone alarm, only takes effect after the connected peer taps "Allow"; a denial, a 60-second timeout or a dropped link leaves everything unchanged.
 - **Other bits**: a 5-step first-run wizard (role → Bluetooth permissions → pairing/connection → notification access → battery/background); home cards can be reordered by long-press and drag in Settings; ROM detection for ColorOS / HyperOS / OriginOS / Flyme / HarmonyOS / MagicOS / One UI / myui (Lenovo Motorola) / RedMagic OS / MyOS (RedMagic / Nubia / ZTE) / AOSP with per-ROM keep-alive steps and intents; a compatibility self-check that copies a diagnostic report to the clipboard; a pinned repository link at the top of Settings.
@@ -118,7 +120,7 @@ Background killing is the usual pain on Chinese OEM ROMs. DualLink holds the lin
 
 ## Not planned
 
-- File/image transfer, OTP or SMS reading, clipboard reading via accessibility services, app hand-off. Most are already covered by vendor interconnects; the rest ask for too many permissions.
+- File/image transfer, SMS or system sensitive-notification reading, clipboard reading via accessibility services, app hand-off. Most are already covered by vendor interconnects; the rest ask for too many permissions.
 - Cloud relay and accounts are out of scope.
 - `/poke` has a reserved path in the protocol but no implementation yet.
 
