@@ -2829,3 +2829,149 @@ Android 13 及以上，直接装安装包（侧载）的应用开启「通知使
 - 安全锁屏无法被第三方 App 绕过：熄屏 / 锁屏唤醒后屏幕亮起，解锁即见目标应用（目标应用不支持锁屏上层显示）。
 - 其它 ROM（OriginOS / Flyme / MagicOS / One UI / myui / 红魔 / 努比亚）无实机验证，走标准三层兜底 + ROM 权限指引，待外部回报。
 - 其余历史遗留 / 未点测项以《DualLink-待办清单-2026-12-10.md》为准。
+
+## 未发布（蓝牙耳机流转 · M0 反射探针验证，2026-12-27）
+
+- 新增临时调试入口：`diag/AudioProbe.kt` + `ui/AudioProbeCard.kt`（设置页最底部「蓝牙耳机流转 · M0 探针（调试）」卡片）。功能：列出全部已配对设备及 A2DP / HFP 状态；按设备反射调用 `BluetoothA2dp.disconnect / connect(BluetoothDevice)`、`BluetoothHeadset.disconnect(BluetoothDevice)`；可开关的广播监听（A2DP / HFP 连接状态 + ACL 上下线）。结果全部写入「日志」页（MAC 走 `LinkHub.maskedMac` 脱敏），调用后 2.5s 自动回读状态。仅用户点击触发、无 exported 组件、不改 Manifest、无新依赖。
+- 真机结果（Xiaomi 17 Max / HyperOS 4.0 与 Redmi Note 12 Turbo / ColorOS 17，均 Android 17 / targetSdk 37，仅持 `BLUETOOTH_CONNECT`）：三项反射**全部放行**，两机 logcat 我方进程均无 `hiddenapi` / `Accessing hidden` 记录——
+  - HyperOS：`A2DP.disconnect` → true（0ms），广播 已连接→断开中→未连接（约 0.75s），HFP 仍已连接；`HFP.disconnect` → true（3ms），+0.2s ACL 已断开；`A2DP.connect` → true（1ms），+1.2s A2DP 已连接。
+  - ColorOS：`A2DP.connect`（接管）→ true（11ms），+1.7s ACL、+2.5s A2DP 已连接、+6s HFP 由耳机自连；`A2DP.disconnect` / `HFP.disconnect` 同样成功（HFP 断开后 +0.2s ACL 释放）。
+  - 端到端手动流转（小米断 A2DP+HFP → Redmi 反射 connect 接管）成功，期间小米侧无回连广播；反向同样成功。测后耳机已还原回小米机，两端广播监听已停。
+- 结论：评估报告主线「普通 App 反射 A2DP connect/disconnect + HFP disconnect」在目标两台机成立，不需要 Shizuku / `BLUETOOTH_PRIVILEGED`；可进入正式「手动一键流转」模块开发（对端确认复用 `GuardConfirm`）。探针为临时入口，正式模块落地时移除或收编。
+- 单测：新增 `AudioProbeTest` 7 例（设备名兜底 / 音频大类 / 状态文案 / 快照行）；`JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :core-proto:test assembleDebug` 与 `:app:assembleRelease` 通过；release 包（versionCode 15，同 RC 签名，sha256 `010b88e2…b990`）`install -r -d` 覆盖安装两台验证（保留配对与配置）。
+
+## 未发布（蓝牙耳机流转：正式模块「手动一键流转」，2026-12-27）
+
+- **新增内置模块 `builtin_audio`「蓝牙耳机流转」**（默认启用模块、开关「允许耳机流转」默认关；两机都打开才能流转）：
+  - `audio/AudioHandover.kt`：手动一键流转状态机。发起端 `WAIT_ACK → RELEASING_A2DP → RELEASING_HFP → GUARD`，接管端 `WAIT_CONFIRM → WAIT_GO → CONNECTING`；A2DP / HFP 断开与连接一律以广播 + 状态回读为准（不以反射返回 true 判成功）；失败 / 超时 / 断链 / 策略关闭时回滚重连本机耳机；回连顶回有 12s 窗口、最多 4 次、500ms 最小间隔。
+  - `audio/AudioBridge.kt`：蓝牙侧读状态 + 反射调用（`BluetoothA2dp.connect/disconnect`、`BluetoothHeadset.disconnect`）；日志 MAC 走 `LinkHub.maskedMac` 脱敏。
+  - `audio/AudioHandoverCodec.kt` + `audio/AudioGuardPolicy.kt`：四条消息编解码（`/audio/handover/req|ack|go|result`，宿主静态路由不受模块启停影响）、原因码文案、回连顶回判定纯逻辑；MAC 校验归一化、畸形输入返回 null 不抛异常。
+  - `module/builtin/AudioModule.kt` + `ModuleRegistry`：声明式开关 / 使用说明 / `ping` 自检帧；启停、开关变更、链路连接时预热蓝牙代理并驱动策略变更中止。
+  - `ui/AudioHandoverCard.kt`（`ModuleDetailScreen` 在模块 id 匹配时插入）：每 1s 刷新设备/A2DP/HFP 状态与代理状态；只给「当前 A2DP 已连接本机」的耳机画「把「X」切到对端」按钮；状态行显示进行中 / 最近一次结果与失败原因。
+  - 对端确认：`MainActivity` 前台弹 AlertDialog（允许 / 拒绝），后台 / 锁屏弹高优先级通知（`AudioHandoverReceiver`，Manifest `exported=false`）；30s 超时自动拒绝并回执。
+  - `Paths.kt` 新增 `AUDIO_HANDOVER_REQ/ACK/GO/RESULT`；`LinkHub` 静态路由表接 4 条 + `setState` 断链时中止流转；`MainActivity` 设置页移除 M0 临时探针卡片，删除 `diag/AudioProbe.kt`、`ui/AudioProbeCard.kt`、`AudioProbeTest.kt`（已收编）。
+- **真机验证（Xiaomi 17 Max / HyperOS 4.0 ↔ Redmi Note 12 Turbo / ColorOS 17，均 Android 17；耳机 MOONDROP PILL 两机均已配对）**：
+  - 正向小米 → Redmi：对端弹窗（耳机名 + 脱敏 MAC）→ 允许 → 小米 A2DP.disconnect true、广播 断开中→未连接，HFP.disconnect true、HFP 未连接 → 350ms 后发 GO → Redmi A2DP.connect true、ACL +1.7s、A2DP 已连接 +3.0s → Redmi 回执成功，小米显示「已完成（不含人工确认等待约 4s）」；最终 Redmi A2DP/HFP 已连接（HFP 约 +6s 由耳机自连），小米无残留，期间无回连广播。
+  - 反向 Redmi → 小米：同样成功，Redmi 显示「已切到对端（10.2s，含人工确认等待）」、小米「已切到本机（1.1 秒）」并接管耳机（A2DP+HFP 已连接）。
+  - 拒绝路径：Redmi 发起 → 小米点「拒绝」→ Redmi 显示「对端未允许：对端用户拒绝」，耳机仍在 Redmi（two active_a2dp 校验仅 Redmi 持有）。
+  - 对端开关关闭：小米关闭「允许耳机流转」→ Redmi 发起 → 立即回执「对端未允许：对端未开启耳机流转（模块停用或开关关闭）」，小米不弹确认。
+  - 自检帧：`耳机流转自检：模块启用=是，开关「允许耳机流转」=开，蓝牙=开，代理=A2DP 代理=就绪｜HFP 代理=就绪，链路=已连接`；两端 logcat 无 `FATAL EXCEPTION`。
+  - 单测：新增 `AudioHandoverCodecTest` 13 例（MAC 校验/四条消息编解码/畸形与类型错误/原因文案/守护窗口与次数边界）；`JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :core-proto:test assembleDebug` 与 `:app:assembleRelease` 通过（app 199 例全过）；release 包（versionCode 15，同 RC 签名，sha256 `3dd25875…a48d`）`install -r -d` 覆盖安装两台验证，测后耳机还原回小米机、两端模块开关恢复为开。
+- 已知边界（未点测项）：回连顶回分支未自然触发（本轮观察无回连，仅逻辑单测覆盖）；后台/锁屏通知按钮路径、30s 确认超时自动拒绝、断链回滚重连、对端「未配对耳机」拒绝均未真机点测；未检测通话状态（操作前请先结束蓝牙通话）；仅支持经典蓝牙 A2DP + HFP，不含 LE Audio；其它 ROM 未验证。
+
+## 未发布（蓝牙耳机流转：新增「默认允许流转」开关，2026-12-27）
+
+- 内置模块 `builtin_audio` 新增声明式开关「默认允许流转」（`audio_auto_accept`，默认关）：本机关闭时行为不变（对端请求仍弹前台弹窗 / 后台通知，由用户允许 / 拒绝）；打开后 `AudioHandover.presentIncoming` 跳过确认弹窗与通知，直接 `approveIncoming(auto = true)` 回 `ack(true)` 并进入等待对端释放（GO）阶段。只省掉「点允许」这一步——模块启用、总开关、已配对、正忙、蓝牙 / 权限 / 代理校验照旧，失败回执逻辑不变。
+- `AudioHandoverCard` 在「默认允许流转」开启时显示提示行「已开启「默认允许流转」：对端发来的接管请求会直接允许，不弹确认；关闭后再恢复确认」；`ping` 自检输出增加「默认允许流转=开/关」；模块使用说明与 README 中英模块清单同步。
+- 构建：`:app:testDebugUnitTest :core-proto:test assembleDebug assembleRelease` BUILD SUCCESSFUL（app 199 例 / core-proto 101 例）；release 包 1,858,779 B、sha256 `38eb68a662cffc7e153e7be86054fac556f3d427d20099770543a894d1f2b468`（versionCode 15，同 RC 签名），已 `install -r -d` 覆盖安装两台；两端 ping 自检可读到「默认允许流转=开」（用户可随时关闭）。自动接管（无弹窗）路径待用户真机自测。
+
+## 未发布（蓝牙耳机流转：新增「把对端耳机拉到本机」pull 方向，2026-12-27）
+
+- **操作卡**：本机未连的已配对音频设备行由提示文字改为按钮「把「X」拉到本机」，点击调用 `AudioHandover.startPull`；已连本机的耳机仍为「把「X」切到对端」。卡片说明同步为双向（本机连着的切到对端 / 对端连着的拉到本机）。
+- **协议**：`Paths` 新增 `/audio/handover/pull`（`{"id","mac","name","ts"}`，接入方→持有方），`LinkHub` 静态路由表加 `routeAudioHandoverPull` → `AudioHandover.onPull`；`AudioReason` 新增 `not_connected`「对端当前没有连着该耳机」。
+- **状态机**：`AudioHandover` 新增 `Phase.WAIT_PULL_ACK`；拉取发起方（接入方）`startPull / checkPullStart`（要求本机未连着该耳机，其余校验同「切到对端」）→ 发 pull、等 ack（20s）→ `onAckAsPuller`（拒绝 / 允许→WAIT_GO→等 GO 10s）→ 走既有 `onGo` connect / `targetConnected` 回执流程。持有方 `onPull` 校验耳机当前 A2DP 连在本机（否则回 `not_connected`）→ `presentPullIncoming`（弹窗 / 通知 / 「默认允许流转」自动允许）→ `confirmPull` 回 ack(true) 后 `beginRelease`（与「切到对端」共用释放、回连守护、GO、等 result 流程；`onAck` 拆为 `onAckAsReleaser / onAckAsPuller`、释放段抽出 `beginRelease`）。
+- **确认界面**：`Incoming` 增 `pull` 标志——`MainActivity` 前台弹窗与后台通知按 pull 切换标题 / 文案（「对端请求拉取蓝牙耳机…允许后本机会断开该耳机，对端尝试连接」）；`respondInternal` 按 `role` 分流（SOURCE=pull 持有方 → `confirmPull`，TARGET=普通请求 → `approveIncoming`）；`onPolicyChanged` 补 pull 待确认分支回 `ack(false, aborted)`。
+- 单测：`AudioHandoverCodecTest` 补充 `not_connected` 文案断言（13 个用例函数 / 14 处断言，app 测试总数 199）；`assembleDebug` / `assembleRelease` 通过；release 包 1,858,779 B、sha256 `7d00c1e1…e346f`（versionCode 15 同签名）已 `install -r -d` 覆盖安装两台；dex 已核对含 `/audio/handover/pull` 与「拉到本机」字符串。拉取真机点测由用户完成。
+
+
+### 补充（2026-12-27）：耳机流转两个按钮视觉区分
+
+- 用户反馈「拉取和切换按钮颜色一样、没辨识度」：`ui/AudioHandoverCard.kt` 把两个动作分开——
+  - 「把「X」切到对端」= 主色按钮（青，primary/onPrimary）+ `Icons.AutoMirrored.Filled.ArrowForward`（→ 送出本机）；
+  - 「把「X」拉到本机」= 第三色按钮（粉，tertiary/onTertiary，禁用态沿用 onSurface 12%/38%）+ `Icons.AutoMirrored.Filled.ArrowBack`（← 收进本机）。
+- 构建 `:app:testDebugUnitTest :core-proto:test assembleDebug assembleRelease` 通过；release sha256 `2d271cb8…e4`（1,858,779 B，versionCode 15 同签名）已覆盖安装两台。
+
+
+### 补充（2026-12-27 18:58）：拉到本机改为空心按钮
+
+- 按用户要求「拉到本机换为空心按钮」：`ui/AudioHandoverCard.kt` 的「把「X」拉到本机」由第三色实心 `Button` 改为 `OutlinedButton`（空心描边，M3 默认配色：primary 文字 + outline 边框，← 图标保留）；「把「X」切到对端」仍为实心主色 `Button`（→ 图标），两个动作一个实心一个空心区分。
+- 构建 `:app:testDebugUnitTest :core-proto:test assembleDebug assembleRelease` 通过；release sha256 `5c64c4bc…4a8d`（1,858,779 B，versionCode 15 同签名）已覆盖安装两台。
+
+
+### 补充（2026-12-27 19:00）：拉到本机空心按钮边框高亮
+
+- 按用户要求「虽然是空心，但是边框要高亮」：`ui/AudioHandoverCard.kt` 的 `OutlinedButton`「把「X」拉到本机」加 `BorderStroke(2.dp, tertiary)` 高亮边框并设 `contentColor = tertiary`（图钉/文字同色高亮）；禁用时边框回落 `onSurface` 12%，避免高亮色在不可点时误导。切到对端仍为实心主色 Button。
+- 构建通过；release sha256 `3a67c35f…ec53`（1,858,779 B，versionCode 15 同签名）已覆盖安装两台。
+
+
+## 未发布（蓝牙耳机流转：主页「音乐控制」卡片在「控制方向」上方显示耳机流转，2026-12-27）
+
+- 按用户需求「若一端有蓝牙耳机连接，耳机切换 UI 显示在「音乐控制」里「控制方向」上面的位置」：
+  - `ui/AudioHandoverCard.kt` 新增 `HomeAudioHandoverBlock`（+ 纯参数版 `HomeAudioHandoverContent` 与预览）：本机 A2DP 已连的耳机 → 实心主色按钮「把「X」切到对端」（→）；对端上报已连的耳机 → 空心高亮描边按钮「把「X」拉到本机」（←）；另显示 `AudioHandover.status` 状态行、未连接提示；两端都没连耳机时整块不出现不占位。显示门槛 = 模块启用 + 「允许耳机流转」开。
+  - `MainActivity` 音乐控制卡片内在 `Text("控制方向")` 之前插入 `HomeAudioHandoverBlock()`。
+- 新增两端耳机连接态同步 `/audio/state`（`{"items":"<mac>\u0001<name>\n...","reply":bool,"ts":...}`）：
+  - `Paths.AUDIO_STATE` + `LinkHub` 路由 `routeAudioState` → `AudioHandover.onState`；
+  - `AudioHandoverCodec` 新增 `State/encodeState/parseState`（非法 MAC 项跳过、去重、最多 8 项、名字清理换行/分隔符；缺 items 或非字符串返回 null，空列表合法）；
+  - `AudioHandover` 新增 `peerEarphones: StateFlow<List<PeerEarphone>>`、`stateReceiver`（A2DP/HFP 终态广播触发重发）、`registerStateWatch/unregisterStateWatch`、`pushLocalAudioState`（指纹去重 + 代理未就绪时延后重试 `scheduleStatePush`）、`onLinkUp/onLinkStateChanged`（连上即同步、断链清空并撤监听）、`onPolicyChanged`（开关开→注册并同步；关→撤监听、清对端状态并通知对端清空）、`onState`（收到非 reply 帧时回一份 reply 帧，防两端互发循环）。
+- 单测：`AudioHandoverCodecTest` 新增 state 3 例（往返/reply、空列表与畸形与非法项跳过、超上限与分隔符清理）→ app 202 例 / core-proto 101 例全过；`assembleDebug` / `assembleRelease` 通过；release 1,858,779 B、sha256 `b3b8ea22…ae84`（versionCode 15 同签名），已 `install -r -d` 覆盖安装两台。真机效果由用户测试。
+
+
+## 未发布（全局优化：音乐控制卡片删除两个单向开关，改为方向一行摘要，2026-12-27）
+
+- 按用户要求「主力机可控制备用机 / 备用机可控制主力机 两个开关与上方控制方向分段选择功能重复，删掉，并加一行字用箭头表示当前方向」：
+  - `MainActivity.kt` 删除 `mediaPresetState == BOTH` 时展开两个 `SwitchRow` 的 `AnimatedVisibility` 块（连带 `mediaSwitchesToPreset` import）；上方「控制方向」分段选择（主力控备用 / 备用控主力 / 双向）仍保留，切换仍走 `pushMediaDirectionConfig` 同步对端。
+  - 原位置新增一行方向摘要 `Text`（bodySmall / primary）：`当前方向：主力机 → 备用机`、`当前方向：备用机 → 主力机`、`当前方向：主力机 ↔ 备用机（双向控制）`、`当前方向：自定义（两端暂不互相控制）`（箭头指向被控方；CUSTOM 仅在存量对端下发两开关全关时出现）。
+  - 行为未改：`mP2s / mS2p` 仍在分段选择 `onSelect` 与 1200ms 轮询中刷新，`mediaControlBlock`、`pushMediaDirectionConfig` 等逻辑未动。
+- 构建：`:app:testDebugUnitTest`（app 202 例全过）+ `assembleDebug` + `assembleRelease` BUILD SUCCESSFUL；release 1,858,779 B、sha256 `0138b25e7e4aa77af868e178d29548d1584eab7e79a845fe75405ecc1cf1cf81`（versionCode 15 同签名），已 `install -r -d` 覆盖在线设备 2edfbb59（Redmi / ColorOS）；9e1d07a6（Xiaomi）当前离线待连接后补装。真机 UI 由用户自测。
+
+
+### 补充（2026-12-27 23:16）：音乐控制卡片删除「本机可以控制对端播放」提示行
+
+- 用户反馈：方向摘要行已能看出控制方向，正常允许控制时的「本机可以控制对端播放」多余，删除。
+- `MainActivity.kt`：原无条件 `Text` 改为 `mediaStatusHint`（`mediaAllowed -> null`）+ `if (mediaStatusHint != null)` 条件渲染；仍保留「已关闭：两端都不能互相控制播放」「连接后可控制对端播放」「对端未开启音乐控制，本机暂时不能控制对端播放」「本机不能控制对端播放（当前控制方向不允许）」等异常/未连接提示。
+- 构建 `:app:testDebugUnitTest assembleDebug assembleRelease` BUILD SUCCESSFUL；release 1,858,779 B、sha256 `e6322ca254980964e3c01c9984f6d4cddd1d3741a29ef97dfbc5b523aa010cdb`（versionCode 15 同签名），已 `install -r -d` 覆盖 2edfbb59。真机 UI 由用户自测。
+
+
+### 补充（2026-12-27 23:24）：通知镜像卡片整理（删序号与单方向开关）
+
+- 按用户要求（同音乐控制卡片整理）：「通知镜像」卡片 `SectionCard` 去掉 `subtitle = "① 总开关"`；「② 同步方向」改为「同步方向」；删除「③ 单方向开关」小节与「主力机 → 备用机 / 备用机 → 主力机」两个 `SwitchRow`（与上方分段选择功能重复）。
+- 保留：「同步方向」三段选择（主力 / 备用 / 双向）与 `pushDirectionConfig` 同步、方向来源提示、当前方向状态行、震动 / 头像角标开关、消息同步应用白名单；角色切换时的两开关翻转逻辑（`switchesToPreset`）未动。
+- 构建 `:app:testDebugUnitTest assembleDebug assembleRelease` BUILD SUCCESSFUL；release 1,858,779 B、sha256 `10bd29c12ed601449f51a0d4d5389e46345ec77cfa18f4ea160954867ceb2bd6`（versionCode 15 同签名），已 `install -r -d` 覆盖 2edfbb59。真机 UI 由用户自测。
+
+
+### 补充（2026-12-27 23:28）：「连接」卡设备列表过滤蓝牙音频类（耳机 / 音响）
+
+- 按用户要求：主页「连接」卡片的已配对设备列表不再显示耳机 / 音响等音频设备。
+- `MainActivity.kt`：`bondedDevices()` 对 `adapter.bondedDevices` 加 `filterNot { isBtAudioClass(it) }`（新增 `isBtAudioClass`：`BluetoothClass.majorDeviceClass == 0x400`，与 `AudioBridge.bondedAudioDevices` 同判据；读不到 class 按非音频处理）；空列表提示与「连接」日志文案同步改为「暂无可用作对端的已配对设备（耳机 / 音响不在列表中），请先在系统蓝牙里配对另一台手机」。
+- 未改：`AudioBridge.bondedAudioDevices`（耳机流转列表）、`OnboardingScreen.bondedDevices`（引导页配对列表仍为全量，待用户确认是否同步过滤）。
+- 构建 `:app:testDebugUnitTest assembleDebug assembleRelease` BUILD SUCCESSFUL；release 1,858,779 B、sha256 `b68ca7d2ae525515047d3c6000cad146d371da055c8ecdd70a7f0f52b3b7ae1c`（versionCode 15 同签名），已 `install -r -d` 覆盖 2edfbb59。真机 UI 由用户自测。
+
+
+### 补充（2026-12-27 23:40）：通知监听掉线告警移出「通知镜像」卡片，固定置顶
+
+- 按用户要求「监听掉线警告不要在通知镜像里了，直接强制置顶」：
+  - `MainActivity.kt`：把「通知监听未生效，消息无法镜像」整块告警（errorContainer Surface + 重新绑定 / 打开通知权限开关 / 去放行自启动 / 后台运行按钮）从 `mirrorHomeCard` 里删除，改为独立 `item(key = "home-notif-alert")`，位于 `home-header` 之后、权限卡与所有 `homeOrder` 可排序卡片之前，不参与「主页编辑」排序；出现条件与内容不变（`notifAccess && (!listenerAlive || freshness DEAD / NO_INSTANCE)`），消失时不留空位。
+- 构建 `:app:testDebugUnitTest assembleDebug assembleRelease` BUILD SUCCESSFUL；release 1,858,779 B、sha256 `3c71ada37168a641f8115272cca9e302f084129296cebd0bc5816fb8a57cc158`（versionCode 15 同签名），已 `install -r -d` 覆盖 2edfbb59。真机 UI 由用户自测。
+
+
+## v1.2-beta2（versionCode 16，2026-12-28）
+
+在 v1.2-beta1 基础上新增「蓝牙耳机流转」内置模块与主页冗余优化。协议仍为 V3 帧 + hello v5，签名不变，可直接覆盖 v1.2-beta1 / v1.1-RC4 升级，配置与绑定保留。
+
+### 相对 v1.2-beta1 的变化
+
+- **蓝牙耳机流转**（新内置模块 `builtin_audio`，开关「允许耳机流转」默认关）：
+  - **手动一键流转**：本机连着耳机的「切到对端」→ 对端弹确认（前台弹窗 / 后台通知）→ 本机断开 A2DP+HFP → 对端反射 `BluetoothA2dp.connect` 接管；走 `/audio/handover/req | ack | go | result` 四帧 + MAC 校验，失败 / 超时 / 断链自动回滚；对端拒绝、对端开关关闭、本机未连耳机、未配对均有明确回执。
+  - **默认允许流转**（模块设置 `audio_auto_accept`，默认关）：打开后对端发来的接管请求直接允许，不弹确认。
+  - **拉取方向**（`/audio/handover/pull`）：本机未连的已配对耳机可点「把「X」拉到本机」，由持有方断开后本机接管；持有方当前没连着耳机时回 `not_connected`。
+  - **主页音乐控制卡片入口**：「控制方向」上方显示耳机流转块——本机已连→实心主色「切到对端」（→）；对端已连→空心高亮描边「拉到本机」（←）；两端都没连不显示；新增 `/audio/state` 两端同步已连耳机列表（空列表 / 断链 / 关开关自动清空）。
+  - 仅需既有 `BLUETOOTH_CONNECT` 权限，反射调用在 HyperOS 4.0 / ColorOS 17 / Android 17 实测放行，无需 Shizuku；两端均需本版。
+- **主页冗余与 UI 优化**：
+  - 音乐控制卡片：删除与「控制方向」分段选择重复的「主力机可控制备用机 / 备用机可控制主力机」两个单向开关，原位改为一行方向摘要（`当前方向：主力机 → 备用机` / `当前方向：备用机 → 主力机` / `当前方向：主力机 ↔ 备用机（双向控制）` / `当前方向：自定义（两端暂不互相控制）`）；正常允许控制时不再显示「本机可以控制对端播放」（异常提示保留）。
+  - 通知镜像卡片：删除副标题「① 总开关」、「同步方向」前的「②」、「③ 单方向开关」及「主力机 → 备用机 / 备用机 → 主力机」两个开关（与同步方向分段重复）。
+  - 连接卡片：已配对设备列表过滤蓝牙音频类设备（`BluetoothClass` 大类 `AUDIO_VIDEO`，耳机 / 音响不再出现），空列表提示同步调整。
+  - 通知监听掉线告警（「通知监听未生效，消息无法镜像」）从「通知镜像」卡片移出，固定置顶在主页状态行下方、所有可排序卡片之前（不参与「主页编辑」排序）。
+- `README.md` 当前版本同步为 `1.2-beta2`（versionCode 16）。
+
+### 版本
+
+- `versionCode 15 → 16`，`versionName "1.2-beta1" → "1.2-beta2"`。
+- 协议仍为 V3 帧 + hello v5；新增业务路径 `/audio/handover/req | ack | go | result | pull`、`/audio/state`（耳机流转需两端均为本版）。
+- 签名证书不变（release，SHA-256 `c5c18b1e…dcac`），可直接覆盖 v1.2-beta1 / v1.1-RC4；无新增第三方依赖、无新增权限。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :core-proto:test :app:assembleRelease`：BUILD SUCCESSFUL（core-proto 101 例、app 202 例全过）。
+- 双机真机（9e1d07a6 Xiaomi 17 Max / HyperOS 4.0 ↔ 2edfbb59 Redmi Note 12 Turbo / ColorOS 17）：耳机流转（MOONDROP PILL）手动一键流转正向 / 反向、对端拒绝、对端开关关闭回执已验证；其后新增的「默认允许流转」「拉到本机」pull 方向、主页入口与主页冗余优化由用户自测。
+- 未点测：回连顶回分支、后台 / 锁屏通知按钮、30s 确认超时、断链回滚、未配对拒绝；通话中检测未实现（确认弹窗文案提示）。
+- 包体：`DualLink_1.2-beta2.apk` 1,858,779 字节，sha256 `647fb1bb024a06bfdfb9630d53db86f0d0b160b94e1a3e6ed970afd5a8901fd6`，versionCode 16 / versionName 1.2-beta2，签名证书 `c5c18b1e…dcac`。

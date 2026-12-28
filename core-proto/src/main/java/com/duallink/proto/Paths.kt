@@ -60,6 +60,25 @@ object Paths {
     //   /guard/resp {"id","approve"}
     const val GUARD_REQ = "/guard/req"
     const val GUARD_RESP = "/guard/resp"
+
+    // 蓝牙耳机流转（2026-12-27，手动一键流转）：把当前连在本机的耳机切到对端。
+    // 走宿主静态路由（不受模块启停影响），body 为 AudioHandoverCodec 的扁平 JSON：
+    //   /audio/handover/req    {"id","mac","name","ts"}    发起端 → 对端：请求接管（对端用户确认）
+    //   /audio/handover/pull   {"id","mac","name","ts"}    接入方 → 持有方：请求把对端耳机拉过来（由对端确认并释放）
+    //   /audio/handover/ack    {"id","accept","reason"}    对端 → 发起方：确认结果（允许 / 拒绝及原因）
+    //   /audio/handover/go     {"id"}                      持有方 → 接入方：已释放耳机，请现在 connect
+    //   /audio/handover/result {"id","ok","reason"}        接入方 → 持有方：接管结果（成功 / 失败原因）
+    // MAC 只放在已加密的 V3 帧体里，日志出口统一走 maskedMac 脱敏。
+    const val AUDIO_HANDOVER_REQ = "/audio/handover/req"
+    const val AUDIO_HANDOVER_PULL = "/audio/handover/pull"
+    const val AUDIO_HANDOVER_ACK = "/audio/handover/ack"
+    const val AUDIO_HANDOVER_GO = "/audio/handover/go"
+    const val AUDIO_HANDOVER_RESULT = "/audio/handover/result"
+    //   /audio/state           {"items":"<mac>\u0001<name>\n...","reply":false,"ts":...}
+    //                          两端互发「本机当前 A2DP 已连接的耳机」列表；reply=true 表示应答上一帧（不再回，防循环）。
+    //                          主页「音乐控制」卡片据此判断在「控制方向」上方显示 切到对端 / 拉到本机。
+    const val AUDIO_STATE = "/audio/state"
+
     const val POKE = "/poke"
     const val BATTERY = "/battery"
 

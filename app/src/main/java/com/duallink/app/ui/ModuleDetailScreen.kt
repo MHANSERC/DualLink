@@ -45,6 +45,7 @@ import com.duallink.app.module.ModuleSettingType
 import com.duallink.app.module.ModuleSettings
 import com.duallink.app.module.ModuleSource
 import com.duallink.app.module.render.ModuleDeclarativeRenderer
+import com.duallink.app.module.builtin.AudioModule
 import com.duallink.app.module.builtin.ClipModule
 import com.duallink.app.module.builtin.FindModule
 import com.duallink.app.prefs.Prefs.moduleCapabilities
@@ -292,6 +293,11 @@ private fun ModuleDetailContent(
         // 剪贴板同步：磁贴是主入口但系统不会主动摆到面板上，详情页给一键添加（Android 13+）与手动步骤。
         if (module.id == ClipModule.MODULE_ID) {
             ClipGuideCard()
+        }
+
+        // 蓝牙耳机流转（2026-12-27）：同「找手机」，动作按钮由宿主操作卡承载。
+        if (module.id == AudioModule.MODULE_ID) {
+            AudioHandoverCard(enabled = enabled)
         }
 
         Card(Modifier.fillMaxWidth()) {

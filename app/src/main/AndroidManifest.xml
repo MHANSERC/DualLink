@@ -173,6 +173,13 @@
             android:enabled="true"
             android:exported="false" />
 
+        <!-- 蓝牙耳机流转（2026-12-27）：对端请求把耳机切到本机时，确认通知里的允许 / 拒绝按钮。
+             同样只接收本应用 PendingIntent 发来的显式广播，exported=false 防第三方伪造确认 -->
+        <receiver
+            android:name=".audio.AudioHandoverReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
         <!-- 通知监听器：系统托管，需用户在「通知使用权」里手动开启 -->
         <service
             android:name=".notif.NotifListenerService"

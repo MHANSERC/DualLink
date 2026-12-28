@@ -2,6 +2,7 @@ package com.duallink.app.module
 
 import android.content.Context
 import com.duallink.app.module.builtin.ArtModule
+import com.duallink.app.module.builtin.AudioModule
 import com.duallink.app.module.builtin.BatteryModule
 import com.duallink.app.module.builtin.ClipModule
 import com.duallink.app.module.builtin.FindModule
@@ -70,6 +71,9 @@ object ModuleRegistry {
         // 2026-12-26：验证码复制（独立模块）。不发任何帧，只在镜像通知渲染时识别验证码并挂
         // 「复制验证码」动作 / 自动写入本机剪贴板；与「剪贴板同步」互不依赖
         { OtpModule },
+        // 2026-12-27：蓝牙耳机流转（手动一键流转）。帧走宿主静态路由 /audio/handover/*，
+        // 模块自身只声明「允许耳机流转」开关（默认关）、说明与自检 ping
+        { AudioModule },
     )
 
     /** 挂宿主视图。由 LinkHub 初始化时调用一次，用于发帧、打日志、查能力。 */

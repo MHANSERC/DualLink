@@ -142,6 +142,7 @@ import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
+import com.duallink.app.audio.AudioHandover
 import com.duallink.app.diag.CompatReport
 import com.duallink.app.launcher.LauncherIcon
 import com.duallink.app.link.LinkHub
@@ -158,7 +159,6 @@ import com.duallink.app.model.MediaPreset
 import com.duallink.app.model.MirrorPreset
 import com.duallink.app.model.Role
 import com.duallink.app.model.mediaControlBlock
-import com.duallink.app.model.mediaSwitchesToPreset
 import com.duallink.app.model.switchesToPreset
 import com.duallink.app.prefs.Prefs
 import com.duallink.app.prefs.Prefs.DIRECTION_SOURCE_PEER
@@ -198,6 +198,7 @@ import com.duallink.app.module.ModuleSettings
 import com.duallink.app.module.builtin.BatteryModule
 import com.duallink.app.module.builtin.FindModule
 import com.duallink.app.ui.BatteryBoardCard
+import com.duallink.app.ui.HomeAudioHandoverBlock
 import com.duallink.app.ui.HomeCard
 import com.duallink.app.ui.HomeLayout
 import com.duallink.app.ui.HomeOrderEditorCard
@@ -315,6 +316,37 @@ class MainActivity : ComponentActivity() {
                             },
                             dismissButton = {
                                 OutlinedButton(onClick = { GuardConfirm.respond(appCtx, currentGuard.id, approve = false) }) {
+                                    Text("拒绝")
+                                }
+                            },
+                        )
+                    }
+                    // 蓝牙耳机流转（2026-12-27）：对端请求把耳机切到本机时，前台直接弹确认；
+                    // 后台 / 锁屏由 AudioHandover 的高优先级通知承载同一确认（应用在前台优先用弹窗）。
+                    val audioReq by AudioHandover.incoming.collectAsState()
+                    val currentAudio = audioReq
+                    if (currentAudio != null) {
+                        AlertDialog(
+                            onDismissRequest = { /* 必须明确允许或拒绝，点外部/返回不关闭；超时自动拒绝 */ },
+                            title = { Text(if (currentAudio.pull) "对端请求拉取蓝牙耳机" else "对端请求接管蓝牙耳机") },
+                            text = {
+                                Text(
+                                    if (currentAudio.pull) {
+                                        "对端请求把本机蓝牙耳机「${currentAudio.name}」（${currentAudio.maskedMac}）拉到对端，是否允许？\n" +
+                                            "允许后本机会断开该耳机，对端尝试连接；拒绝则本机耳机保持原样。"
+                                    } else {
+                                        "对端请求把耳机「${currentAudio.name}」（${currentAudio.maskedMac}）切到本机，是否允许？\n" +
+                                            "允许后对端会断开该耳机，本机尝试连接；拒绝则对端保持原样。"
+                                    }
+                                )
+                            },
+                            confirmButton = {
+                                Button(onClick = { AudioHandover.respond(appCtx, currentAudio.id, allow = true) }) {
+                                    Text("允许")
+                                }
+                            },
+                            dismissButton = {
+                                OutlinedButton(onClick = { AudioHandover.respond(appCtx, currentAudio.id, allow = false) }) {
                                     Text("拒绝")
                                 }
                             },
@@ -848,6 +880,88 @@ fun MirrorScreen(
         }
 
         }
+        // 通知监听掉线告警（2026-12-27 按用户要求从「通知镜像」卡片移出，强制置顶）：
+        // 固定在 header 之后、权限卡与所有可排序卡片之前，不参与「主页编辑」排序。
+        item(key = "home-notif-alert") {
+            // v1.1-beta7：通知监听「假在线」状态行 —— 只在权限已授予、但监听器实例仍为 null 时出现。
+            // v1.1-beta8：并入 NotifGuard 的后台自愈计数，把「自动重试了几次、还在被拦」讲明白。
+            // 阶段三 #9：空壳实例（listenerConnected 仍为 true 但连接探针失败）也落进这条告警，
+            // 否则页面显示「在线」而实际一条通知都收不到。
+            if (notifAccess && (!listenerAlive ||
+                    freshness == NotifGuard.Freshness.DEAD ||
+                    freshness == NotifGuard.Freshness.NO_INSTANCE)
+            ) {
+                Spacer(Modifier.height(Spacing.gap))
+                // 告警单独占一块 error 容器，固定在整页最顶上，避免被划过去
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    shape = MaterialTheme.shapes.medium,
+                ) {
+                    Column(
+                        Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(Spacing.inner)
+                    ) {
+                        Text(
+                            "通知监听未生效，消息无法镜像",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                when {
+                                    rebindMsg.isNotBlank() -> rebindMsg
+                                    guardFailures > 0 ->
+                                        "后台已自动重试 $guardAttempts 次仍未生效，系统仍在拦截绑定"
+                                    else -> "授权已给，但系统没有真正绑定监听器（后台每 60s 自动重试）"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f).padding(end = Spacing.inner)
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    rebindMsg = "已请求重绑，等待系统响应…"
+                                    rebindSeq += 1
+                                    NotifListenerService.requestRebind(ctx, "manual")
+                                },
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.onErrorContainer
+                                ),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.onErrorContainer),
+                            ) { Text("重新绑定") }
+                        }
+                        // 手动「重新绑定」等完整观察窗仍失败：直接把系统开关页摆出来，不让用户自己翻设置。
+                        // Android 11+ 优先直达本应用的「通知使用权」详情页（ColorOS 17 实测落在
+                        // 「设备和应用通知 → DualLink」页，开关「授予通知权限」就在首屏）；打不开退回列表页。
+                        if (rebindFailed) {
+                            OutlinedButton(
+                                onClick = { openNotifListenerDetail(ctx)?.let { LinkHub.log(it) } },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.onErrorContainer
+                                ),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.onErrorContainer),
+                            ) { Text("打开通知权限开关（关闭再打开）") }
+                        }
+                        // 连续失败 3 次以上或手动重绑失败：自动重试已经属于碰运气，说明这台 ROM 的策略窗口
+                        // 对后台 bind 是硬拦，给一条确定的系统侧出路，别让用户死等。
+                        if (guardFailures >= 3 || rebindFailed) {
+                            OutlinedButton(
+                                onClick = { RomGuide.openBestSettings(ctx, guide)?.let { LinkHub.log(it) } },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.onErrorContainer
+                                ),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.onErrorContainer),
+                            ) { Text("去放行自启动 / 后台运行") }
+                        }
+                    }
+                }
+            }
+        }
         // 主页卡片顺序（「设置 → 主页编辑」）：每张卡片先定义成 @Composable lambda，
         // 再按 homeOrder 依次发射 item —— 顺序是数据，不是写死的 item 调用顺序。
         // 权限提醒卡固定在 header 之后、所有可排序卡片之前，不参与排序。
@@ -947,7 +1061,7 @@ fun MirrorScreen(
                 // 没授权时列表本来就是空的，这时给「去配对」的提示是误导，只在已授权且确实没有设备时说
                 if (granted && devices.isEmpty()) {
                     Text(
-                        "暂无已配对设备，请先在系统蓝牙里配对",
+                        "暂无可用作对端的已配对设备（耳机 / 音响不在列表中），请先在系统蓝牙里配对另一台手机",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -984,7 +1098,7 @@ fun MirrorScreen(
                         val target = selected
                         if (target == null) {
                             LinkHub.log(
-                                if (devices.isEmpty()) "没有已配对设备，请先在系统蓝牙里配对，再点「刷新」"
+                                if (devices.isEmpty()) "没有可用作对端的已配对设备（耳机 / 音响不在列表中），请先与对端手机配对，再点「刷新」"
                                 else "请先在上方列表里选择要连接的对端设备"
                             )
                         } else {
@@ -1099,7 +1213,6 @@ fun MirrorScreen(
         Spacer(Modifier.height(Spacing.gap))
         SectionCard(
             title = "通知镜像",
-            subtitle = "① 总开关",
             icon = rememberVectorPainter(Icons.Filled.Notifications),
             trailing = {
                 Switch(
@@ -1113,86 +1226,8 @@ fun MirrorScreen(
             },
         ) {
 
-                // v1.1-beta7：通知监听「假在线」状态行 —— 只在权限已授予、但监听器实例仍为 null 时出现。
-                // v1.1-beta8：并入 NotifGuard 的后台自愈计数，把「自动重试了几次、还在被拦」讲明白。
-                // 阶段三 #9：空壳实例（listenerConnected 仍为 true 但连接探针失败）也落进这条告警，
-                // 否则页面显示「在线」而实际一条通知都收不到。
-                if (notifAccess && (!listenerAlive ||
-                        freshness == NotifGuard.Freshness.DEAD ||
-                        freshness == NotifGuard.Freshness.NO_INSTANCE)
-                ) {
-                    // 告警单独占一块 error 容器：原来只是几行红字，夹在开关和方向之间很容易被划过去
-                    Surface(
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                        shape = MaterialTheme.shapes.medium,
-                    ) {
-                        Column(
-                            Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(Spacing.inner)
-                        ) {
-                            Text(
-                                "通知监听未生效，消息无法镜像",
-                                style = MaterialTheme.typography.labelLarge
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    when {
-                                        rebindMsg.isNotBlank() -> rebindMsg
-                                        guardFailures > 0 ->
-                                            "后台已自动重试 $guardAttempts 次仍未生效，系统仍在拦截绑定"
-                                        else -> "授权已给，但系统没有真正绑定监听器（后台每 60s 自动重试）"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.weight(1f).padding(end = Spacing.inner)
-                                )
-                                OutlinedButton(
-                                    onClick = {
-                                        rebindMsg = "已请求重绑，等待系统响应…"
-                                        rebindSeq += 1
-                                        NotifListenerService.requestRebind(ctx, "manual")
-                                    },
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        contentColor = MaterialTheme.colorScheme.onErrorContainer
-                                    ),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.onErrorContainer),
-                                ) { Text("重新绑定") }
-                            }
-                            // 手动「重新绑定」等完整观察窗仍失败：直接把系统开关页摆出来，不让用户自己翻设置。
-                            // Android 11+ 优先直达本应用的「通知使用权」详情页（ColorOS 17 实测落在
-                            // 「设备和应用通知 → DualLink」页，开关「授予通知权限」就在首屏）；打不开退回列表页。
-                            if (rebindFailed) {
-                                OutlinedButton(
-                                    onClick = { openNotifListenerDetail(ctx)?.let { LinkHub.log(it) } },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        contentColor = MaterialTheme.colorScheme.onErrorContainer
-                                    ),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.onErrorContainer),
-                                ) { Text("打开通知权限开关（关闭再打开）") }
-                            }
-                            // 连续失败 3 次以上或手动重绑失败：自动重试已经属于碰运气，说明这台 ROM 的策略窗口
-                            // 对后台 bind 是硬拦，给一条确定的系统侧出路，别让用户死等。
-                            if (guardFailures >= 3 || rebindFailed) {
-                                OutlinedButton(
-                                    onClick = { RomGuide.openBestSettings(ctx, guide)?.let { LinkHub.log(it) } },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        contentColor = MaterialTheme.colorScheme.onErrorContainer
-                                    ),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.onErrorContainer),
-                                ) { Text("去放行自启动 / 后台运行") }
-                            }
-                        }
-                    }
-                }
-
                 Text(
-                    "② 同步方向",
+                    "同步方向",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1223,39 +1258,8 @@ fun MirrorScreen(
                     )
                 }
 
-                // 选到「双向」才展开单方向开关：展开=出现更多控制，收起=配置已简化
-                AnimatedVisibility(
-                    visible = preset == MirrorPreset.BOTH,
-                    enter = fadeIn(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()) +
-                        expandVertically(animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec()),
-                    exit = fadeOut(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()) +
-                        shrinkVertically(animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec()),
-                    label = "mirror-both-switches",
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(Spacing.tight)) {
-                        Text(
-                            "③ 单方向开关",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        SwitchRow("主力机 → 备用机", p2s) {
-                            p2s = it
-                            ctx.primaryToSecondary = it
-                            ctx.directionOverridden = true
-                            preset = switchesToPreset(p2s, s2p)
-                            ctx.mirrorPreset = preset
-                            LinkHub.pushDirectionConfig(ctx)
-                        }
-                        SwitchRow("备用机 → 主力机", s2p) {
-                            s2p = it
-                            ctx.secondaryToPrimary = it
-                            ctx.directionOverridden = true
-                            preset = switchesToPreset(p2s, s2p)
-                            ctx.mirrorPreset = preset
-                            LinkHub.pushDirectionConfig(ctx)
-                        }
-                    }
-                }
+                // 单方向开关（③ 单方向开关 + 主力机→备用机 / 备用机→主力机）已按用户要求删除
+                // （2026-12-27）：与上方「同步方向」分段选择功能重复；预设切换仍走 pushDirectionConfig。
 
                 // 震动反馈开关：只控制本机收通知时震不震，不影响对端发送
                 SwitchRow("收到镜像通知时震动", haptic) {
@@ -1575,6 +1579,10 @@ fun MirrorScreen(
                     }
                 }
 
+                // 耳机流转（2026-12-27）：按需求放在「控制方向」上方；仅当任一端连着蓝牙耳机时出现
+                // （本机连着 → 切到对端；对端经 /audio/state 上报连着 → 拉到本机）。
+                HomeAudioHandoverBlock()
+
                 Text(
                     "控制方向",
                     style = MaterialTheme.typography.labelMedium,
@@ -1607,48 +1615,36 @@ fun MirrorScreen(
                     )
                 }
 
-                AnimatedVisibility(
-                    visible = mediaPresetState == MediaPreset.BOTH,
-                    enter = fadeIn(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()) +
-                        expandVertically(animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec()),
-                    exit = fadeOut(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()) +
-                        shrinkVertically(animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec()),
-                    label = "media-both-switches",
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(Spacing.tight)) {
-                        SwitchRow("主力机可控制备用机", mP2s) {
-                            mP2s = it
-                            ctx.primaryControlsSecondary = it
-                            ctx.mediaDirectionOverridden = true
-                            mediaPresetState = mediaSwitchesToPreset(mP2s, mS2p)
-                            ctx.mediaPreset = mediaPresetState
-                            LinkHub.pushMediaDirectionConfig(ctx)
-                        }
-                        SwitchRow("备用机可控制主力机", mS2p) {
-                            mS2p = it
-                            ctx.secondaryControlsPrimary = it
-                            ctx.mediaDirectionOverridden = true
-                            mediaPresetState = mediaSwitchesToPreset(mP2s, mS2p)
-                            ctx.mediaPreset = mediaPresetState
-                            LinkHub.pushMediaDirectionConfig(ctx)
-                        }
-                    }
-                }
-
+                // 控制方向一行摘要（2026-12-27 按用户要求）：原「主力机可控制备用机 / 备用机可控制主力机」
+                // 两个开关与上方分段选择重复，已删除；改为一行文字 + 箭头指明当前方向（箭头指向被控方）。
                 Text(
-                    // 旧实现两个分支的文案写反了：允许控制时显示「本机可以被对端控制播放」，
-                    // 不允许时反而显示「本机可以控制对端播放」。现在统一按 mediaBlock 给出真实结论。
-                    when {
-                        !mediaOn -> "已关闭：两端都不能互相控制播放"
-                        mediaBlock == null -> "连接后可控制对端播放"
-                        mediaAllowed -> "本机可以控制对端播放"
-                        mediaBlock == MediaControlBlock.PEER_DISABLED ->
-                            "对端未开启音乐控制，本机暂时不能控制对端播放"
-                        else -> "本机不能控制对端播放（当前控制方向不允许）"
+                    when (mediaPresetState) {
+                        MediaPreset.PRIMARY_CONTROLS_SECONDARY -> "当前方向：主力机 → 备用机"
+                        MediaPreset.SECONDARY_CONTROLS_PRIMARY -> "当前方向：备用机 → 主力机"
+                        MediaPreset.BOTH -> "当前方向：主力机 ↔ 备用机（双向控制）"
+                        MediaPreset.CUSTOM -> "当前方向：自定义（两端暂不互相控制）"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary
                 )
+
+                // 允许控制时不再显示「本机可以控制对端播放」（2026-12-27 按用户要求删除，
+                // 上方方向摘要行已说明当前方向）；仅保留关闭 / 未连接 / 被拦等有信息量的提示。
+                val mediaStatusHint = when {
+                    !mediaOn -> "已关闭：两端都不能互相控制播放"
+                    mediaBlock == null -> "连接后可控制对端播放"
+                    mediaAllowed -> null
+                    mediaBlock == MediaControlBlock.PEER_DISABLED ->
+                        "对端未开启音乐控制，本机暂时不能控制对端播放"
+                    else -> "本机不能控制对端播放（当前控制方向不允许）"
+                }
+                if (mediaStatusHint != null) {
+                    Text(
+                        mediaStatusHint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
                 // 总开关是「本机意愿」，故意不跟对端同步 —— 但不一致时命令会被静默拒收，
                 // 必须在界面上说清楚，否则用户只会觉得「点了没反应」。
                 if (linkState == LinkState.CONNECTED && peerMediaOn != mediaOn) {
@@ -3052,11 +3048,19 @@ private fun mediaStatusLabel(s: MediaState): String = when {
 private fun bondedDevices(adapter: android.bluetooth.BluetoothAdapter?): List<BluetoothDevice> {
     val a = adapter ?: return emptyList()
     return try {
-        a.bondedDevices?.sortedBy { it.safeName() } ?: emptyList()
+        // 「连接」卡只列可作对端的设备（手机 / 平板等）：过滤掉蓝牙音频类（耳机 / 音响），
+        // 判据与 AudioBridge.bondedAudioDevices 一致（BluetoothClass 大类 AUDIO_VIDEO = 0x400）；
+        // 音频设备在「模块 → 耳机流转」里管理，混进连接候选只会让人选错。
+        a.bondedDevices?.filterNot { isBtAudioClass(it) }?.sortedBy { it.safeName() } ?: emptyList()
     } catch (e: SecurityException) {
         emptyList()
     }
 }
+
+/** 蓝牙音频类设备（耳机 / 音响等）：BluetoothClass 大类 AUDIO_VIDEO（0x400）；读不到按非音频处理。 */
+@Suppress("MissingPermission")
+private fun isBtAudioClass(dev: BluetoothDevice): Boolean =
+    runCatching { dev.bluetoothClass?.majorDeviceClass }.getOrNull() == 0x00000400
 
 /** API 33+ 才有 POST_NOTIFICATIONS 运行时权限；低版本默认有。 */
 private fun postNotificationsGranted(ctx: android.content.Context): Boolean =
