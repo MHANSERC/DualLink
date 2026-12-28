@@ -2942,3 +2942,36 @@ Android 13 及以上，直接装安装包（侧载）的应用开启「通知使
 - 按用户要求「监听掉线警告不要在通知镜像里了，直接强制置顶」：
   - `MainActivity.kt`：把「通知监听未生效，消息无法镜像」整块告警（errorContainer Surface + 重新绑定 / 打开通知权限开关 / 去放行自启动 / 后台运行按钮）从 `mirrorHomeCard` 里删除，改为独立 `item(key = "home-notif-alert")`，位于 `home-header` 之后、权限卡与所有 `homeOrder` 可排序卡片之前，不参与「主页编辑」排序；出现条件与内容不变（`notifAccess && (!listenerAlive || freshness DEAD / NO_INSTANCE)`），消失时不留空位。
 - 构建 `:app:testDebugUnitTest assembleDebug assembleRelease` BUILD SUCCESSFUL；release 1,858,779 B、sha256 `3c71ada37168a641f8115272cca9e302f084129296cebd0bc5816fb8a57cc158`（versionCode 15 同签名），已 `install -r -d` 覆盖 2edfbb59。真机 UI 由用户自测。
+
+
+## v1.2-beta2（versionCode 16，2026-12-28）
+
+在 v1.2-beta1 基础上新增「蓝牙耳机流转」内置模块与主页冗余优化。协议仍为 V3 帧 + hello v5，签名不变，可直接覆盖 v1.2-beta1 / v1.1-RC4 升级，配置与绑定保留。
+
+### 相对 v1.2-beta1 的变化
+
+- **蓝牙耳机流转**（新内置模块 `builtin_audio`，开关「允许耳机流转」默认关）：
+  - **手动一键流转**：本机连着耳机的「切到对端」→ 对端弹确认（前台弹窗 / 后台通知）→ 本机断开 A2DP+HFP → 对端反射 `BluetoothA2dp.connect` 接管；走 `/audio/handover/req | ack | go | result` 四帧 + MAC 校验，失败 / 超时 / 断链自动回滚；对端拒绝、对端开关关闭、本机未连耳机、未配对均有明确回执。
+  - **默认允许流转**（模块设置 `audio_auto_accept`，默认关）：打开后对端发来的接管请求直接允许，不弹确认。
+  - **拉取方向**（`/audio/handover/pull`）：本机未连的已配对耳机可点「把「X」拉到本机」，由持有方断开后本机接管；持有方当前没连着耳机时回 `not_connected`。
+  - **主页音乐控制卡片入口**：「控制方向」上方显示耳机流转块——本机已连→实心主色「切到对端」（→）；对端已连→空心高亮描边「拉到本机」（←）；两端都没连不显示；新增 `/audio/state` 两端同步已连耳机列表（空列表 / 断链 / 关开关自动清空）。
+  - 仅需既有 `BLUETOOTH_CONNECT` 权限，反射调用在 HyperOS 4.0 / ColorOS 17 / Android 17 实测放行，无需 Shizuku；两端均需本版。
+- **主页冗余与 UI 优化**：
+  - 音乐控制卡片：删除与「控制方向」分段选择重复的「主力机可控制备用机 / 备用机可控制主力机」两个单向开关，原位改为一行方向摘要（`当前方向：主力机 → 备用机` / `当前方向：备用机 → 主力机` / `当前方向：主力机 ↔ 备用机（双向控制）` / `当前方向：自定义（两端暂不互相控制）`）；正常允许控制时不再显示「本机可以控制对端播放」（异常提示保留）。
+  - 通知镜像卡片：删除副标题「① 总开关」、「同步方向」前的「②」、「③ 单方向开关」及「主力机 → 备用机 / 备用机 → 主力机」两个开关（与同步方向分段重复）。
+  - 连接卡片：已配对设备列表过滤蓝牙音频类设备（`BluetoothClass` 大类 `AUDIO_VIDEO`，耳机 / 音响不再出现），空列表提示同步调整。
+  - 通知监听掉线告警（「通知监听未生效，消息无法镜像」）从「通知镜像」卡片移出，固定置顶在主页状态行下方、所有可排序卡片之前（不参与「主页编辑」排序）。
+- `README.md` 当前版本同步为 `1.2-beta2`（versionCode 16）。
+
+### 版本
+
+- `versionCode 15 → 16`，`versionName "1.2-beta1" → "1.2-beta2"`。
+- 协议仍为 V3 帧 + hello v5；新增业务路径 `/audio/handover/req | ack | go | result | pull`、`/audio/state`（耳机流转需两端均为本版）。
+- 签名证书不变（release，SHA-256 `c5c18b1e…dcac`），可直接覆盖 v1.2-beta1 / v1.1-RC4；无新增第三方依赖、无新增权限。
+
+### 验证
+
+- `JAVA_HOME=A:/AndroidStudio/jbr ./gradlew :app:testDebugUnitTest :core-proto:test :app:assembleRelease`：BUILD SUCCESSFUL（core-proto 101 例、app 202 例全过）。
+- 双机真机（9e1d07a6 Xiaomi 17 Max / HyperOS 4.0 ↔ 2edfbb59 Redmi Note 12 Turbo / ColorOS 17）：耳机流转（MOONDROP PILL）手动一键流转正向 / 反向、对端拒绝、对端开关关闭回执已验证；其后新增的「默认允许流转」「拉到本机」pull 方向、主页入口与主页冗余优化由用户自测。
+- 未点测：回连顶回分支、后台 / 锁屏通知按钮、30s 确认超时、断链回滚、未配对拒绝；通话中检测未实现（确认弹窗文案提示）。
+- 包体：`DualLink_1.2-beta2.apk` 1,858,779 字节，sha256 `647fb1bb024a06bfdfb9630d53db86f0d0b160b94e1a3e6ed970afd5a8901fd6`，versionCode 16 / versionName 1.2-beta2，签名证书 `c5c18b1e…dcac`。
